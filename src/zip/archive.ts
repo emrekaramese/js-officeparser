@@ -270,16 +270,24 @@ function withDataLimits(records: readonly CentralRecord[], directoryOffset: numb
 /**
  * Reads a range of the archive after checking it against the size of the source. A range outside the file and a
  * DocError from the source are structural problems of the archive, so they are thrown as DocError with
- * `format: 'zip'`; other failures (I/O) pass through unchanged.
+ * `format: 'zip'`, and with `part` when the range belongs to that entry; other failures (I/O) pass through unchanged.
  */
-export async function readAt(source: ByteSource, offset: number, length: number, what: string): Promise<Uint8Array> {
-  if (!(offset >= 0 && length >= 0 && offset + length <= source.size)) throw corrupt(`${what} lies outside the file`)
+export async function readAt(
+  source: ByteSource,
+  offset: number,
+  length: number,
+  what: string,
+  part?: string,
+): Promise<Uint8Array> {
+  const details: { part?: string; limit?: keyof Limits; format: 'zip' } = { format: 'zip' }
+  if (part !== undefined) details.part = part
+  if (!(offset >= 0 && length >= 0 && offset + length <= source.size))
+    throw new DocError('CORRUPT', `${what} lies outside the file`, details)
   try {
     return await source.read(offset, length)
   } catch (err) {
     if (!(err instanceof DocError)) throw err
-    const details: { part?: string; limit?: keyof Limits; format: 'zip' } = { format: 'zip' }
-    if (err.part !== undefined) details.part = err.part
+    if (details.part === undefined && err.part !== undefined) details.part = err.part
     if (err.limit !== undefined) details.limit = err.limit
     throw new DocError(err.code, err.message, details)
   }

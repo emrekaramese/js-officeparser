@@ -36,7 +36,9 @@ it('stops a zip bomb at maxEntryBytes', async () => {
 })
 it('rejects data larger than the declared size', async () => {
   const { z, ctx } = await open(rawZip([{ name: 'a', data: new Uint8Array(100), method: 8, declaredSize: 10 }]))
-  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({ code: 'CORRUPT', part: 'a' })
+  const err = await readEntryBytes(z, entry(z, 'a'), ctx).catch((e: unknown) => e)
+  expect(err).toMatchObject({ code: 'CORRUPT', part: 'a' })
+  expect(err).not.toHaveProperty('format') // a data error: a secondary part is skipped
 })
 it('rejects data that runs into the next entry once the local extra field is known', async () => {
   // Central directory: a's extra field is 0 and b's offset is 100, so the eager check passes; with a local extra field
@@ -47,21 +49,38 @@ it('rejects data that runs into the next entry once the local extra field is kno
       { name: 'b', data: new Uint8Array(50), cdOffset: 100 },
     ]),
   )
-  const err = await readEntryBytes(z, entry(z, 'a'), ctx).catch((e: unknown) => e)
-  // Controller ruling: structural errors carry format 'zip' and no part (as in readZip); the message names the entry.
-  expect(err).toMatchObject({ code: 'CORRUPT', format: 'zip', message: expect.stringContaining('"a"') })
-  expect(err).not.toHaveProperty('part')
+  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+    part: 'a',
+  })
 })
 it('rejects local/central name and method mismatch as structural', async () => {
   const a = await open(rawZip([{ name: 'a.xml', localName: 'evil.xml', data: new Uint8Array(3) }]))
   await expect(readEntryBytes(a.z, entry(a.z, 'a.xml'), a.ctx)).rejects.toMatchObject({
     code: 'CORRUPT',
     format: 'zip',
+    part: 'a.xml',
   })
   const b = await open(rawZip([{ name: 'b.xml', localMethod: 8, data: new Uint8Array(3) }]))
   await expect(readEntryBytes(b.z, entry(b.z, 'b.xml'), b.ctx)).rejects.toMatchObject({
     code: 'CORRUPT',
     format: 'zip',
+    part: 'b.xml',
+  })
+})
+it('rejects a local header without its signature as structural', async () => {
+  // readZip only checks the signature at byte 0, so b's local header is first checked when b is read.
+  const bytes = rawZip([
+    { name: 'a', data: new Uint8Array(1) },
+    { name: 'b', data: new Uint8Array(1) },
+  ])
+  bytes[entry((await open(bytes)).z, 'b').localHeaderOffset] = 0
+  const { z, ctx } = await open(bytes)
+  await expect(readEntryBytes(z, entry(z, 'b'), ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+    part: 'b',
   })
 })
 it('rethrows a DocError from the source as structural while opening an entry; I/O errors pass through', async () => {
@@ -74,7 +93,11 @@ it('rethrows a DocError from the source as structural while opening an entry; I/
   const ctx = createCtx(resolveOptions({}))
   const z = await readZip(source, ctx)
   failure = new DocError('CORRUPT', 'short read', { format: 'unknown' })
-  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({ code: 'CORRUPT', format: 'zip' })
+  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+    part: 'a',
+  })
   failure = new InputReadError(new Error('disk'))
   await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toBe(failure)
 })
@@ -85,12 +108,13 @@ it('flags encrypted entries and unknown methods only when read', async () => {
       { name: 'm', method: 12, data: new Uint8Array(1) },
     ]),
   )
-  await expect(readEntryBytes(z, entry(z, 'e'), ctx)).rejects.toMatchObject({ code: 'ENCRYPTED', part: 'e' })
-  await expect(readEntryBytes(z, entry(z, 'm'), ctx)).rejects.toMatchObject({
-    code: 'CORRUPT',
-    part: 'm',
-    message: expect.stringContaining('compression method'),
-  })
+  // Data errors: no format, so a secondary part is skipped.
+  const encrypted = await readEntryBytes(z, entry(z, 'e'), ctx).catch((e: unknown) => e)
+  expect(encrypted).toMatchObject({ code: 'ENCRYPTED', part: 'e' })
+  expect(encrypted).not.toHaveProperty('format')
+  const method = await readEntryBytes(z, entry(z, 'm'), ctx).catch((e: unknown) => e)
+  expect(method).toMatchObject({ code: 'CORRUPT', part: 'm', message: expect.stringContaining('compression method') })
+  expect(method).not.toHaveProperty('format')
 })
 it('A2: a local entry missing from the central directory is never seen', async () => {
   const { z } = await open(
@@ -115,6 +139,19 @@ it('rejects an oversized declared size before calling inflateRaw', async () => {
   await expect(readEntryBytes(z, entry(z, 'a.xml'), ctx)).rejects.toMatchObject({
     code: 'LIMIT_EXCEEDED',
     limit: 'maxEntryBytes',
+    part: 'a.xml',
+  })
+  expect(inflateRaw).not.toHaveBeenCalled()
+})
+it('rejects a declared size above the remaining maxTotalBytes before calling inflateRaw', async () => {
+  const inflateRaw = vi.fn<InflateRaw>()
+  const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(2048) }, { level: 6 }), {
+    inflateRaw,
+    limits: { maxEntryBytes: 1 << 20, maxTotalBytes: 1024 },
+  })
+  await expect(readEntryBytes(z, entry(z, 'a.xml'), ctx)).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxTotalBytes',
     part: 'a.xml',
   })
   expect(inflateRaw).not.toHaveBeenCalled()

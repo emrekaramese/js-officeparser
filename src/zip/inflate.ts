@@ -24,11 +24,11 @@ const STORED_SLICE = 64 * 1024
  * zip bomb fails with DocError LIMIT_EXCEEDED, and is followed by a `ctx.scheduler.tick()`, so an aborted signal
  * fails with `signal.reason` itself. The chunks may be views of the input: they are read-only.
  *
- * Throws DocError CORRUPT with `format: 'zip'` (a structural problem: the whole document fails) when the local header
- * is malformed, disagrees with the central directory on the name or the compression method, or makes the data run
- * into the next entry. Data problems carry `part` and no `format` (a secondary part is skipped): ENCRYPTED for an
- * encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, or decompressed data whose
- * size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
+ * Throws DocError CORRUPT with `part` and `format: 'zip'` (a structural problem: the whole document fails) when the
+ * local header is malformed, disagrees with the central directory on the name or the compression method, or makes the
+ * data run into the next entry. Data problems carry `part` and no `format` (a secondary part is skipped): ENCRYPTED
+ * for an encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, or decompressed data
+ * whose size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
  */
 export async function* inflateEntry(zip: ZipArchive, entry: ZipEntry, ctx: Ctx): AsyncGenerator<Uint8Array> {
   const part = entry.name
@@ -38,7 +38,7 @@ export async function* inflateEntry(zip: ZipArchive, entry: ZipEntry, ctx: Ctx):
   if (entry.method === METHOD_STORED) {
     chunks = readStored(zip.source, dataOffset, entry)
   } else if (entry.method === METHOD_DEFLATE) {
-    const compressed = await readAt(zip.source, dataOffset, entry.compressedSize, `The data of "${part}"`)
+    const compressed = await readAt(zip.source, dataOffset, entry.compressedSize, `The data of "${part}"`, part)
     const inflateRaw = ctx.opts.inflateRaw
     chunks =
       inflateRaw === undefined
@@ -90,25 +90,32 @@ export async function readEntryBytes(zip: ZipArchive, entry: ZipEntry, ctx: Ctx)
  */
 async function openEntry(source: ByteSource, entry: ZipEntry): Promise<number> {
   const name = entry.name
-  const header = await readAt(source, entry.localHeaderOffset, LOCAL_HEADER_SIZE, `The local header of "${name}"`)
+  const header = await readAt(source, entry.localHeaderOffset, LOCAL_HEADER_SIZE, `The local header of "${name}"`, name)
   const fields = new DataView(header.buffer, header.byteOffset, header.byteLength)
   if (fields.getUint32(0, true) !== LOCAL_HEADER_SIG)
-    throw structural(`The local header of "${name}" is missing or malformed`)
+    throw structural(`The local header of "${name}" is missing or malformed`, name)
   const nameLength = fields.getUint16(26, true)
   const extraLength = fields.getUint16(28, true)
   const dataOffset = entry.localHeaderOffset + LOCAL_HEADER_SIZE + nameLength + extraLength
   // Checked before the local name is read: the local extra field is only known here (archive.ts checks the rest).
   if (dataOffset + entry.compressedSize > entry.dataLimit)
-    throw structural(`The entry "${name}" overlaps the next entry or the central directory`)
+    throw structural(`The entry "${name}" overlaps the next entry or the central directory`, name)
   const localName = decodeZipName(
-    await readAt(source, entry.localHeaderOffset + LOCAL_HEADER_SIZE, nameLength, `The local header of "${name}"`),
+    await readAt(
+      source,
+      entry.localHeaderOffset + LOCAL_HEADER_SIZE,
+      nameLength,
+      `The local header of "${name}"`,
+      name,
+    ),
   )
   if (localName.toLowerCase() !== name.toLowerCase())
-    throw structural(`The local header of "${name}" names a different entry ("${localName}")`)
+    throw structural(`The local header of "${name}" names a different entry ("${localName}")`, name)
   const localMethod = fields.getUint16(8, true)
   if (localMethod !== entry.method)
     throw structural(
       `The local header of "${name}" gives compression method ${localMethod}, the central directory ${entry.method}`,
+      name,
     )
   return dataOffset
 }
@@ -116,7 +123,13 @@ async function openEntry(source: ByteSource, entry: ZipEntry): Promise<number> {
 async function* readStored(source: ByteSource, offset: number, entry: ZipEntry): AsyncGenerator<Uint8Array> {
   const size = entry.compressedSize
   for (let at = 0; at < size; at += STORED_SLICE)
-    yield await readAt(source, offset + at, Math.min(STORED_SLICE, size - at), `The data of "${entry.name}"`)
+    yield await readAt(
+      source,
+      offset + at,
+      Math.min(STORED_SLICE, size - at),
+      `The data of "${entry.name}"`,
+      entry.name,
+    )
 }
 
 /**
@@ -214,7 +227,7 @@ function sizeMismatch(entry: ZipEntry, size: number): DocError {
   )
 }
 
-/** A structural problem of the archive: the whole document fails (spec §5.3). */
-function structural(message: string): DocError {
-  return new DocError('CORRUPT', message, { format: 'zip' })
+/** A structural problem of the archive, found in an entry: the whole document fails (spec §5.3). */
+function structural(message: string, part: string): DocError {
+  return new DocError('CORRUPT', message, { part, format: 'zip' })
 }
