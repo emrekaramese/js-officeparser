@@ -1,6 +1,6 @@
 import { NS } from '../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../xml/parse'
-import { resolveTarget } from './part-name'
+import { resolveTarget, resolveTargetUndecoded } from './part-name'
 
 /** One relationship of a part (or of the package). */
 export interface Relationship {
@@ -9,7 +9,10 @@ export interface Relationship {
   readonly type: string
   /** The last path segment of `type` ('slide', 'officeDocument', …), the same for Transitional and Strict. */
   readonly kind: string
-  /** A part name (see resolveTarget); for an external relationship, the target as written. */
+  /**
+   * A part name (see resolveTarget), or its undecoded form (see resolveTargetUndecoded) when only that names an entry
+   * of the archive; for an external relationship, the target as written.
+   */
   readonly target: string
   /** TargetMode="External": the target is outside the package and is never followed. */
   readonly external: boolean
@@ -27,9 +30,12 @@ export function relKind(type: string): string {
 export class RelsReader implements XmlHandler {
   readonly relationships: Relationship[] = []
   private readonly sourcePart: string
+  private readonly has: (part: string) => boolean
 
-  constructor(sourcePart: string) {
+  /** `has` tells whether the archive has an entry of a name (see resolveInternal). */
+  constructor(sourcePart: string, has: (part: string) => boolean) {
     this.sourcePart = sourcePart
+    this.has = has
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -42,7 +48,7 @@ export class RelsReader implements XmlHandler {
       id: attrs.get('Id') ?? '',
       type,
       kind: relKind(type),
-      target: external ? target : resolveTarget(this.sourcePart, target),
+      target: external ? target : this.resolveInternal(target),
       external,
     })
   }
@@ -50,4 +56,15 @@ export class RelsReader implements XmlHandler {
   end(): void {}
 
   text(): void {}
+
+  /**
+   * The decoded part name of `target`, unless the archive has no such entry but has one under the undecoded name:
+   * some producers (System.IO.Packaging) store URI-escaped item names such as `ppt/notes%201.xml`.
+   */
+  private resolveInternal(target: string): string {
+    const decoded = resolveTarget(this.sourcePart, target)
+    if (this.has(decoded)) return decoded
+    const undecoded = resolveTargetUndecoded(this.sourcePart, target)
+    return undecoded !== decoded && this.has(undecoded) ? undecoded : decoded
+  }
 }

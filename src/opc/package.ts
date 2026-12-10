@@ -5,7 +5,7 @@ import { NS } from '../xml/namespaces'
 import { parseXml, type XmlAttrs, type XmlHandler, type XmlName } from '../xml/parse'
 import { normalizeZipName, type ZipArchive } from '../zip/archive'
 import { inflateEntry } from '../zip/inflate'
-import { relsPartFor, resolveTarget } from './part-name'
+import { partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from './part-name'
 import { type Relationship, RelsReader } from './rels'
 
 /**
@@ -16,8 +16,10 @@ export interface OpcPackage {
   readonly zip: ZipArchive
   readonly ctx: Ctx
   /**
-   * The Override elements of `[Content_Types].xml`: lower-case part name (no leading `/`, escapes decoded) to content
-   * type, the first one winning for a part. Empty when `[Content_Types].xml` is missing or cannot be read.
+   * The Override elements of `[Content_Types].xml`: the part key (see partKey) of each PartName, its escapes decoded,
+   * to its content type. When the PartName with its escapes as written gives another key, that key maps to the content
+   * type too, for a part stored under a URI-escaped item name. The first one wins for a key. Empty when
+   * `[Content_Types].xml` is missing or cannot be read.
    */
   readonly overrides: ReadonlyMap<string, string>
   /** Whether the archive has an entry named `part`. */
@@ -48,11 +50,6 @@ const CONTENT_TYPES_PART = '[Content_Types].xml'
  */
 export async function openPackage(zip: ZipArchive, ctx: Ctx): Promise<OpcPackage> {
   return new Package(zip, ctx, await readContentTypes(zip, ctx))
-}
-
-/** How part names are compared: as ZIP entry names (see normalizeZipName), ignoring case. */
-function partKey(part: string): string {
-  return normalizeZipName(part).toLowerCase()
 }
 
 interface RelsIndex {
@@ -116,7 +113,9 @@ class Package implements OpcPackage {
   private async readRels(sourcePart: string, relsPart: string): Promise<RelsIndex> {
     const entry = this.zip.get(relsPart)
     if (entry === undefined) return { list: [], byId: new Map() }
-    const reader = new RelsReader(sourcePart)
+    // Targets are resolved against the source part's stored name, so they do not depend on the spelling asked first.
+    const source = this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart)
+    const reader = new RelsReader(source, (part) => this.has(part))
     await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
     const byId = new Map<string, Relationship>()
     for (const r of reader.relationships) if (!byId.has(r.id)) byId.set(r.id, r)
@@ -156,8 +155,12 @@ class ContentTypesReader implements XmlHandler, ContentTypes {
     if (type === undefined) return
     if (name.local === 'Override') {
       const partName = attrs.get('PartName')
-      // A PartName is a URI: resolving it from the root drops the leading `/` and decodes its escapes.
-      if (partName !== undefined) setFirst(this.overrides, partKey(resolveTarget('', partName)), type)
+      if (partName !== undefined) {
+        // A PartName is a URI: resolving it from the root drops the leading `/` and decodes its escapes. The form with
+        // the escapes as written is kept too, for a part stored under a URI-escaped item name.
+        setFirst(this.overrides, partKey(resolveTarget('', partName)), type)
+        setFirst(this.overrides, partKey(resolveTargetUndecoded('', partName)), type)
+      }
     } else if (name.local === 'Default') {
       const extension = attrs.get('Extension')
       if (extension !== undefined) setFirst(this.defaults, extension.toLowerCase(), type)

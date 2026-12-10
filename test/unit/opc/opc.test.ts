@@ -1,14 +1,15 @@
 import fc from 'fast-check'
-import { DocError } from '../../../src/api/errors.ts'
+import { DocError, InputReadError } from '../../../src/api/errors.ts'
+import type { Ctx } from '../../../src/core/context.ts'
 import { isSkippable } from '../../../src/core/part-policy.ts'
-import { toSource } from '../../../src/io/source.ts'
+import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { readMetadata } from '../../../src/opc/core-props.ts'
 import { openPackage } from '../../../src/opc/package.ts'
-import { relsPartFor, resolveTarget } from '../../../src/opc/part-name.ts'
+import { partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from '../../../src/opc/part-name.ts'
 import { relKind } from '../../../src/opc/rels.ts'
 import type { XmlHandler } from '../../../src/xml/parse.ts'
-import { normalizeZipName, readZip } from '../../../src/zip/archive.ts'
-import { ctx, enc } from '../../helpers/common.ts'
+import { normalizeZipName, readZip, type ZipArchive } from '../../../src/zip/archive.ts'
+import { ctFor, ctx, enc } from '../../helpers/common.ts'
 import { APP, CORE, CT_PPTX, PKG_RELS, PRES_EMPTY, zipOf, zipOfRaw } from '../../helpers/pptx.ts'
 import { zip } from '../../helpers/zip.ts'
 
@@ -42,20 +43,55 @@ const DOT_CASES: [string, string, string][] = [
 ]
 const BACKSLASH_CASES: [string, string, string][] = [
   ['ppt/slides/slide1.xml', '..\\media\\a.png', 'ppt/media/a.png'],
-  ['', '/ppt%5Cslides%5Cslide1.xml', 'ppt/slides/slide1.xml'],
   ['ppt/presentation.xml', 'slides\\slide1.xml', 'ppt/slides/slide1.xml'],
-  ['ppt/slides/slide1.xml', '..%5C..%5C..%5Cx.xml', 'x.xml'],
   ['ppt/slides/slide1.xml', '.\\..\\media\\.\\b.png', 'ppt/media/b.png'],
   // A written leading `\` is a leading `/`: the target is resolved from the root.
   ['ppt/presentation.xml', '\\ppt\\slides\\slide1.xml', 'ppt/slides/slide1.xml'],
-  // An escaped separator never makes a target root-relative, but it still separates segments.
-  ['ppt/presentation.xml', '%5Cslides%5Cslide1.xml', 'ppt/slides/slide1.xml'],
-  ['ppt/presentation.xml', '%2Fslides%2Fslide1.xml', 'ppt/slides/slide1.xml'],
   // The source part is read the same way.
   ['ppt\\slides\\slide1.xml', '../media/a.png', 'ppt/media/a.png'],
   ['/ppt/slides/slide1.xml', 'a.png', 'ppt/slides/a.png'],
 ]
+/**
+ * Escapes are decoded per segment, after the split on `/` and `\`. A segment that decodes to a separator keeps its
+ * spelling as written (OPC forbids escaped separators), so `%2F` and `%5C` neither split nor make a target
+ * root-relative; a segment with a malformed escape keeps its spelling while the others are still decoded.
+ */
+const SEGMENT_CASES: [string, string, string][] = [
+  ['ppt/presentation.xml', 'a%2F..%2F..%2Fb.xml', 'ppt/a%2F..%2F..%2Fb.xml'],
+  ['ppt/presentation.xml', '%2Fppt/slides/s.xml', 'ppt/%2Fppt/slides/s.xml'],
+  ['ppt/presentation.xml', 'notes%201.xml', 'ppt/notes 1.xml'],
+  ['ppt/slides/s.xml', '%2E%2E/x.xml', 'ppt/x.xml'],
+  ['', '/ppt%5Cslides%5Cslide1.xml', 'ppt%5Cslides%5Cslide1.xml'],
+  ['ppt/slides/slide1.xml', '..%5C..%5C..%5Cx.xml', 'ppt/slides/..%5C..%5C..%5Cx.xml'],
+  ['ppt/presentation.xml', '%5Cslides%5Cslide1.xml', 'ppt/%5Cslides%5Cslide1.xml'],
+  ['ppt/presentation.xml', '%2Fslides%2Fslide1.xml', 'ppt/%2Fslides%2Fslide1.xml'],
+  ['ppt/presentation.xml', '%2e%2E%5Cx.xml', 'ppt/%2e%2E%5Cx.xml'],
+  ['ppt/presentation.xml', 'notes%201/s%ZZ.xml', 'ppt/notes 1/s%ZZ.xml'],
+  ['ppt/presentation.xml', 's%E0%A4/%C3%A7.png', 'ppt/s%E0%A4/ç.png'],
+]
 it.each(RESOLVE_CASES)('resolveTarget(%s, %s) = %s', (s, t, r) => expect(resolveTarget(s, t)).toBe(r))
+it.each(SEGMENT_CASES)('resolveTarget(%s, %s) = %s (escapes decoded per segment)', (s, t, r) =>
+  expect(resolveTarget(s, t)).toBe(r),
+)
+it('a target written with `\\` resolves like its `/` form', () => {
+  for (const [s, t] of [
+    ['ppt/presentation.xml', 'slides\\slide1.xml'],
+    ['ppt/slides/slide1.xml', '..\\media\\i.png'],
+  ] as const) {
+    expect(resolveTarget(s, t)).toBe(resolveTarget(s, t.replaceAll('\\', '/')))
+  }
+  expect(resolveTarget('ppt/slides/slide1.xml', '..\\media\\i.png')).toBe('ppt/media/i.png')
+})
+it('resolveTargetUndecoded keeps every escape as written', () => {
+  expect(resolveTargetUndecoded('ppt/presentation.xml', 'notes%201.xml')).toBe('ppt/notes%201.xml')
+  expect(resolveTargetUndecoded('ppt/slides/s.xml', '%2E%2E/x.xml')).toBe('ppt/slides/%2E%2E/x.xml')
+  expect(resolveTargetUndecoded('ppt/slides/s.xml', '..\\media\\i.png')).toBe('ppt/media/i.png')
+  expect(resolveTargetUndecoded('', '/ppt/notes%201.xml')).toBe('ppt/notes%201.xml')
+})
+it('partKey is one key for every spelling of a part name', () => {
+  expect(partKey('PPT\\Slides\\Slide1.XML')).toBe(partKey('/ppt/slides/slide1.xml'))
+  expect(partKey('/ppt/slides/slide1.xml')).toBe('ppt/slides/slide1.xml')
+})
 it.each(DOT_CASES)('resolveTarget(%s, %s) = %s (dot and empty segments)', (s, t, r) =>
   expect(resolveTarget(s, t)).toBe(r),
 )
@@ -63,9 +99,8 @@ it.each(BACKSLASH_CASES)('resolveTarget(%s, %s) = %s (backslash separators)', (s
   expect(resolveTarget(s, t)).toBe(r),
 )
 it('resolveTarget gives canonical part names: normalizeZipName leaves them unchanged', () => {
-  for (const [s, t] of [...RESOLVE_CASES, ...DOT_CASES, ...BACKSLASH_CASES]) {
-    const r = resolveTarget(s, t)
-    expect(normalizeZipName(r)).toBe(r)
+  for (const [s, t] of [...RESOLVE_CASES, ...DOT_CASES, ...BACKSLASH_CASES, ...SEGMENT_CASES]) {
+    for (const r of [resolveTarget(s, t), resolveTargetUndecoded(s, t)]) expect(normalizeZipName(r)).toBe(r)
   }
   const name = fc.string({
     unit: fc.constantFrom('/', '\\', '.', '%', '2', '5', 'C', 'E', 'F', 'a', 'ç'),
@@ -73,9 +108,10 @@ it('resolveTarget gives canonical part names: normalizeZipName leaves them uncha
   })
   fc.assert(
     fc.property(name, name, (s, t) => {
-      const r = resolveTarget(s, t)
-      expect(normalizeZipName(r)).toBe(r)
-      if (r !== '') for (const segment of r.split('/')) expect(['', '.', '..']).not.toContain(segment)
+      for (const r of [resolveTarget(s, t), resolveTargetUndecoded(s, t)]) {
+        expect(normalizeZipName(r)).toBe(r)
+        if (r !== '') for (const segment of r.split('/')) expect(['', '.', '..']).not.toContain(segment)
+      }
     }),
   )
 })
@@ -218,8 +254,13 @@ it('content types: overrides by normalized part name, defaults by extension', as
     '<Override PartName="/ppt/notes 1.xml" ContentType="second"/>' +
     '</Types>'
   const pkg = await openPackage(...(await zipOf({ '[Content_Types].xml': ct, 'ppt/a.xml': '<a/>' })))
-  expect([...pkg.overrides]).toEqual([['ppt/notes 1.xml', 'n']])
+  // The PartName as written is a key too, for a part stored under its escaped name; the first one wins for a key.
+  expect([...pkg.overrides]).toEqual([
+    ['ppt/notes 1.xml', 'n'],
+    ['ppt/notes%201.xml', 'n'],
+  ])
   expect(pkg.contentType('ppt/Notes 1.xml')).toBe('n')
+  expect(pkg.contentType('ppt/Notes%201.xml')).toBe('n')
   expect(pkg.contentType('ppt/slides/slide1.Xml')).toBe('application/xml')
   expect(pkg.contentType('ppt/media/a.png')).toBeUndefined()
   expect(pkg.contentType('ppt/media/xml')).toBeUndefined()
@@ -335,4 +376,117 @@ it('aborts pass through openPackage and readMetadata', async () => {
   const pkg = await openPackage(second.zip, second.c)
   second.controller.abort(reason)
   await expect(readMetadata(pkg)).rejects.toBe(reason)
+})
+
+describe('ZIP items stored under URI-escaped names', () => {
+  const NOTES = 'application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml'
+  const notes = (stored: Record<string, string>) =>
+    zipOf({
+      '[Content_Types].xml': ctFor('/ppt/notes%201.xml', NOTES),
+      'ppt/_rels/presentation.xml.rels': RELS(REL('rId1', `${T}notesSlide`, 'notes%201.xml')),
+      ...stored,
+    })
+  const roots = async (pkg: Awaited<ReturnType<typeof openPackage>>, part: string) => {
+    const names: string[] = []
+    await pkg.parse(part, { start: (n) => names.push(n.local), end: () => {}, text: () => {} })
+    return names
+  }
+
+  it('a target is the escaped name when only that is stored; the part and its content type are found', async () => {
+    const pkg = await openPackage(...(await notes({ 'ppt/notes%201.xml': '<escaped/>' })))
+    const target = (await pkg.rel('ppt/presentation.xml', 'rId1'))?.target ?? ''
+    expect(target).toBe('ppt/notes%201.xml')
+    expect(pkg.has(target)).toBe(true)
+    expect(await roots(pkg, target)).toEqual(['escaped'])
+    expect(pkg.contentType(target)).toBe(NOTES)
+  })
+  it('the decoded name stays primary', async () => {
+    const decoded = await openPackage(...(await notes({ 'ppt/notes 1.xml': '<decoded/>' })))
+    expect((await decoded.rel('ppt/presentation.xml', 'rId1'))?.target).toBe('ppt/notes 1.xml')
+    expect(decoded.contentType('ppt/notes 1.xml')).toBe(NOTES)
+    const both = await openPackage(
+      ...(await notes({ 'ppt/notes%201.xml': '<escaped/>', 'ppt/notes 1.xml': '<decoded/>' })),
+    )
+    const target = (await both.rel('ppt/presentation.xml', 'rId1'))?.target ?? ''
+    expect(target).toBe('ppt/notes 1.xml')
+    expect(await roots(both, target)).toEqual(['decoded'])
+    // A target that names no stored part resolves to the decoded name.
+    const none = await openPackage(...(await notes({})))
+    expect((await none.rel('ppt/presentation.xml', 'rId1'))?.target).toBe('ppt/notes 1.xml')
+  })
+})
+
+it('rels resolve against the stored name of the source part, whatever spelling asked first', async () => {
+  const files = {
+    'ppt/slides/slide1.xml': '<s/>',
+    'ppt/slides/_rels/slide1.xml.rels': RELS(
+      REL('rId1', `${T}image`, '../media/image1.png'),
+      REL('rId2', `${T}chart`, 'sub/chart1.xml'),
+    ),
+  }
+  const pkg = await openPackage(...(await zipOf(files)))
+  const targets = async (part: string) => (await pkg.rels(part)).map((r) => r.target)
+  expect(await targets('PPT/Slides/Slide1.xml')).toEqual(['ppt/media/image1.png', 'ppt/slides/sub/chart1.xml'])
+  expect(await targets('ppt/slides/slide1.xml')).toEqual(['ppt/media/image1.png', 'ppt/slides/sub/chart1.xml'])
+  // Without a stored source part, the given spelling is used, normalized.
+  const orphan = await openPackage(
+    ...(await zipOf({ 'ppt/slides/_rels/slide1.xml.rels': files['ppt/slides/_rels/slide1.xml.rels'] })),
+  )
+  expect((await orphan.rels('\\PPT\\Slides\\Slide1.xml')).map((r) => r.target)).toEqual([
+    'PPT/media/image1.png',
+    'PPT/Slides/sub/chart1.xml',
+  ])
+})
+
+/** Opens `files` from a source whose reads of `part`'s local header and data throw `error`. */
+async function failingReads(files: Record<string, string>, part: string, error: Error): Promise<[ZipArchive, Ctx]> {
+  const c = ctx()
+  const inner = await toSource(zip(files), 1e9)
+  let failFrom = Number.POSITIVE_INFINITY
+  let failTo = Number.POSITIVE_INFINITY
+  const source: ByteSource = {
+    size: inner.size,
+    read: async (offset, length) => {
+      if (offset >= failFrom && offset < failTo) throw error
+      return inner.read(offset, length)
+    },
+  }
+  const z = await readZip(source, c)
+  const entry = z.get(part)
+  if (entry === undefined) throw new Error(`No entry ${part}`)
+  failFrom = entry.localHeaderOffset
+  failTo = entry.dataLimit
+  return [z, c]
+}
+
+it.each([
+  ['an InputReadError', () => new InputReadError(new Error('disk gone'))],
+  ['a plain Error', () => new Error('boom')],
+])('%s from the input passes through openPackage and readMetadata unchanged', async (_, make) => {
+  const files = {
+    '[Content_Types].xml': CT_PPTX,
+    '_rels/.rels': PKG_RELS,
+    'docProps/core.xml': CORE('t', 'a'),
+    'docProps/app.xml': APP(1),
+  }
+  const ct = make()
+  await expect(openPackage(...(await failingReads(files, '[Content_Types].xml', ct)))).rejects.toBe(ct)
+  for (const part of ['docProps/core.xml', 'docProps/app.xml']) {
+    const err = make()
+    const pkg = await openPackage(...(await failingReads(files, part, err)))
+    await expect(readMetadata(pkg)).rejects.toBe(err)
+  }
+})
+
+it('a structural zip error in the package rels is not swallowed by readMetadata', async () => {
+  // The local name has the central name's length, so only reading the entry finds the mismatch.
+  const [z, c] = await zipOfRaw([
+    { name: '_rels/.rels', localName: '_rels/.relz', data: enc(PKG_RELS) },
+    { name: 'docProps/core.xml', data: enc(CORE('t', 'a')) },
+  ])
+  await expect(readMetadata(await openPackage(z, c))).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+    part: '_rels/.rels',
+  })
 })
