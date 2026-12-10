@@ -1,0 +1,212 @@
+import { runInNewContext } from 'node:vm'
+import { InputReadError } from '../../../src/api/errors.ts'
+import { assertInput } from '../../../src/api/options.ts'
+import { toSource } from '../../../src/io/source.ts'
+
+const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251)
+it('reads a Uint8Array view honouring byteOffset without copying', async () => {
+  const backing = bytes(100)
+  const view = backing.subarray(10, 60)
+  const s = await toSource(view, 1000)
+  expect(s.size).toBe(50)
+  expect([...(await s.read(5, 3))]).toEqual([15, 16, 17])
+  expect((await s.read(5, 3)).buffer).toBe(backing.buffer)
+  expect(backing[10]).toBe(10) // the input is unchanged
+})
+it('reads ArrayBuffer and Blob', async () => {
+  expect((await toSource(bytes(8).buffer, 100)).size).toBe(8)
+  const blob = new Blob([bytes(5000)])
+  const spy = vi.spyOn(blob, 'slice')
+  const s = await toSource(blob, 10_000)
+  expect([...(await s.read(4096, 2))]).toEqual([4096 % 251, 4097 % 251])
+  expect(spy).toHaveBeenCalledWith(4096, 4098) // only the requested range
+})
+it('buffers a ReadableStream up to the limit', async () => {
+  const stream = new Blob([bytes(300)]).stream()
+  expect((await toSource(stream, 1000)).size).toBe(300)
+  await expect(toSource(new Blob([bytes(300)]).stream(), 299)).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxInputBytes',
+  })
+})
+it('wraps stream failures as InputReadError carrying the original error', async () => {
+  const boom = new Error('connection reset')
+  const stream = new ReadableStream({
+    pull(c) {
+      c.error(boom)
+    },
+  })
+  await expect(toSource(stream, 1000)).rejects.toSatisfy(
+    (e: unknown) => e instanceof InputReadError && e.original === boom,
+  )
+})
+it('rejects reads outside the input', async () => {
+  const s = await toSource(bytes(10), 100)
+  await expect(s.read(8, 5)).rejects.toMatchObject({ code: 'CORRUPT' })
+})
+it('rejects Blob over maxInputBytes before reading', async () => {
+  await expect(toSource(new Blob([bytes(11)]), 10)).rejects.toMatchObject({ limit: 'maxInputBytes' })
+})
+
+it('accepts and reads byte inputs from another realm', async () => {
+  const foreign = runInNewContext('new Uint8Array([1, 2, 3])')
+  expect(foreign instanceof Uint8Array).toBe(false)
+  expect(() => assertInput(foreign)).not.toThrow()
+  const s = await toSource(foreign, 10)
+  expect(s.size).toBe(3)
+  expect([...(await s.read(0, 3))]).toEqual([1, 2, 3])
+  const foreignBuffer = runInNewContext('new Uint8Array([4, 5]).buffer')
+  expect(() => assertInput(foreignBuffer)).not.toThrow()
+  expect([...(await (await toSource(foreignBuffer, 10)).read(0, 2))]).toEqual([4, 5])
+})
+
+it('reads a Node Buffer as a plain Uint8Array view of the same memory', async () => {
+  const buf = Buffer.from(bytes(20))
+  const part = await (await toSource(buf, 100)).read(2, 4)
+  expect(Buffer.isBuffer(part)).toBe(false)
+  expect(part.buffer).toBe(buf.buffer)
+  expect([...part]).toEqual([2, 3, 4, 5])
+})
+
+it('reads an ArrayBuffer in place', async () => {
+  const ab = bytes(8).buffer
+  const part = await (await toSource(ab, 100)).read(6, 2)
+  expect(part.buffer).toBe(ab)
+  expect([...part]).toEqual([6, 7])
+})
+
+const kinds: [string, (n: number) => Parameters<typeof toSource>[0]][] = [
+  ['Uint8Array', (n) => bytes(n)],
+  ['ArrayBuffer', (n) => bytes(n).buffer],
+  ['Blob', (n) => new Blob([bytes(n)])],
+  ['ReadableStream', (n) => new Blob([bytes(n)]).stream()],
+]
+
+it.each(kinds)('%s: accepts exactly maxInputBytes and rejects one byte more', async (_, make) => {
+  expect((await toSource(make(64), 64)).size).toBe(64)
+  const err = await toSource(make(65), 64).catch((e: unknown) => e)
+  expect(err).toMatchObject({ name: 'DocError', code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes', format: 'unknown' })
+})
+
+it.each(kinds)('%s: rejects reads outside the input as CORRUPT', async (_, make) => {
+  const s = await toSource(make(10), 100)
+  for (const [offset, length] of [
+    [8, 3],
+    [-1, 2],
+    [0, -1],
+    [11, 0],
+    [Number.NaN, 1],
+  ] as const)
+    await expect(s.read(offset, length)).rejects.toMatchObject({ code: 'CORRUPT', format: 'unknown' })
+  expect([...(await s.read(10, 0))]).toEqual([])
+  expect([...(await s.read(7, 3))]).toEqual([7, 8, 9])
+})
+
+it('checks the Blob size before reading any of it', async () => {
+  const blob = new Blob([bytes(11)])
+  const slice = vi.spyOn(blob, 'slice')
+  const arrayBuffer = vi.spyOn(blob, 'arrayBuffer')
+  await expect(toSource(blob, 10)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+  expect(slice).not.toHaveBeenCalled()
+  expect(arrayBuffer).not.toHaveBeenCalled()
+})
+
+it('wraps Blob read failures as InputReadError carrying the original error', async () => {
+  const boom = new Error('NotReadableError')
+  const blob = new Blob([bytes(10)])
+  vi.spyOn(blob, 'slice').mockReturnValue({ arrayBuffer: () => Promise.reject(boom) } as unknown as Blob)
+  const s = await toSource(blob, 100)
+  await expect(s.read(0, 4)).rejects.toSatisfy((e: unknown) => e instanceof InputReadError && e.original === boom)
+})
+
+it('rejects a Blob-like whose slice returns the wrong number of bytes', async () => {
+  const short = {
+    size: 10,
+    slice: () => ({ arrayBuffer: async () => new ArrayBuffer(2) }),
+    arrayBuffer: async () => new ArrayBuffer(10),
+  } as unknown as Blob
+  const s = await toSource(short, 100)
+  await expect(s.read(0, 4)).rejects.toBeInstanceOf(InputReadError)
+})
+
+it('cancels the stream when it exceeds maxInputBytes', async () => {
+  const cancel = vi.fn()
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) {
+      c.enqueue(bytes(100))
+    },
+    cancel,
+  })
+  await expect(toSource(stream, 250)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' })
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('reports a stream chunk that is not a Uint8Array as an InputReadError with a TypeError', async () => {
+  const cancel = vi.fn()
+  const stream = new ReadableStream({
+    start(c) {
+      c.enqueue('text')
+    },
+    cancel,
+  })
+  const err = await toSource(stream as ReadableStream<Uint8Array>, 100).catch((e: unknown) => e)
+  expect(err).toBeInstanceOf(InputReadError)
+  expect((err as InputReadError).original).toBeInstanceOf(TypeError)
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('reports a locked stream as an InputReadError', async () => {
+  const stream = new Blob([bytes(4)]).stream()
+  stream.getReader()
+  const err = await toSource(stream, 100).catch((e: unknown) => e)
+  expect(err).toBeInstanceOf(InputReadError)
+  expect((err as InputReadError).original).toBeInstanceOf(TypeError)
+})
+
+it.each(kinds)('%s: rejects with signal.reason at once when the signal is already aborted', async (_, make) => {
+  const reason = new Error('stop')
+  const input = make(10)
+  // The input is also over the limit: the abort is checked first.
+  await expect(toSource(input, 5, AbortSignal.abort(reason))).rejects.toBe(reason)
+  if (input instanceof ReadableStream) expect(input.locked).toBe(false) // never touched
+})
+
+it('stops buffering a stream when the signal aborts between chunks', async () => {
+  const controller = new AbortController()
+  const reason = new Error('stop')
+  const cancel = vi.fn()
+  let pulls = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) {
+      c.enqueue(bytes(10))
+      if (++pulls === 3) controller.abort(reason)
+    },
+    cancel,
+  })
+  await expect(toSource(stream, 1000, controller.signal)).rejects.toBe(reason)
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('stops waiting on a stalled stream when the signal aborts', async () => {
+  const controller = new AbortController()
+  const reason = new Error('timeout')
+  const cancel = vi.fn()
+  const stalled = new ReadableStream<Uint8Array>({ cancel })
+  const pending = toSource(stalled, 1000, controller.signal)
+  controller.abort(reason)
+  await expect(pending).rejects.toBe(reason)
+  expect(cancel).toHaveBeenCalledWith(reason)
+})
+
+it('concatenates stream chunks in order', async () => {
+  const chunks = [bytes(3), Uint8Array.of(200, 201), new Uint8Array(0), bytes(2)]
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) {
+      const next = chunks.shift()
+      if (next === undefined) c.close()
+      else c.enqueue(next)
+    },
+  })
+  const s = await toSource(stream, 100)
+  expect([...(await s.read(0, s.size))]).toEqual([0, 1, 2, 200, 201, 0, 1])
+})

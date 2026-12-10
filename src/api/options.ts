@@ -107,17 +107,35 @@ function readLimits(given: Record<string, unknown>, limits: Limits): void {
   }
 }
 
+// The byte checks use the built-in brand rather than instanceof, so values from another realm (a vm context,
+// an iframe, a Jest environment) are recognized too. Node Buffers are Uint8Arrays.
+
+/** True for a Uint8Array (a Node Buffer too) from any realm. */
+export function isUint8Array(x: unknown): x is Uint8Array {
+  return ArrayBuffer.isView(x) && Object.prototype.toString.call(x) === '[object Uint8Array]'
+}
+
+/** True for an ArrayBuffer from any realm; a SharedArrayBuffer is not one. */
+export function isArrayBuffer(x: unknown): x is ArrayBuffer {
+  return Object.prototype.toString.call(x) === '[object ArrayBuffer]'
+}
+
+/** True for an object with the Blob members that reading uses: size, slice and arrayBuffer. */
+export function isBlobLike(x: unknown): x is Blob {
+  if (typeof x !== 'object' || x === null) return false
+  const b = x as { arrayBuffer?: unknown; size?: unknown; slice?: unknown }
+  return typeof b.arrayBuffer === 'function' && typeof b.size === 'number' && typeof b.slice === 'function'
+}
+
 /**
- * Checks that the input is one of the accepted kinds: Uint8Array, ArrayBuffer, or an object that behaves
- * like a Blob or a ReadableStream (checked by shape, so Blob and stream objects from any runtime work).
+ * Checks that the input is one of the accepted kinds: Uint8Array or ArrayBuffer (from any realm), or an object
+ * that behaves like a Blob or a ReadableStream (checked by shape, so Blob and stream objects from any runtime work).
  */
 export function assertInput(input: unknown): asserts input is Input {
-  if (input instanceof Uint8Array || input instanceof ArrayBuffer) return
-  if (typeof input === 'object' && input !== null) {
-    const x = input as { arrayBuffer?: unknown; size?: unknown; slice?: unknown; getReader?: unknown }
-    const blobLike = typeof x.arrayBuffer === 'function' && typeof x.size === 'number' && typeof x.slice === 'function'
-    if (blobLike || typeof x.getReader === 'function') return
-  }
+  // toSource classifies with the same predicates, in the same order.
+  if (isUint8Array(input) || isArrayBuffer(input) || isBlobLike(input)) return
+  if (typeof input === 'object' && input !== null && typeof (input as { getReader?: unknown }).getReader === 'function')
+    return
   if (typeof input === 'string')
     throw new TypeError(
       'Input must be the file contents (Uint8Array, ArrayBuffer, Blob or ReadableStream); file paths are not accepted',

@@ -1,5 +1,6 @@
+import { runInNewContext } from 'node:vm'
 import { DEFAULT_LIMITS, EDGE_LIMITS, OUTPUT_LIMIT_KEYS, SECURITY_LIMIT_KEYS } from '../../../src/api/limits.ts'
-import { assertInput, resolveOptions } from '../../../src/api/options.ts'
+import { assertInput, isArrayBuffer, isUint8Array, resolveOptions } from '../../../src/api/options.ts'
 
 it('applies defaults', () => {
   const o = resolveOptions(undefined)
@@ -137,4 +138,21 @@ it('needs the Blob members that reading uses', () => {
 
 it('explains that file paths are not accepted', () => {
   expect(() => assertInput('report.pptx')).toThrow(/file path/)
+})
+
+it('recognizes Uint8Array and ArrayBuffer by brand, from any realm', () => {
+  expect(isUint8Array(new Uint8Array(1))).toBe(true)
+  expect(isUint8Array(Buffer.alloc(1))).toBe(true)
+  expect(isUint8Array(runInNewContext('new Uint8Array(1)'))).toBe(true)
+  for (const x of [
+    new Uint8ClampedArray(1),
+    new Int8Array(1),
+    new DataView(new ArrayBuffer(1)),
+    [1],
+    new ArrayBuffer(1),
+  ])
+    expect(isUint8Array(x)).toBe(false)
+  expect(isArrayBuffer(new ArrayBuffer(1))).toBe(true)
+  expect(isArrayBuffer(runInNewContext('new ArrayBuffer(1)'))).toBe(true)
+  for (const x of [new SharedArrayBuffer(1), new Uint8Array(1), {}]) expect(isArrayBuffer(x)).toBe(false)
 })
