@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { DocError } from '../../../src/api/errors.ts'
 import { isSkippable } from '../../../src/core/part-policy.ts'
 import { toSource } from '../../../src/io/source.ts'
@@ -6,7 +7,7 @@ import { openPackage } from '../../../src/opc/package.ts'
 import { relsPartFor, resolveTarget } from '../../../src/opc/part-name.ts'
 import { relKind } from '../../../src/opc/rels.ts'
 import type { XmlHandler } from '../../../src/xml/parse.ts'
-import { readZip } from '../../../src/zip/archive.ts'
+import { normalizeZipName, readZip } from '../../../src/zip/archive.ts'
 import { ctx, enc } from '../../helpers/common.ts'
 import { APP, CORE, CT_PPTX, PKG_RELS, PRES_EMPTY, zipOf, zipOfRaw } from '../../helpers/pptx.ts'
 import { zip } from '../../helpers/zip.ts'
@@ -19,7 +20,7 @@ const T = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 const CORE_TYPE = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties'
 const NO_EVENTS: XmlHandler = { start: () => {}, end: () => {}, text: () => {} }
 
-it.each([
+const RESOLVE_CASES: [string, string, string][] = [
   ['ppt/slides/slide1.xml', '../media/a.png', 'ppt/media/a.png'],
   ['ppt/presentation.xml', 'slides/slide2.xml', 'ppt/slides/slide2.xml'],
   ['ppt/presentation.xml', '/ppt/slides/slide3.xml', 'ppt/slides/slide3.xml'],
@@ -32,16 +33,56 @@ it.each([
   ['ppt/slides/slide1.xml', '../media/100%.png', 'ppt/media/100%.png'],
   ['ppt/presentation.xml', '%E0%A4%A', 'ppt/%E0%A4%A'],
   ['ppt/presentation.xml', '../../../x.xml', 'x.xml'],
-])('resolveTarget(%s, %s) = %s', (s, t, r) => expect(resolveTarget(s, t)).toBe(r))
-it.each([
+]
+const DOT_CASES: [string, string, string][] = [
   ['ppt/slides/slide1.xml', './../media/./b.png', 'ppt/media/b.png'],
   ['ppt/slides/slide1.xml', '..//media/c.png', 'ppt/media/c.png'],
   ['ppt/slides/slide1.xml', '/../../d.xml', 'd.xml'],
   ['ppt/presentation.xml', '%2E%2E/e.xml', 'e.xml'],
-])('resolveTarget(%s, %s) = %s (dot and empty segments)', (s, t, r) => expect(resolveTarget(s, t)).toBe(r))
+]
+const BACKSLASH_CASES: [string, string, string][] = [
+  ['ppt/slides/slide1.xml', '..\\media\\a.png', 'ppt/media/a.png'],
+  ['', '/ppt%5Cslides%5Cslide1.xml', 'ppt/slides/slide1.xml'],
+  ['ppt/presentation.xml', 'slides\\slide1.xml', 'ppt/slides/slide1.xml'],
+  ['ppt/slides/slide1.xml', '..%5C..%5C..%5Cx.xml', 'x.xml'],
+  ['ppt/slides/slide1.xml', '.\\..\\media\\.\\b.png', 'ppt/media/b.png'],
+  // A written leading `\` is a leading `/`: the target is resolved from the root.
+  ['ppt/presentation.xml', '\\ppt\\slides\\slide1.xml', 'ppt/slides/slide1.xml'],
+  // An escaped separator never makes a target root-relative, but it still separates segments.
+  ['ppt/presentation.xml', '%5Cslides%5Cslide1.xml', 'ppt/slides/slide1.xml'],
+  ['ppt/presentation.xml', '%2Fslides%2Fslide1.xml', 'ppt/slides/slide1.xml'],
+  // The source part is read the same way.
+  ['ppt\\slides\\slide1.xml', '../media/a.png', 'ppt/media/a.png'],
+  ['/ppt/slides/slide1.xml', 'a.png', 'ppt/slides/a.png'],
+]
+it.each(RESOLVE_CASES)('resolveTarget(%s, %s) = %s', (s, t, r) => expect(resolveTarget(s, t)).toBe(r))
+it.each(DOT_CASES)('resolveTarget(%s, %s) = %s (dot and empty segments)', (s, t, r) =>
+  expect(resolveTarget(s, t)).toBe(r),
+)
+it.each(BACKSLASH_CASES)('resolveTarget(%s, %s) = %s (backslash separators)', (s, t, r) =>
+  expect(resolveTarget(s, t)).toBe(r),
+)
+it('resolveTarget gives canonical part names: normalizeZipName leaves them unchanged', () => {
+  for (const [s, t] of [...RESOLVE_CASES, ...DOT_CASES, ...BACKSLASH_CASES]) {
+    const r = resolveTarget(s, t)
+    expect(normalizeZipName(r)).toBe(r)
+  }
+  const name = fc.string({
+    unit: fc.constantFrom('/', '\\', '.', '%', '2', '5', 'C', 'E', 'F', 'a', 'ç'),
+    maxLength: 24,
+  })
+  fc.assert(
+    fc.property(name, name, (s, t) => {
+      const r = resolveTarget(s, t)
+      expect(normalizeZipName(r)).toBe(r)
+      if (r !== '') for (const segment of r.split('/')) expect(['', '.', '..']).not.toContain(segment)
+    }),
+  )
+})
 it('relsPartFor', () => {
   expect(relsPartFor('ppt/slides/slide1.xml')).toBe('ppt/slides/_rels/slide1.xml.rels')
   expect(relsPartFor('')).toBe('_rels/.rels')
+  expect(relsPartFor('ppt\\slides\\slide1.xml')).toBe('ppt/slides/_rels/slide1.xml.rels')
 })
 it('relKind uses the last path segment (Transitional, Strict, Microsoft)', () => {
   expect(relKind('http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide')).toBe('slide')
@@ -140,6 +181,21 @@ it('resolves relationship targets against their source part; external targets st
   expect((await pkg.rel('ppt/slides/slide1.xml', 'rId1'))?.kind).toBe('image')
   expect(await pkg.rel('ppt/slides/slide1.xml', 'rId9')).toBeUndefined()
   expect(await pkg.rel('ppt/slides/slide2.xml', 'rId1')).toBeUndefined()
+})
+it('targets written with backslashes find their part, its rels and its children', async () => {
+  const pkg = await openPackage(
+    ...(await zipOf({
+      'ppt/_rels/presentation.xml.rels': RELS(REL('rId1', `${T}slide`, 'slides\\slide1.xml')),
+      'ppt/slides/slide1.xml': '<a/>',
+      'ppt/slides/_rels/slide1.xml.rels': RELS(REL('rId1', `${T}image`, '..\\media\\i.png')),
+      'ppt/media/i.png': 'png',
+    })),
+  )
+  const slide = (await pkg.rel('ppt/presentation.xml', 'rId1'))?.target
+  expect(slide).toBe('ppt/slides/slide1.xml')
+  const image = (await pkg.rel(slide ?? '', 'rId1'))?.target
+  expect(image).toBe('ppt/media/i.png')
+  expect(pkg.has(image ?? '')).toBe(true)
 })
 it('broken relationships are CORRUPT for their rels part; parsing a missing part is CORRUPT', async () => {
   const pkg = await openPackage(...(await zipOf({ 'ppt/slides/_rels/slide1.xml.rels': '<broken' })))
