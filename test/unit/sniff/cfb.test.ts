@@ -28,6 +28,13 @@ const le = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength)
 const CORRUPT = { code: 'CORRUPT', format: 'cfb' }
 /** Start sector of the directory entry named `name`. */
 const startOf = (b: Uint8Array, name: string) => le(b).getUint32(findDirEntry(b, name) + 0x74, true)
+const two = () => cfb({ a: new Uint8Array(3), b: new Uint8Array(3) })
+/** two(), with `f` applied to directory entry `id` (0 root, 1 'a', 2 'b', 3 unused). */
+const entry = (id: number, f: (v: DataView, at: number) => void) => () => {
+  const b = two()
+  f(le(b), dirEntryOffset(b, id))
+  return b
+}
 
 it.each([
   [
@@ -171,17 +178,10 @@ describe('streams', () => {
 })
 
 describe('malformed files are CORRUPT with format cfb', () => {
-  const two = () => cfb({ a: new Uint8Array(3), b: new Uint8Array(3) })
   /** two(), with `f` applied to its header. */
   const header = (f: (v: DataView) => void) => () => {
     const b = two()
     f(le(b))
-    return b
-  }
-  /** two(), with `f` applied to directory entry `id` (0 root, 1 'a', 2 'b', 3 unused). */
-  const entry = (id: number, f: (v: DataView, at: number) => void) => () => {
-    const b = two()
-    f(le(b), dirEntryOffset(b, id))
     return b
   }
   it.each<[string, () => Uint8Array]>([
@@ -218,13 +218,14 @@ describe('malformed files are CORRUPT with format cfb', () => {
       },
     ],
     ['a first entry that is not the root', entry(0, (v, at) => v.setUint8(at + 0x42, 1))],
-    ['a root whose child is the root', entry(0, (v, at) => v.setUint32(at + 0x4c, 0, true))],
-    ['a right sibling loop', entry(2, (v, at) => v.setUint32(at + 0x48, 1, true))],
-    ['a left sibling loop', entry(2, (v, at) => v.setUint32(at + 0x44, 2, true))],
     ['a sibling outside the directory', entry(2, (v, at) => v.setUint32(at + 0x48, 4, true))],
-    ['an unused entry in the tree', entry(2, (v, at) => v.setUint8(at + 0x42, 0))],
-    ['a second root in the tree', entry(2, (v, at) => v.setUint8(at + 0x42, 5))],
-    ['names that differ only in case', () => cfb({ Data: new Uint8Array(3), DATA: new Uint8Array(3) })],
+    [
+      'a skipped entry whose sibling is outside the directory',
+      entry(2, (v, at) => {
+        v.setUint8(at + 0x42, 0)
+        v.setUint32(at + 0x44, 0x7fff, true)
+      }),
+    ],
   ])('%s', async (_, build) => {
     const err = await open(build()).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(DocError)
@@ -300,6 +301,88 @@ describe('malformed files are CORRUPT with format cfb', () => {
     ])('rejects %s', async (_, corrupt) => {
       await expect(mini(corrupt)).rejects.toMatchObject(CORRUPT)
     })
+
+    it('rejects a mini sector past the mini stream size inside its first sector', async () => {
+      // 'small' takes mini sectors 0-4. With the mini stream declared as 192 bytes (mini sectors 0-2), mini sector 3
+      // still lies in the mini stream's first sector, so only the walk's bound on the mini stream size rejects it.
+      const b = cfb({ small: new Uint8Array(300) })
+      le(b).setUint32(root(b) + 0x78, 192, true)
+      await expect((await open(b)).readStream('small', 300)).rejects.toMatchObject(CORRUPT)
+    })
+  })
+})
+
+describe('quirky directory trees are read leniently', () => {
+  it.each<[string, () => Uint8Array, string[]]>([
+    ['a root whose child is the root', entry(0, (v, at) => v.setUint32(at + 0x4c, 0, true)), []],
+    ['a right sibling loop', entry(2, (v, at) => v.setUint32(at + 0x48, 1, true)), ['a', 'b']],
+    ['a left sibling loop', entry(2, (v, at) => v.setUint32(at + 0x44, 2, true)), ['a', 'b']],
+    ['a shared subtree', entry(2, (v, at) => v.setUint32(at + 0x44, 1, true)), ['a', 'b']],
+    ['an unused entry in the tree', entry(2, (v, at) => v.setUint8(at + 0x42, 0)), ['a']],
+    ['a second root in the tree', entry(2, (v, at) => v.setUint8(at + 0x42, 5)), ['a']],
+    [
+      'names that differ only in case',
+      () => cfb({ Data: new Uint8Array(3), DATA: new Uint8Array(3) }),
+      ['Data', 'DATA'],
+    ],
+  ])('%s', async (_, build, names) => {
+    expect((await open(build())).names).toEqual(names)
+  })
+
+  it.each([
+    [
+      { WordDocument: fib(true), worddocument: fib(false) },
+      { format: 'doc', encrypted: true },
+    ],
+    [
+      { worddocument: fib(false), WordDocument: fib(true) },
+      { format: 'doc', encrypted: false },
+    ],
+  ])('a name that repeats ignoring case resolves to its first entry %#', async (streams, expected) => {
+    expect(await classify2(cfb(streams))).toEqual(expected)
+  })
+  it('reads the first of two entries whose names differ only in case', async () => {
+    const f = await open(cfb({ Data: new Uint8Array([1]), DATA: new Uint8Array([2]) }))
+    expect(await f.readStream('data', 10)).toEqual(new Uint8Array([1]))
+  })
+
+  // 'junk' is entry 1 and 'Workbook' entry 2, reached as the right sibling of 'junk'.
+  it.each([0, 3, 5])('skips an entry of type %i but still walks its right sibling', async (type) => {
+    const b = cfb({ junk: new Uint8Array(3), Workbook: xlsWb(true) })
+    b[findDirEntry(b, 'junk') + 0x42] = type
+    expect((await open(b)).names).toEqual(['Workbook'])
+    expect(await classify2(b)).toEqual({ format: 'xls', encrypted: true })
+  })
+  it('skips an entry of another type but still walks its left sibling', async () => {
+    // Root -> 'junk' (type 3), whose left sibling is 'Workbook'.
+    const b = cfb({ Workbook: xlsWb(true), junk: new Uint8Array(3) })
+    const v = le(b)
+    v.setUint32(dirEntryOffset(b, 0) + 0x4c, 2, true)
+    v.setUint32(findDirEntry(b, 'Workbook') + 0x48, 0xffffffff, true)
+    v.setUint32(findDirEntry(b, 'junk') + 0x44, 1, true)
+    b[findDirEntry(b, 'junk') + 0x42] = 3
+    expect(await classify2(b)).toEqual({ format: 'xls', encrypted: true })
+  })
+  it('classifies a tree whose right sibling points back to an earlier entry', async () => {
+    const b = cfb({ Workbook: xlsWb(true), other: new Uint8Array(3) })
+    le(b).setUint32(findDirEntry(b, 'other') + 0x48, 1, true)
+    expect(await classify2(b)).toEqual({ format: 'xls', encrypted: true })
+  })
+})
+
+describe('maxEntries', () => {
+  const three = () => cfb({ a: new Uint8Array(3), b: new Uint8Array(3), c: new Uint8Array(3) })
+  const LIMIT = { code: 'LIMIT_EXCEEDED', limit: 'maxEntries', format: 'cfb' }
+  it('caps the entries under the root storage', async () => {
+    expect((await open(three(), { limits: { maxEntries: 3 } })).names).toEqual(['a', 'b', 'c'])
+    const err = await open(three(), { limits: { maxEntries: 2 } }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject(LIMIT)
+  })
+  it('counts skipped entries too, since the walk holds them', async () => {
+    const b = three()
+    b[findDirEntry(b, 'c') + 0x42] = 0
+    await expect(open(b, { limits: { maxEntries: 2 } })).rejects.toMatchObject(LIMIT)
   })
 })
 
@@ -326,10 +409,10 @@ describe('reads, budget and cancellation', () => {
     fail.on = true
     await expect(f.readStream('big', 10)).rejects.toMatchObject({ ...CORRUPT, message: 'Read failed' })
     await expect(f.readStream('small', 10)).rejects.toMatchObject({ ...CORRUPT, message: 'Read failed' })
-    await expect(openCfb(source, createCtx(resolveOptions({})))).rejects.toMatchObject({
-      ...CORRUPT,
-      message: 'Read failed',
-    })
+    const err = await openCfb(source, createCtx(resolveOptions({}))).catch((e: unknown) => e)
+    expect(err).toMatchObject({ ...CORRUPT, message: 'Read failed' })
+    expect(err).not.toBe(error)
+    expect((err as Error).cause).toBe(error)
   })
   it('lets other read errors through unchanged', async () => {
     const error = new InputReadError(new Error('reset'))
@@ -361,6 +444,20 @@ describe('reads, budget and cancellation', () => {
       limit: 'maxTotalBytes',
       format: 'cfb',
     })
+  })
+  it('yields to the scheduler while walking a long mini stream chain', async () => {
+    // The root entry is repointed at the 2049-sector chain of 'big', so the mini stream walk takes 2049 steps and
+    // ticks after steps 1024 and 2048; the MiniFAT read and the stream read tick once each.
+    const big = new Uint8Array(2048 * 512 + 100)
+    const b = cfb({ small: new Uint8Array([1, 2, 3]), big })
+    const root = dirEntryOffset(b, 0)
+    le(b).setUint32(root + 0x74, startOf(b, 'big'), true)
+    le(b).setUint32(root + 0x78, big.length, true)
+    const ctx = createCtx(resolveOptions({}))
+    const f = await openCfb(await toSource(b, 1e9), ctx)
+    const tick = vi.spyOn(ctx.scheduler, 'tick')
+    expect(await f.readStream('small', 3)).toEqual(new Uint8Array(3))
+    expect(tick).toHaveBeenCalledTimes(4)
   })
   it('rejects with the abort reason', async () => {
     const reason = new Error('stop')

@@ -5,12 +5,16 @@ import type { ByteSource } from '../io/source'
 
 /** A compound file (MS-CFB: .doc, .xls, .ppt, encrypted OOXML), opened to read the streams under its root storage. */
 export interface CfbFile {
-  /** Names of the entries (streams and storages) directly under the root storage, in directory tree order. */
+  /**
+   * Names of the entries (streams and storages) directly under the root storage, in directory tree order. A name
+   * that repeats ignoring case is listed each time it occurs.
+   */
   readonly names: readonly string[]
   /**
    * Resolves to a copy of the first `maxBytes` bytes of the stream `name` directly under the root storage (the name
-   * is matched case-insensitively), or to undefined when there is no such stream. Rejects with DocError CORRUPT
-   * (`format: 'cfb'`) when the stream's sector chain is broken.
+   * is matched case-insensitively; when several entries match, the first in tree order is used), or to undefined
+   * when there is no such entry or it is not a stream. Rejects with DocError CORRUPT (`format: 'cfb'`) when the
+   * stream's sector chain is broken.
    */
   readStream(name: string, maxBytes: number): Promise<Uint8Array | undefined>
 }
@@ -36,8 +40,8 @@ const TYPE_STREAM = 2
 const TYPE_ROOT = 5
 /** The part name every read of a compound file is charged to. */
 const BUDGET_PART = 'cfb'
-/** The directory tree walk yields to the scheduler after this many steps. */
-const TREE_STEPS_PER_TICK = 1024
+/** A tree or chain walk that reads nothing per step yields to the scheduler after this many steps. */
+const STEPS_PER_TICK = 1024
 
 interface DirEntry {
   readonly name: string
@@ -54,9 +58,11 @@ interface DirEntry {
  * directly under the root storage. Streams, the MiniFAT and the mini stream are read only by `readStream`.
  *
  * Every chain is walked with a set of visited sectors and may only name sectors inside the file, so a loop or a
- * reference outside the file is reported instead of followed. Rejects with DocError CORRUPT for any structural
- * problem; every DocError, including those of `source.read` and of the byte budget (every byte read is charged to
- * `ctx.bytes`), carries `format: 'cfb'`.
+ * reference outside the file is reported instead of followed. The directory tree is read leniently (spec §8.5 only
+ * needs the names): an entry reached twice, or one that is neither a stream nor a storage, is skipped. Rejects
+ * with DocError CORRUPT for any structural problem, and with DocError LIMIT_EXCEEDED (`maxEntries`) when the root's
+ * tree holds more than `ctx.limits.maxEntries` entries; every DocError, including those of `source.read` and of the
+ * byte budget (every byte read is charged to `ctx.bytes`), carries `format: 'cfb'`.
  */
 export async function openCfb(source: ByteSource, ctx: Ctx): Promise<CfbFile> {
   if (source.size < HEADER_SIZE) throw corrupt('The file is too small to be a compound file')
@@ -92,13 +98,12 @@ export async function openCfb(source: ByteSource, ctx: Ctx): Promise<CfbFile> {
   const byName = new Map<string, DirEntry>()
   const names: string[] = []
   await entries.children(root, ctx, (entry) => {
+    // A name that repeats ignoring case resolves to its first entry in tree order.
     const key = entry.name.toLowerCase()
-    if (byName.has(key))
-      throw corrupt(`The name "${entry.name}" occurs more than once in the root storage (ignoring case)`)
-    byName.set(key, entry)
+    if (!byName.has(key)) byName.set(key, entry)
     names.push(entry.name)
   })
-  const streams = new StreamReader(reader, root, header.getUint32(0x3c, true))
+  const streams = new StreamReader(reader, ctx, root, header.getUint32(0x3c, true))
   return {
     names: Object.freeze(names),
     readStream: (name, maxBytes) => streams.read(byName.get(name.toLowerCase()), maxBytes),
@@ -297,29 +302,35 @@ class Directory {
   }
 
   /**
-   * Calls `visit` for each entry of the storage's tree of children, in order, without descending into child
-   * storages. Every entry may be reached once and must be a stream or a storage.
+   * Calls `visit` for each stream and storage of the storage's tree of children, in order, without descending into
+   * child storages. An entry already reached (a loop or a shared subtree) is skipped, and so is an entry of any
+   * other type, though its siblings are still walked. Throws DocError LIMIT_EXCEEDED when the tree reaches more
+   * than `ctx.limits.maxEntries` entries.
    */
   async children(storage: DirEntry, ctx: Ctx, visit: (entry: DirEntry) => void): Promise<void> {
+    const max = ctx.limits.maxEntries
     const seen = new Set<number>([0])
     const stack: DirEntry[] = []
     let id = storage.child
     for (let steps = 1; ; steps++) {
-      if (id !== NOSTREAM) {
-        if (seen.has(id)) throw corrupt(`The directory tree loops back to entry ${id}`)
+      if (id !== NOSTREAM && !seen.has(id)) {
         seen.add(id)
+        // `seen` holds the root, so its size is one more than the number of entries reached.
+        if (seen.size - 1 > max)
+          throw new DocError('LIMIT_EXCEEDED', `The root storage holds more than maxEntries (${max}) entries`, {
+            limit: 'maxEntries',
+            format: 'cfb',
+          })
         const entry = this.get(id)
-        if (entry.type !== TYPE_STREAM && entry.type !== TYPE_STORAGE)
-          throw corrupt(`The directory entry ${id} in the tree has the invalid type ${entry.type}`)
         stack.push(entry)
         id = entry.left
       } else {
         const entry = stack.pop()
         if (entry === undefined) return
-        visit(entry)
+        if (entry.type === TYPE_STREAM || entry.type === TYPE_STORAGE) visit(entry)
         id = entry.right
       }
-      if (steps % TREE_STEPS_PER_TICK === 0) await ctx.scheduler.tick()
+      if (steps % STEPS_PER_TICK === 0) await ctx.scheduler.tick()
     }
   }
 }
@@ -327,13 +338,15 @@ class Directory {
 /** Reads streams from regular sectors or, below the cutoff size, from the mini stream. */
 class StreamReader {
   readonly #reader: SectorReader
+  readonly #ctx: Ctx
   readonly #root: DirEntry
   readonly #miniFatStart: number
   #miniFat: Promise<DataView[]> | undefined
-  #miniStream: number[] | undefined
+  #miniStream: Promise<number[]> | undefined
 
-  constructor(reader: SectorReader, root: DirEntry, miniFatStart: number) {
+  constructor(reader: SectorReader, ctx: Ctx, root: DirEntry, miniFatStart: number) {
     this.#reader = reader
+    this.#ctx = ctx
     this.#root = root
     this.#miniFatStart = miniFatStart
   }
@@ -371,7 +384,7 @@ class StreamReader {
     this.#miniFat ??= this.#readMiniFat()
     const miniFat = await this.#miniFat
     this.#miniStream ??= this.#miniStreamSectors()
-    const miniStream = this.#miniStream
+    const miniStream = await this.#miniStream
     const perSector = reader.sectorSize / 4
     // A mini sector must have a MiniFAT entry and lie inside the mini stream.
     const limit = Math.min(miniFat.length * perSector, Math.ceil(this.#root.size / MINI_SECTOR_SIZE))
@@ -403,23 +416,27 @@ class StreamReader {
     return sectors
   }
 
-  /** The sectors of the mini stream (the root entry's chain), as far as its size needs. */
-  #miniStreamSectors(): number[] {
+  /**
+   * The sectors of the mini stream (the root entry's chain), as far as its size needs. The walk reads nothing, so it
+   * yields to the scheduler every STEPS_PER_TICK sectors.
+   */
+  async #miniStreamSectors(): Promise<number[]> {
     const needed = Math.ceil(this.#root.size / this.#reader.sectorSize)
     const sectors: number[] = []
     if (needed === 0) return sectors
     for (const sector of this.#reader.walk(this.#root.start, 'The mini stream chain')) {
       sectors.push(sector)
       if (sectors.length >= needed) break
+      if (sectors.length % STEPS_PER_TICK === 0) await this.#ctx.scheduler.tick()
     }
     return sectors
   }
 }
 
-/** A DocError rethrown with `format: 'cfb'`; other errors unchanged. */
+/** A DocError rethrown with `format: 'cfb'` and the original as `cause`; other errors unchanged. */
 function asCfbError(err: unknown): unknown {
   if (!(err instanceof DocError)) return err
-  const details: { part?: string; limit?: keyof Limits; format: 'cfb' } = { format: 'cfb' }
+  const details: { part?: string; limit?: keyof Limits; format: 'cfb'; cause: unknown } = { format: 'cfb', cause: err }
   if (err.part !== undefined) details.part = err.part
   if (err.limit !== undefined) details.limit = err.limit
   return new DocError(err.code, err.message, details)
