@@ -296,6 +296,106 @@ describe('markup compatibility', () => {
   })
 })
 
+describe('the bound on a held Choice', () => {
+  const MiB = 1024 * 1024
+  const comment = (chars: number) => `<!--${'c'.repeat(chars)}-->`
+  const fallback = '</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>'
+  /**
+   * Feeds `chunks` one by one; returns the events seen before the last chunk is read, and all of them. Text longer
+   * than 16 characters is listed by its length, so that a failed comparison stays cheap.
+   */
+  const runHeld = async (chunks: string[]) => {
+    const ev: string[] = []
+    const handler: XmlHandler = {
+      start: (n) => ev.push(`+${n.local}`),
+      end: (n) => ev.push(`-${n.local}`),
+      text: (t) => ev.push(t.length > 16 ? `<${t.length} chars>` : JSON.stringify(t)),
+    }
+    let before = ''
+    async function* gen() {
+      for (const [i, chunk] of chunks.entries()) {
+        if (i === chunks.length - 1) before = ev.join(' ')
+        yield enc(chunk)
+      }
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    return { before, all: ev.join(' ') }
+  }
+
+  it('streams an undecided Choice that outgrows the held-event bound, and drops its Fallback', async () => {
+    const head = `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>`
+    // Each in one chunk, so only the estimated size of the held events counts. An empty element is held as about
+    // 200 bytes: 20,000 of them pass the 1 MiB bound, as do 2 MiB of whitespace or of attribute values.
+    const ws = ' '.repeat(2 * MiB)
+    const value = 'v'.repeat(MiB / 2)
+    const cases = [
+      ['<p:x/>'.repeat(20_000), `+a +g ${'+x -x '.repeat(20_000)}-g`],
+      [ws, `+a +g <${ws.length} chars> -g`],
+      [`<p:x v="${value}"/>`.repeat(4), `+a +g ${'+x -x '.repeat(4)}-g`],
+    ]
+    for (const [content, sent] of cases) {
+      const big = await runHeld([`${head}${content}</p:g>`, fallback])
+      expect(big.before).toBe(sent)
+      expect(big.all).toBe(`${sent} -a`)
+    }
+    // Well below the bound, the Choice is held and its Fallback replaces it.
+    const small = await runHeld([`${head}${'<p:x/>'.repeat(1_000)} <p:x v="${value}"/></p:g>`, fallback])
+    expect(small.before).toBe('+a')
+    expect(small.all).toBe('+a +t "old" -t -a')
+  })
+  it('counts only the events still held toward the bound', async () => {
+    // About 400 KB estimated each: one stays below the bound, four together pass it.
+    const body = '<p:x/>'.repeat(2_000)
+    const ac = (choice: string, fallback: string) =>
+      `<mc:AlternateContent><mc:Choice>${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`
+    const dropped = ac(body, '')
+    const proved = ac(`${body}<p:t>t</p:t>`, '')
+    // Choices dropped for their Fallback, Choices sent once text proves them, and Choices dropped inside an undecided
+    // Choice leave nothing counted: the undecided outer Choice and the last one still yield to their Fallbacks.
+    const nested = ac(`<p:g>${dropped.repeat(4)}</p:g>`, '<p:t>outer</p:t>')
+    const last = ac('<p:pic/>', '<p:t>old</p:t>')
+    expect(await run(`<p:a ${P} ${MC}>${dropped.repeat(4)}${proved.repeat(4)}${nested}${last}</p:a>`)).toBe(
+      `+p:a ${`${'+p:x -x '.repeat(2_000)}+p:t "t" -t `.repeat(4)}+p:t "outer" -t +p:t "old" -t -a`,
+    )
+  })
+  it('streams an undecided Choice once the input read since it began outgrows its bound', async () => {
+    // Comments are not held, but a held string may keep the input chunk it was cut from alive.
+    const head = `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:x/>`
+    const far = await runHeld([head, comment(3 * MiB), '<p:y/>', fallback])
+    expect(far.before).toBe('+a +x -x +y -y')
+    expect(far.all).toBe('+a +x -x +y -y -a')
+    const near = await runHeld([head, comment(MiB), '<p:y/>', fallback])
+    expect(near.before).toBe('+a')
+    expect(near.all).toBe('+a +t "old" -t -a')
+    // The input is counted from the outermost undecided Choice, where the held events begin: not from an inner one,
+    // and not from before the Choice.
+    const inner =
+      '<mc:AlternateContent><mc:Choice><p:y/></mc:Choice><mc:Fallback><p:t>in</p:t></mc:Fallback></mc:AlternateContent>'
+    const nested = await runHeld([head, comment(3 * MiB), inner, fallback])
+    expect(nested.before).toBe('+a +x -x +y -y')
+    expect(nested.all).toBe('+a +x -x +y -y -a')
+    const after = await runHeld([
+      `<p:a ${P} ${MC}>`,
+      comment(3 * MiB),
+      '<mc:AlternateContent><mc:Choice><p:x/>',
+      fallback,
+    ])
+    expect(after.before).toBe('+a')
+    expect(after.all).toBe('+a +t "old" -t -a')
+  })
+  it('lets a nested Choice waiting for its Fallback be decided before the bound proves the outer Choice', async () => {
+    const { before, all } = await runHeld([
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice>`,
+      comment(3 * MiB),
+      '<mc:Fallback><p:img/></mc:Fallback></mc:AlternateContent></p:g>',
+      fallback,
+    ])
+    // The inner Fallback replaces the inner Choice; then the bound proves the outer Choice and drops its Fallback.
+    expect(before).toBe('+a +g +img -img -g')
+    expect(all).toBe('+a +g +img -img -g -a')
+  })
+})
+
 describe('streaming', () => {
   const doc = `<?xml version="1.0" encoding="UTF-8"?>\n<p:sld ${P} ${MC} xmlns:z="urn:zz" mc:Ignorable="z"><p:t>héllo <![CDATA[wörld]]> &amp; 𝄞</p:t><z:x>gone</z:x><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice><mc:Fallback><p:t>fallback</p:t></mc:Fallback></mc:AlternateContent></p:sld>`
   const expected = '+p:sld +p:t "héllo wörld & 𝄞" -t +p:t "fallback" -t -sld'

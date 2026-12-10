@@ -28,13 +28,15 @@ const EMPTY_CHUNK = new Uint8Array(0)
 /**
  * Parses an XML part streamed in `chunks` and reports it to `handler` (spec §5.2). The part is decoded and tokenized
  * chunk by chunk and never held whole; only the start of the first `mc:Choice` of an `mc:AlternateContent` is held,
- * until it is known whether that branch produces anything.
+ * until it is known whether that branch produces anything, and only up to a small bound (`MAX_HELD_BYTES`,
+ * `MAX_HELD_INPUT`).
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
  * their attributes dropped; of an `mc:AlternateContent`, the first `mc:Choice` is sent when it has non-whitespace
- * text or an `a:graphicData` element (or when there is no `mc:Fallback`), the `mc:Fallback` otherwise. The mc
- * elements themselves are not sent. Adjacent text is sent as one event.
+ * text or an `a:graphicData` element, when it outgrows the bound on what may be held, or when there is no
+ * `mc:Fallback`; the `mc:Fallback` is sent otherwise. The mc elements themselves are not sent. Adjacent text is sent
+ * as one event.
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
  * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. Errors from `handler`, `chunks` and the scheduler
@@ -58,10 +60,12 @@ export async function parseXml(
   }
   for await (const chunk of chunks) {
     const text = decoder.decode(chunk, false)
+    reader.advance(text.length)
     run(() => tokenizer.write(text))
     await ctx.scheduler.tick()
   }
   const rest = decoder.decode(EMPTY_CHUNK, true)
+  reader.advance(rest.length)
   run(() => {
     tokenizer.write(rest)
     tokenizer.end()
@@ -90,7 +94,14 @@ type Role = typeof EMIT | typeof SKIP | typeof PASS | typeof ALTERNATES | typeof
 interface Branch {
   /** Where its events start in the held log. */
   readonly start: number
-  /** It has non-whitespace text or an `a:graphicData` element, so it is sent and the mc:Fallback is not. */
+  /** The estimated size of the held log where its events start. */
+  readonly startBytes: number
+  /** The characters of input read when it began. */
+  readonly input: number
+  /**
+   * It has non-whitespace text or an `a:graphicData` element, or outgrew the bound on what may be held, so it is
+   * sent and the mc:Fallback is not.
+   */
   productive: boolean
 }
 
@@ -142,6 +153,29 @@ const IGNORABLE_SEPARATOR = /[\t\n\r ]+/
 const NON_WHITESPACE = /\S/
 const NO_ATTRS: XmlAttrs = { get: () => undefined }
 
+/*
+ * The bound on what undecided mc:Choice branches may hold (spec §5.2 memory model, Annex A3). When an event they hold
+ * takes the log past either limit, the open undecided branches count as productive: the log is sent and they stream
+ * from then on. A Choice that large is content, not a placeholder for a small legacy Fallback.
+ */
+/** The estimated heap size, in bytes, of the held events. */
+const MAX_HELD_BYTES = 1024 * 1024
+/**
+ * The characters of input read since the outermost undecided branch began. A held string may be a view of the input
+ * chunk it was cut from and keep that chunk alive, which the estimate does not see; this bounds those chunks. It is
+ * counted per chunk, so near this limit the chunking decides, but only a Choice made mostly of markup the log does not
+ * hold (comments, skipped elements) gets near it before MAX_HELD_BYTES.
+ */
+const MAX_HELD_INPUT = 2 * 1024 * 1024
+/*
+ * Estimated heap bytes of held objects, besides their strings, rounded up from measurements on 64-bit V8: a held
+ * event (its log entry, its object, its name); an element's attribute list (its object and its array, which keeps
+ * spare room when grown); one attribute.
+ */
+const HELD_EVENT_BYTES = 100
+const HELD_ATTR_LIST_BYTES = 240
+const HELD_ATTR_BYTES = 96
+
 /**
  * The tokenizer's sink for one part: resolves namespaces, applies markup compatibility and sends the result to the
  * handler's output. Every step is linear in the input: scopes are undone element by element, and a held event is
@@ -165,9 +199,18 @@ class PartReader implements TokenSink {
   private readonly undecided: Branch[] = []
   /** The held events in document order; empty unless a branch is undecided or waiting. */
   private log: HeldEvent[] = []
+  /** The estimated heap size of `log`, in bytes. */
+  private logBytes = 0
+  /** The characters of input read so far, counting the chunk being tokenized. */
+  private input = 0
 
   constructor(handler: XmlHandler) {
     this.output = new HandlerOutput(handler)
+  }
+
+  /** Counts the next `length` characters of input, which are about to be tokenized. */
+  advance(length: number): void {
+    this.input += length
   }
 
   /** True after code outside the parser (the handler or the scheduler) threw: its error is not the document's. */
@@ -201,11 +244,14 @@ class PartReader implements TokenSink {
       if (isMc(name, 'Choice') && !state.done && state.waiting === undefined) {
         role = CHOICE
         alternates = state
-        branch = { start: this.log.length, productive: false }
+        branch = { start: this.log.length, startBytes: this.logBytes, input: this.input, productive: false }
         this.undecided.push(branch)
       } else if (isMc(name, 'Fallback') && !state.done) {
         // The first mc:Choice produced nothing (or there was none yet): the Fallback replaces it.
-        if (state.waiting !== undefined) this.log.length = state.waiting.start
+        if (state.waiting !== undefined) {
+          this.log.length = state.waiting.start
+          this.logBytes = state.waiting.startBytes
+        }
         state.waiting = undefined
         state.done = true
         role = PASS
@@ -221,7 +267,7 @@ class PartReader implements TokenSink {
       role = PASS
     }
     if (role === SKIP) this.skipping++
-    else if (role === EMIT) this.start(name, attrs.length === 0 ? NO_ATTRS : new Attrs(attrs))
+    else if (role === EMIT) this.start(name, attrs)
     this.frames.push({ name, role, saved, ignored, alternates, branch })
   }
 
@@ -272,38 +318,57 @@ class PartReader implements TokenSink {
     if (this.skipping > 0) return
     // Text directly inside mc:AlternateContent belongs to no branch.
     if (this.frames.at(-1)?.role === ALTERNATES) return
-    if (this.undecided.length === 0) {
-      this.output.text(s)
-    } else {
-      this.log.push({ kind: 'text', text: s })
-      if (NON_WHITESPACE.test(s)) this.prove()
-    }
+    if (this.undecided.length === 0) this.output.text(s)
+    else this.hold({ kind: 'text', text: s }, HELD_EVENT_BYTES + s.length, NON_WHITESPACE.test(s))
   }
 
-  private start(name: XmlName, attrs: XmlAttrs): void {
+  private start(name: XmlName, attrs: readonly Attr[]): void {
+    const list = attrs.length === 0 ? NO_ATTRS : new Attrs(attrs)
     if (this.undecided.length === 0) {
-      this.output.start(name, attrs)
-    } else {
-      this.log.push({ kind: 'start', name, attrs })
-      if (name.ns === NS.a && name.local === 'graphicData') this.prove()
+      this.output.start(name, list)
+      return
     }
+    // Namespace strings are not counted: they are shared with the bindings, one per declaration.
+    let bytes = HELD_EVENT_BYTES + name.local.length + (attrs.length === 0 ? 0 : HELD_ATTR_LIST_BYTES)
+    for (const a of attrs) bytes += HELD_ATTR_BYTES + a.local.length + a.value.length
+    this.hold({ kind: 'start', name, attrs: list }, bytes, name.ns === NS.a && name.local === 'graphicData')
   }
 
   private end(name: XmlName): void {
     if (this.undecided.length === 0) this.output.end(name)
-    else this.log.push({ kind: 'end', name })
+    else this.hold({ kind: 'end', name }, HELD_EVENT_BYTES, false)
   }
 
-  /** The event just logged is in every undecided branch and makes them productive: they are all sent. */
+  /**
+   * Logs an event of the undecided branches, `bytes` its estimated size. When it `proves` them productive, or takes
+   * the log past its bound, they are proved.
+   *
+   * Proving here is always safe: no event is logged while a branch is waiting for its mc:Fallback (only the Fallback,
+   * skipped elements and dropped text can follow it inside its mc:AlternateContent), so a waiting branch is never sent
+   * before it is decided.
+   */
+  private hold(event: HeldEvent, bytes: number, proves: boolean): void {
+    this.log.push(event)
+    this.logBytes += bytes
+    const outermost = this.undecided[0] as Branch
+    if (proves || this.logBytes > MAX_HELD_BYTES || this.input - outermost.input > MAX_HELD_INPUT) this.prove()
+  }
+
+  /**
+   * The event just logged is in every undecided branch and proves them productive, or takes the log past its bound:
+   * they are all sent.
+   */
   private prove(): void {
     for (const branch of this.undecided) branch.productive = true
     this.undecided.length = 0
     this.sendLog()
   }
 
+  /** Sends the held events; there are few, as `hold` bounds them. */
   private sendLog(): void {
     const log = this.log
     this.log = []
+    this.logBytes = 0
     for (const e of log) {
       if (e.kind === 'start') this.output.start(e.name, e.attrs)
       else if (e.kind === 'end') this.output.end(e.name)
