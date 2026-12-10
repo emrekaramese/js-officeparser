@@ -1,3 +1,4 @@
+import { deflateSync } from 'fflate'
 import { DocError, InputReadError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import type { InflateRaw } from '../../../src/api/types.ts'
@@ -226,6 +227,46 @@ it('ignores bytes after the end of the deflate stream on every runtime', async (
     ]),
   )
   expect(text(await readEntryBytes(z, entry(z, 'a'), ctx))).toBe('hello')
+})
+it('turns invalid or truncated deflate data into a DocError, never a raw stream error', async () => {
+  // A data error: CORRUPT with part and no format, so a secondary part is skipped rather than failing the document.
+  const expectCorruptPart = (err: unknown, part: string) => {
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({ code: 'CORRUPT', part })
+    expect(err).not.toHaveProperty('format')
+  }
+  // 0xff starts a block of the reserved type 3, so the stream fails at once.
+  const junk = await open(
+    rawZip([
+      { name: 'g', method: 8, data: new Uint8Array(5), rawCompressed: new Uint8Array([0xff, 0xff, 0xff, 0xff]) },
+    ]),
+  )
+  expectCorruptPart(await readEntryBytes(junk.z, entry(junk.z, 'g'), junk.ctx).catch((e: unknown) => e), 'g')
+  // The first half of a valid stream: every slice is accepted and the stream only fails when it is closed.
+  // 200 KB of varied XML, so the stream is made of Huffman-coded blocks and is cut inside one.
+  const xml = Array.from({ length: 20_000 }, (_, i) => `<p n="${(i * 7919) % 10007}"/>`).join('')
+  const content = new TextEncoder().encode(xml).subarray(0, 200_000)
+  const deflated = deflateSync(content)
+  const truncated = await open(
+    rawZip([{ name: 't', method: 8, data: content, rawCompressed: deflated.subarray(0, deflated.length >> 1) }]),
+  )
+  expectCorruptPart(
+    await readEntryBytes(truncated.z, entry(truncated.z, 't'), truncated.ctx).catch((e: unknown) => e),
+    't',
+  )
+})
+it('reports an aborted signal rather than the stream error of corrupt data', async () => {
+  const c = new AbortController()
+  const reason = new Error('cancelled')
+  const { z, ctx } = await open(
+    rawZip([
+      { name: 'g', method: 8, data: new Uint8Array(5), rawCompressed: new Uint8Array([0xff, 0xff, 0xff, 0xff]) },
+    ]),
+    { signal: c.signal },
+  )
+  c.abort(reason)
+  // The stream fails before any chunk, so no tick() runs: only the stream-error rule can report the abort.
+  await expect(readEntryBytes(z, entry(z, 'g'), ctx)).rejects.toBe(reason)
 })
 it('never leaves an unhandled rejection behind', async () => {
   const seen: unknown[] = []
