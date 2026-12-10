@@ -1,0 +1,388 @@
+import fc from 'fast-check'
+import { DocError } from '../../../src/api/errors.ts'
+import { type TokenSink, XmlSyntaxError, XmlTokenizer } from '../../../src/xml/tokenizer.ts'
+
+// Consecutive text events are merged: the tokenizer may split text anywhere, and the tests must not depend on where.
+const collect = (xml: string | string[], maxDepth = 512) => {
+  const out: string[] = []
+  let text = ''
+  const flush = () => {
+    if (text) out.push(JSON.stringify(text))
+    text = ''
+  }
+  const t = new XmlTokenizer(
+    {
+      open: (q, a, sc) => {
+        flush()
+        out.push(`<${q}${a.map((x) => ` ${x.qname}=${x.value}`).join('')}${sc ? '/' : ''}>`)
+      },
+      close: (q) => {
+        flush()
+        out.push(`</${q}>`)
+      },
+      text: (s) => {
+        text += s
+      },
+    },
+    maxDepth,
+  )
+  for (const c of [xml].flat()) t.write(c)
+  t.end()
+  flush()
+  return out.join('')
+}
+/** Feeds `xml` one UTF-16 code unit per write. */
+const charByChar = (xml: string) => collect(xml.split(''))
+/** A sink that ignores every event. */
+const ignore: TokenSink = { open: () => {}, close: () => {}, text: () => {} }
+
+it('tokenizes elements, attributes, entities and CDATA', () => {
+  expect(
+    collect(`<?xml version="1.0"?><!-- c --><a x='1' y = "a&amp;b&#x41;&#66;"><b/>t&lt;<![CDATA[<raw>]]></a>`),
+  ).toBe('<a x=1 y=a&bAB><b/></b>"t<<raw>"</a>') // self-closing: open(…, true), then close
+})
+it('normalizes attribute whitespace and drops NUL', () => {
+  expect(collect('<a v="x\ty\nz">a&#0;b</a>')).toBe('<a v=x y z>"ab"</a>')
+})
+it.each([
+  '<!DOCTYPE a><a/>',
+  '<a></b>',
+  '<a>',
+  '<a x="1" x="2"/>',
+  '<a x="<"/>',
+  '<a>&nbsp;</a>',
+  '<a/>junk',
+  '<a>&#x110000;</a>',
+  '<a>&#;</a>',
+  '<a>&#x;</a>',
+  '<a>&#99999999999999999999;</a>',
+  '<a>&#12a;</a>',
+])('rejects %s', (x) => expect(() => collect(x)).toThrow(XmlSyntaxError))
+it('enforces depth', () =>
+  expect(() => collect('<a><a><a/></a></a>', 2)).toThrow(expect.objectContaining({ limit: 'maxXmlDepth' })))
+it('gives identical output for every two-chunk split', () => {
+  const doc = `<r a="1&amp;2 👨‍👩‍👧"><x>héllo 👍🏽 👨‍👩‍👧 日本語 مرحبا می‌خواهم</x><![CDATA[c]]><y/><!-- z --></r>`
+  const whole = collect(doc)
+  for (let i = 1; i < doc.length; i++) expect(collect([doc.slice(0, i), doc.slice(i)])).toBe(whole)
+})
+
+describe('document structure', () => {
+  it.each([
+    ['empty input', ''],
+    ['whitespace only', ' \n\t'],
+    ['only a declaration and a comment', '<?xml version="1.0"?><!-- c -->'],
+    ['a second root', '<a/><b/>'],
+    ['a second root after a closed root', '<a></a><b></b>'],
+    ['text before the root', 'x<a/>'],
+    ['a reference before the root', '&amp;<a/>'],
+    ['a reference after the root', '<a/>&#32;'],
+    ['CDATA outside the root', '<![CDATA[x]]><a/>'],
+    ['a closing tag without an opening tag', '</a>'],
+  ])('rejects %s', (_, x) => expect(() => collect(x)).toThrow(XmlSyntaxError))
+
+  it('rejects a DOCTYPE with entity declarations before expanding anything (XXE, billion laughs)', () => {
+    const xml = '<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x "xx"><!ENTITY y "&x;&x;">]><a>&y;</a>'
+    expect(() => collect(xml)).toThrow(/DOCTYPE/)
+    expect(() => collect(xml.split(''))).toThrow(/DOCTYPE/)
+  })
+  it('allows whitespace, comments and processing instructions around the root', () => {
+    expect(collect('<?xml version="1.0"?>\r\n<!-- a --><?pi x?>\n<a/>\n<!-- b --><?pi?>\n')).toBe('<a/></a>')
+  })
+  it('skips comments and processing instructions that contain markup characters', () => {
+    expect(collect('<a>1<!-- <b> & </b> - -->2<?pi <b> & ?>3</a>')).toBe('<a>"123"</a>')
+  })
+  it('ignores NUL characters outside the root', () => {
+    expect(collect('\0<a/>\0')).toBe('<a/></a>')
+  })
+  it('accepts whitespace inside tags', () => {
+    expect(collect('<a\n x\t=\r\n"1"\n></a >')).toBe('<a x=1></a>')
+    expect(collect('<a x="1" />')).toBe('<a x=1/></a>')
+  })
+  it('reports a self-closing element as open(…, true) followed by close', () => {
+    const events: unknown[] = []
+    const t = new XmlTokenizer(
+      {
+        open: (q, a, sc) => events.push(['open', q, a, sc]),
+        close: (q) => events.push(['close', q]),
+        text: (s) => events.push(['text', s]),
+      },
+      8,
+    )
+    t.write('<p:a r:id="x"/>')
+    t.end()
+    expect(events).toEqual([
+      ['open', 'p:a', [{ qname: 'r:id', value: 'x' }], true],
+      ['close', 'p:a'],
+    ])
+  })
+})
+
+describe('tags', () => {
+  it('keeps ">" and the other quote character inside attribute values', () => {
+    expect(collect(`<a x="b>c" y='"' z="'"/>`)).toBe(`<a x=b>c y=" z='/></a>`)
+  })
+  it('accepts non-ASCII names', () => {
+    expect(collect('<ş:ğ é="1"><日本/></ş:ğ>')).toBe('<ş:ğ é=1><日本/></日本></ş:ğ>')
+  })
+  it.each([
+    '< a/>',
+    '<1a/>',
+    '<-a/>',
+    '<a×/>',
+    '<a x/>',
+    '<a x=1/>',
+    '<a x="1"y="2"/>',
+    '<a/ >',
+    '<a "x"/>',
+    '<a></ a>',
+    '<a></a x="1">',
+    '<a><b></a></b>',
+    '<a x="1/>',
+    '<a><b <c/></b></a>',
+    '<a x="&nbsp;"/>',
+    '<a x="&amp"/>',
+    '<a x="1" x = "1"/>',
+  ])('rejects %s', (x) => expect(() => collect(x)).toThrow(XmlSyntaxError))
+  it('detects a duplicate attribute among many', () => {
+    const attrs = Array.from({ length: 50 }, (_, i) => `a${i}="${i}"`).join(' ')
+    expect(collect(`<a ${attrs}/>`)).toContain('a49=49')
+    expect(() => collect(`<a ${attrs} a7="x"/>`)).toThrow(/a7/)
+  })
+})
+
+describe('references and characters', () => {
+  it('expands the five predefined entities and character references', () => {
+    expect(
+      collect(
+        '<a x="&lt;&gt;&amp;&quot;&apos;&#x1F44D;">&lt;&gt;&amp;&quot;&apos;&#128077;&#x00000041;&#00000066;</a>',
+      ),
+    ).toBe(`<a x=<>&"'👍>"<>&\\"'👍AB"</a>`)
+  })
+  it.each([
+    '&#X41;',
+    '&#-1;',
+    '&# 1;',
+    '&#123456789;',
+    '&#x000000041;',
+    '&#x10FFFF0;',
+    '&amp',
+    '&;',
+    '& amp;',
+    '&AMP;',
+    '&ampamp;',
+  ])('rejects %s', (ref) => expect(() => collect(`<a>${ref}</a>`)).toThrow(XmlSyntaxError))
+  it('replaces characters XML 1.0 forbids and lone surrogates with U+FFFD, and drops NUL', () => {
+    expect(collect('<a>\x01\x08\x0B\x0C\x0E\x1F\uFFFE\uFFFF|\uD800x\uDC00|\0\t\n\r\x7F</a>')).toBe(
+      `<a>${JSON.stringify(`${'\uFFFD'.repeat(8)}|\uFFFDx\uFFFD|\t\n\r\x7F`)}</a>`,
+    )
+    expect(collect('<a>&#1;&#xB;&#xD800;&#xDFFF;&#xFFFE;&#xFFFF;&#x0;|&#9;&#10;&#13;&#x10FFFF;</a>')).toBe(
+      `<a>${JSON.stringify(`${'\uFFFD'.repeat(6)}|\t\n\r\u{10FFFF}`)}</a>`,
+    )
+    expect(collect('<a>👍<![CDATA[\x01\0\uDC00👍]]></a>')).toBe(`<a>${JSON.stringify('👍\uFFFD\uFFFD👍')}</a>`)
+  })
+  it('normalizes literal attribute whitespace but keeps whitespace from character references', () => {
+    const values: string[] = []
+    const t = new XmlTokenizer({ ...ignore, open: (_, a) => values.push(...a.map((x) => x.value)) }, 8)
+    t.write('<a v="1\r\n2&#10;3&#9;\x01\0&#0;\uD800&#xD800;" w=""/>')
+    t.end()
+    expect(values).toEqual(['1  2\n3\t\uFFFD\uFFFD\uFFFD', ''])
+  })
+  it('ends CDATA at the first "]]>"', () => {
+    expect(collect('<a><![CDATA[]]><![CDATA[x]]]]><![CDATA[>]]></a>')).toBe('<a>"x]]>"</a>')
+  })
+})
+
+describe('chunk boundaries', () => {
+  // Every kind of token, with references, surrogate pairs and terminator look-alikes right where a split hurts.
+  const rich =
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!-- <x> - -->` +
+    `<p:r xmlns:p="u" a='1&gt;2' b="&#x1F44D;👍" c="x>y"><?pi ? > ?-?><t>a&amp;b&#66;&#x10FFFF;👍🏽</t>` +
+    `<![CDATA[]]]]><![CDATA[] ]> ]]]><![CDATA[👍]]><e   /></p:r >\n<!-- end -->`
+
+  it('gives identical output for every two-chunk split of every token kind', () => {
+    const whole = collect(rich)
+    expect(whole).toBe(
+      `<p:r xmlns:p=u a=1>2 b=👍👍 c=x>y><t>${JSON.stringify('a&bB\u{10FFFF}👍🏽')}</t>${JSON.stringify(']]] ]> ]👍')}<e/></e></p:r>`,
+    )
+    for (let i = 1; i < rich.length; i++) expect(collect([rich.slice(0, i), rich.slice(i)])).toBe(whole)
+  })
+  it('gives identical output when fed one code unit at a time', () => {
+    expect(charByChar(rich)).toBe(collect(rich))
+  })
+  it('gives identical output for every three-chunk split of a short document', () => {
+    const short = `<a x="&amp;👍"><!--c-->&lt;👍<![CDATA[]]>]]></a>`
+    const whole = collect(short)
+    for (let i = 1; i < short.length; i++)
+      for (let j = i + 1; j < short.length; j++)
+        expect(collect([short.slice(0, i), short.slice(i, j), short.slice(j)])).toBe(whole)
+  })
+  it('accepts empty writes', () => {
+    expect(collect(['', '<a>&a', '', 'mp;', '', '</a>', ''])).toBe('<a>"&"</a>')
+  })
+  it('replaces a high surrogate that ends a write once the next write shows it is unpaired', () => {
+    expect(collect(['<a>x\uD83D', 'y</a>'])).toBe(`<a>${JSON.stringify('x\uFFFDy')}</a>`)
+    expect(collect(['<a>x\uD83D', '<b/></a>'])).toBe(`<a>${JSON.stringify('x\uFFFD')}<b/></b></a>`)
+    expect(collect(['<a><![CDATA[\uD83D', ']]></a>'])).toBe(`<a>${JSON.stringify('\uFFFD')}</a>`)
+    expect(collect(['<a>\uD83D', '\uDC4D</a>'])).toBe('<a>"👍"</a>')
+  })
+  it.each([
+    ['a tag', '<a x="1"'],
+    ['a closing tag', '<a></a'],
+    ['a reference', '<a>&amp'],
+    ['a markup declaration', '<a><!-'],
+    ['a comment', '<a><!-- x --'],
+    ['a CDATA section', '<a><![CDATA[x]]'],
+    ['a processing instruction', '<a><?pi ?'],
+    ['an element', '<a>\uD83D'],
+  ])('rejects input that ends inside %s', (_, x) => expect(() => collect(x)).toThrow(XmlSyntaxError))
+})
+
+describe('limits and progress', () => {
+  it('allows exactly maxDepth levels', () => {
+    expect(collect('<a><a/></a>', 2)).toBe('<a><a/></a></a>')
+  })
+  it('throws DocError LIMIT_EXCEEDED for a self-closing element past maxDepth', () => {
+    const err = (() => {
+      try {
+        collect('<a><a><a/></a></a>', 2)
+      } catch (e) {
+        return e
+      }
+    })()
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' })
+  })
+  it('handles deep nesting without recursion', () => {
+    const depth = 200_000
+    const t = new XmlTokenizer(ignore, Number.POSITIVE_INFINITY)
+    t.write('<a>'.repeat(depth))
+    t.write('</a>'.repeat(depth))
+    expect(() => t.end()).not.toThrow()
+  })
+  it('calls onProgress once every 65,536 tokens', () => {
+    let calls = 0
+    const t = new XmlTokenizer(ignore, 8, () => calls++)
+    t.write(`<r>${'<x/>'.repeat(3 * 65_536)}</r>`)
+    t.end()
+    expect(calls).toBe(3)
+  })
+  it('lets an error thrown by onProgress stop tokenizing', () => {
+    const stop = new Error('aborted')
+    const t = new XmlTokenizer(ignore, 8, () => {
+      throw stop
+    })
+    expect(() => t.write(`<r>${'x&amp;'.repeat(70_000)}</r>`)).toThrow(stop)
+  })
+})
+
+describe('linear time on adversarial input', () => {
+  const big = 1 << 21
+  // A tokenizer that rescans or recopies an unfinished token on every write makes about 2^21 * 2^21 / 14 character
+  // visits here. The test is synchronous, so the clock is checked between writes to fail fast instead of hanging.
+  const feed = (xml: string, size: number) => {
+    const t = new XmlTokenizer(ignore, 512)
+    const started = performance.now()
+    for (let i = 0; i < xml.length; i += size) {
+      t.write(xml.slice(i, i + size))
+      if (performance.now() - started > 5_000) throw new Error(`Too slow: ${i} of ${xml.length} characters in 5 s`)
+    }
+    t.end()
+  }
+  it.each([
+    ['a comment', `<a><!--${'- '.repeat(big / 2)}--></a>`],
+    ['a CDATA section', `<a><![CDATA[${']'.repeat(big)}]]></a>`],
+    ['a processing instruction', `<a><?pi ${'?'.repeat(big)}?></a>`],
+    ['an attribute value', `<a v="${'>'.repeat(big)}"/>`],
+    ['text', `<a>${'x'.repeat(big)}</a>`],
+    ['references', `<a>${'&amp;'.repeat(big / 4)}</a>`],
+    ['attributes', `<a ${Array.from({ length: big / 16 }, (_, i) => `a${i}=''`).join(' ')}/>`],
+  ])('stays linear for %s of about 2M characters fed 7 at a time', (_, xml) => {
+    expect(() => feed(xml, 7)).not.toThrow()
+  })
+})
+
+describe('properties', () => {
+  /** Events (text merged) and the error, if any; anything but XmlSyntaxError or DocError escapes. */
+  const outcome = (chunks: string[]) => {
+    const out: string[] = []
+    let text = ''
+    const flush = () => {
+      if (text) out.push(JSON.stringify(text))
+      text = ''
+    }
+    const t = new XmlTokenizer(
+      {
+        open: (q, a, sc) => {
+          flush()
+          out.push(`<${q}${a.map((x) => ` ${x.qname}=${JSON.stringify(x.value)}`).join('')}${sc ? '/' : ''}>`)
+        },
+        close: (q) => {
+          flush()
+          out.push(`</${q}>`)
+        },
+        text: (s) => {
+          text += s
+        },
+      },
+      4,
+    )
+    try {
+      for (const c of chunks) t.write(c)
+      t.end()
+    } catch (err) {
+      if (!(err instanceof XmlSyntaxError || err instanceof DocError)) throw err
+      out.push(`!${err.name}: ${err.message}`)
+    }
+    flush()
+    return out.join('')
+  }
+  const piece = fc.constantFrom(
+    '<',
+    '>',
+    '/',
+    '=',
+    '"',
+    "'",
+    ' ',
+    '\n',
+    'a',
+    'b:c',
+    '&',
+    ';',
+    'amp;',
+    '#x41;',
+    '#66;',
+    '!--',
+    '-->',
+    '-',
+    '<![CDATA[',
+    ']]>',
+    ']',
+    '?',
+    '<?x ',
+    '<a>',
+    '</a>',
+    '<b x="1">',
+    '</b>',
+    '\uD83D',
+    '\uDC4D',
+    '\0',
+    '\x01',
+    'é',
+  )
+  const doc = fc.oneof(
+    fc.array(piece, { maxLength: 30 }).map((p) => p.join('')),
+    fc.array(piece, { maxLength: 30 }).map((p) => `<r>${p.join('')}</r>`),
+  )
+
+  it('throws only XmlSyntaxError or DocError, and splitting the input never changes the outcome', () => {
+    fc.assert(
+      fc.property(doc, fc.array(fc.nat(), { maxLength: 6 }), (xml, cuts) => {
+        const at = [...new Set(cuts.map((c) => c % (xml.length + 1)))].sort((a, b) => a - b)
+        const chunks = [0, ...at].map((from, k) => xml.slice(from, at[k] ?? xml.length))
+        expect(outcome(chunks)).toBe(outcome([xml]))
+      }),
+      { numRuns: 3000 },
+    )
+  })
+})
