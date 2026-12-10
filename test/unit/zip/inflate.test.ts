@@ -1,0 +1,258 @@
+import { DocError, InputReadError } from '../../../src/api/errors.ts'
+import { resolveOptions } from '../../../src/api/options.ts'
+import type { InflateRaw } from '../../../src/api/types.ts'
+import { createCtx } from '../../../src/core/context.ts'
+import { type ByteSource, toSource } from '../../../src/io/source.ts'
+import { readZip, type ZipArchive, type ZipEntry } from '../../../src/zip/archive.ts'
+import { inflateEntry, readEntryBytes } from '../../../src/zip/inflate.ts'
+import { rawZip } from '../../helpers/raw-zip.ts'
+import { zip } from '../../helpers/zip.ts'
+
+const open = async (b: Uint8Array, opts = {}) => {
+  const ctx = createCtx(resolveOptions(opts))
+  const z = await readZip(await toSource(b, 1e9), ctx)
+  return { z, ctx }
+}
+const text = (u: Uint8Array) => new TextDecoder().decode(u)
+/** Looks an entry up; a missing entry is a bug in the test. */
+const entry = (z: ZipArchive, name: string): ZipEntry => z.get(name) ?? expect.unreachable(`No entry ${name}`)
+
+it('inflates deflate and stored entries', async () => {
+  const { z, ctx } = await open(zip({ 'a.xml': '<a>héllo</a>', 'b.xml': '<b/>' }, { level: 6 }))
+  expect(text(await readEntryBytes(z, entry(z, 'a.xml'), ctx))).toBe('<a>héllo</a>')
+  const r = await open(zip({ 'b.xml': '<b/>' }, { level: 0 }))
+  expect(text(await readEntryBytes(r.z, entry(r.z, 'b.xml'), r.ctx))).toBe('<b/>')
+})
+it('stops a zip bomb at maxEntryBytes', async () => {
+  const { z, ctx } = await open(zip({ 'bomb.xml': new Uint8Array(8 * 1024 * 1024) }, { level: 6 }), {
+    limits: { maxEntryBytes: 1024 * 1024 },
+  })
+  await expect(readEntryBytes(z, entry(z, 'bomb.xml'), ctx)).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxEntryBytes',
+    part: 'bomb.xml',
+  })
+})
+it('rejects data larger than the declared size', async () => {
+  const { z, ctx } = await open(rawZip([{ name: 'a', data: new Uint8Array(100), method: 8, declaredSize: 10 }]))
+  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({ code: 'CORRUPT', part: 'a' })
+})
+it('rejects data that runs into the next entry once the local extra field is known', async () => {
+  // Central directory: a's extra field is 0 and b's offset is 100, so the eager check passes; with a local extra field
+  // of 200 bytes a's data ends at 281 > 100.
+  const { z, ctx } = await open(
+    rawZip([
+      { name: 'a', data: new Uint8Array(50), localExtra: new Uint8Array(200) },
+      { name: 'b', data: new Uint8Array(50), cdOffset: 100 },
+    ]),
+  )
+  const err = await readEntryBytes(z, entry(z, 'a'), ctx).catch((e: unknown) => e)
+  // Controller ruling: structural errors carry format 'zip' and no part (as in readZip); the message names the entry.
+  expect(err).toMatchObject({ code: 'CORRUPT', format: 'zip', message: expect.stringContaining('"a"') })
+  expect(err).not.toHaveProperty('part')
+})
+it('rejects local/central name and method mismatch as structural', async () => {
+  const a = await open(rawZip([{ name: 'a.xml', localName: 'evil.xml', data: new Uint8Array(3) }]))
+  await expect(readEntryBytes(a.z, entry(a.z, 'a.xml'), a.ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+  })
+  const b = await open(rawZip([{ name: 'b.xml', localMethod: 8, data: new Uint8Array(3) }]))
+  await expect(readEntryBytes(b.z, entry(b.z, 'b.xml'), b.ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+  })
+})
+it('rethrows a DocError from the source as structural while opening an entry; I/O errors pass through', async () => {
+  const inner = await toSource(rawZip([{ name: 'a', data: new Uint8Array(1) }]), 1e9)
+  let failure: unknown
+  const source: ByteSource = {
+    size: inner.size,
+    read: (offset, length) => (failure === undefined ? inner.read(offset, length) : Promise.reject(failure)),
+  }
+  const ctx = createCtx(resolveOptions({}))
+  const z = await readZip(source, ctx)
+  failure = new DocError('CORRUPT', 'short read', { format: 'unknown' })
+  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toMatchObject({ code: 'CORRUPT', format: 'zip' })
+  failure = new InputReadError(new Error('disk'))
+  await expect(readEntryBytes(z, entry(z, 'a'), ctx)).rejects.toBe(failure)
+})
+it('flags encrypted entries and unknown methods only when read', async () => {
+  const { z, ctx } = await open(
+    rawZip([
+      { name: 'e', flags: 1, data: new Uint8Array(3) },
+      { name: 'm', method: 12, data: new Uint8Array(1) },
+    ]),
+  )
+  await expect(readEntryBytes(z, entry(z, 'e'), ctx)).rejects.toMatchObject({ code: 'ENCRYPTED', part: 'e' })
+  await expect(readEntryBytes(z, entry(z, 'm'), ctx)).rejects.toMatchObject({
+    code: 'CORRUPT',
+    part: 'm',
+    message: expect.stringContaining('compression method'),
+  })
+})
+it('A2: a local entry missing from the central directory is never seen', async () => {
+  const { z } = await open(
+    rawZip([{ name: 'a.xml', data: new Uint8Array(1) }], {
+      hiddenLocal: { name: 'ppt/slides/evil.xml', data: new Uint8Array(1) },
+    }),
+  )
+  expect(z.entries.map((e) => e.name)).toEqual(['a.xml'])
+})
+it('uses inflateRaw when given and validates its output', async () => {
+  const inflateRaw = vi.fn((_c: Uint8Array, size: number) => new Uint8Array(size + 1))
+  const { z, ctx } = await open(zip({ 'a.xml': '<a/>' }, { level: 6 }), { inflateRaw })
+  await expect(readEntryBytes(z, entry(z, 'a.xml'), ctx)).rejects.toMatchObject({ code: 'CORRUPT' })
+  expect(inflateRaw).toHaveBeenCalledWith(expect.any(Uint8Array), 4, 134217728)
+})
+it('rejects an oversized declared size before calling inflateRaw', async () => {
+  const inflateRaw = vi.fn<InflateRaw>()
+  const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(2048) }, { level: 6 }), {
+    inflateRaw,
+    limits: { maxEntryBytes: 1024 },
+  })
+  await expect(readEntryBytes(z, entry(z, 'a.xml'), ctx)).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxEntryBytes',
+    part: 'a.xml',
+  })
+  expect(inflateRaw).not.toHaveBeenCalled()
+})
+it('writes compressed data in slices of at most 4 KiB', async () => {
+  const Orig = globalThis.DecompressionStream
+  const sizes: number[] = []
+  // A thin wrapper that records the size of every chunk written to the stream.
+  vi.stubGlobal(
+    'DecompressionStream',
+    class {
+      readonly readable: ReadableStream<Uint8Array>
+      readonly writable: WritableStream<Uint8Array>
+      constructor(f: 'deflate-raw') {
+        const d = new Orig(f)
+        const tap = new TransformStream<Uint8Array, Uint8Array>({
+          transform(c, ctl) {
+            sizes.push(c.length)
+            ctl.enqueue(c)
+          },
+        })
+        void tap.readable.pipeTo(d.writable).catch(() => {})
+        this.writable = tap.writable
+        this.readable = d.readable
+      }
+    },
+  )
+  try {
+    const { z, ctx } = await open(zip({ 'a.xml': crypto.getRandomValues(new Uint8Array(30_000)) }, { level: 6 }))
+    await readEntryBytes(z, entry(z, 'a.xml'), ctx)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(4096)
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(entry(z, 'a.xml').compressedSize)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+it('cancels the stream when reading stops early', async () => {
+  const Orig = globalThis.DecompressionStream
+  let cancelled = 0
+  // A thin wrapper that counts cancellations of the readable side (a closed stream never calls cancel()).
+  vi.stubGlobal(
+    'DecompressionStream',
+    class {
+      readonly readable: ReadableStream<Uint8Array>
+      readonly writable: WritableStream<Uint8Array>
+      constructor(f: 'deflate-raw') {
+        const d = new Orig(f)
+        const inner = d.readable.getReader()
+        this.writable = d.writable
+        this.readable = new ReadableStream<Uint8Array>({
+          async pull(ctl) {
+            const r = await inner.read()
+            if (r.done) ctl.close()
+            else ctl.enqueue(r.value)
+          },
+          cancel(reason) {
+            cancelled++
+            return inner.cancel(reason)
+          },
+        })
+      }
+    },
+  )
+  try {
+    const big = await open(zip({ 'a.xml': new Uint8Array(16 * 1024 * 1024) }, { level: 6 }))
+    for await (const _ of inflateEntry(big.z, entry(big.z, 'a.xml'), big.ctx)) break // the consumer stops
+    expect(cancelled).toBe(1)
+    const bomb = await open(zip({ b: new Uint8Array(8 * 1024 * 1024) }, { level: 6 }), {
+      limits: { maxEntryBytes: 1 << 20 },
+    })
+    await expect(readEntryBytes(bomb.z, entry(bomb.z, 'b'), bomb.ctx)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+    expect(cancelled).toBe(2)
+    const small = await open(zip({ 'c.xml': '<c/>' }, { level: 6 }))
+    expect(text(await readEntryBytes(small.z, entry(small.z, 'c.xml'), small.ctx))).toBe('<c/>')
+    expect(cancelled).toBe(2)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+it('passes inflateRaw exceptions through unchanged', async () => {
+  const boom = new Error('x')
+  const { z, ctx } = await open(zip({ 'a.xml': '<a/>' }, { level: 6 }), {
+    inflateRaw: () => {
+      throw boom
+    },
+  })
+  await expect(readEntryBytes(z, entry(z, 'a.xml'), ctx)).rejects.toBe(boom)
+})
+it('aborts mid-stream with signal.reason itself', async () => {
+  const c = new AbortController()
+  const reason = new Error('cancelled')
+  const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(16 * 1024 * 1024) }, { level: 6 }), {
+    signal: c.signal,
+  })
+  const gen = inflateEntry(z, entry(z, 'a.xml'), ctx)
+  await gen.next()
+  setTimeout(() => c.abort(reason), 0)
+  await expect(
+    (async () => {
+      for await (const _ of gen) {
+        /* drain */
+      }
+    })(),
+  ).rejects.toBe(reason)
+})
+it('ignores bytes after the end of the deflate stream on every runtime', async () => {
+  const { z, ctx } = await open(
+    rawZip([
+      { name: 'a', method: 8, data: new TextEncoder().encode('hello'), trailingCompressed: new Uint8Array([1, 2, 3]) },
+    ]),
+  )
+  expect(text(await readEntryBytes(z, entry(z, 'a'), ctx))).toBe('hello')
+})
+it('never leaves an unhandled rejection behind', async () => {
+  const seen: unknown[] = []
+  const onUnhandled = (e: unknown) => seen.push(e)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const bomb = await open(zip({ b: new Uint8Array(8 * 1024 * 1024) }, { level: 6 }), {
+      limits: { maxEntryBytes: 1 << 20 },
+    })
+    await readEntryBytes(bomb.z, entry(bomb.z, 'b'), bomb.ctx).catch(() => {})
+    const big = await open(rawZip([{ name: 'a', data: new Uint8Array(100), method: 8, declaredSize: 10 }]))
+    await readEntryBytes(big.z, entry(big.z, 'a'), big.ctx).catch(() => {})
+    const junk = await open(
+      rawZip([
+        {
+          name: 'g',
+          method: 8,
+          data: new Uint8Array(0),
+          rawCompressed: new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+          declaredSize: 5,
+        },
+      ]),
+    )
+    await readEntryBytes(junk.z, entry(junk.z, 'g'), junk.ctx).catch(() => {})
+    await new Promise((r) => setTimeout(r, 50))
+    expect(seen).toEqual([])
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})

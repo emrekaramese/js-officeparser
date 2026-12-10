@@ -50,6 +50,11 @@ export function normalizeZipName(name: string): string {
   return name.replaceAll('\\', '/').replace(/^\/+/, '')
 }
 
+/** Decodes a name field of a central or local header (always as UTF-8) and normalizes it. */
+export function decodeZipName(bytes: Uint8Array): string {
+  return normalizeZipName(nameDecoder.decode(bytes))
+}
+
 /**
  * Reads the entry list from the central directory (spec §5.2). The archive must start with a local file header at
  * byte 0 and end exactly with its end of central directory record; ZIP64 is supported, multi-disk archives are not.
@@ -185,7 +190,7 @@ function parseCentralDirectory(bytes: Uint8Array, count: number): CentralRecord[
     const extraStart = nameStart + nameLength
     const next = extraStart + extraLength + commentLength
     if (next > bytes.length) throw corrupt(`Central directory header ${i + 1} of ${count} runs past the directory`)
-    const name = normalizeZipName(nameDecoder.decode(bytes.subarray(nameStart, extraStart)))
+    const name = decodeZipName(bytes.subarray(nameStart, extraStart))
     let compressedSize = dir.getUint32(at + 20, true)
     let uncompressedSize = dir.getUint32(at + 24, true)
     let localHeaderOffset = dir.getUint32(at + 42, true)
@@ -263,10 +268,11 @@ function withDataLimits(records: readonly CentralRecord[], directoryOffset: numb
 }
 
 /**
- * Reads a range after checking it against the size of the source. A DocError from the source is a structural
- * problem of the archive, so it is rethrown with `format: 'zip'`; other failures (I/O) pass through unchanged.
+ * Reads a range of the archive after checking it against the size of the source. A range outside the file and a
+ * DocError from the source are structural problems of the archive, so they are thrown as DocError with
+ * `format: 'zip'`; other failures (I/O) pass through unchanged.
  */
-async function readAt(source: ByteSource, offset: number, length: number, what: string): Promise<Uint8Array> {
+export async function readAt(source: ByteSource, offset: number, length: number, what: string): Promise<Uint8Array> {
   if (!(offset >= 0 && length >= 0 && offset + length <= source.size)) throw corrupt(`${what} lies outside the file`)
   try {
     return await source.read(offset, length)

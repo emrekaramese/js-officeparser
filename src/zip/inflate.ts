@@ -1,0 +1,220 @@
+import { DocError } from '../api/errors'
+import { isUint8Array } from '../api/options'
+import type { InflateRaw } from '../api/types'
+import type { Ctx } from '../core/context'
+import type { ByteSource } from '../io/source'
+import { decodeZipName, readAt, type ZipArchive, type ZipEntry } from './archive'
+
+const LOCAL_HEADER_SIG = 0x04034b50
+const LOCAL_HEADER_SIZE = 30
+const METHOD_STORED = 0
+const METHOD_DEFLATE = 8
+const FLAG_ENCRYPTED = 0x0001
+/**
+ * Compressed bytes written to the DecompressionStream at a time. A stream inflates each written chunk completely
+ * before the reader asks for more, so small slices bound the output waiting in its queue (about 1032 times the slice
+ * for deflate) and let the byte budget stop a zip bomb early.
+ */
+const DEFLATE_SLICE = 4096
+/** Bytes read from the source at a time for a stored entry. */
+const STORED_SLICE = 64 * 1024
+
+/**
+ * Yields the decompressed bytes of an entry, chunk by chunk (spec §5.2). Every chunk is charged to `ctx.bytes`, so a
+ * zip bomb fails with DocError LIMIT_EXCEEDED, and is followed by a `ctx.scheduler.tick()`, so an aborted signal
+ * fails with `signal.reason` itself. The chunks may be views of the input: they are read-only.
+ *
+ * Throws DocError CORRUPT with `format: 'zip'` (a structural problem: the whole document fails) when the local header
+ * is malformed, disagrees with the central directory on the name or the compression method, or makes the data run
+ * into the next entry. Data problems carry `part` and no `format` (a secondary part is skipped): ENCRYPTED for an
+ * encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, or decompressed data whose
+ * size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
+ */
+export async function* inflateEntry(zip: ZipArchive, entry: ZipEntry, ctx: Ctx): AsyncGenerator<Uint8Array> {
+  const part = entry.name
+  const dataOffset = await openEntry(zip.source, entry)
+  if (entry.flags & FLAG_ENCRYPTED) throw new DocError('ENCRYPTED', `Part "${part}" is encrypted`, { part })
+  let chunks: AsyncGenerator<Uint8Array>
+  if (entry.method === METHOD_STORED) {
+    chunks = readStored(zip.source, dataOffset, entry)
+  } else if (entry.method === METHOD_DEFLATE) {
+    const compressed = await readAt(zip.source, dataOffset, entry.compressedSize, `The data of "${part}"`)
+    const inflateRaw = ctx.opts.inflateRaw
+    chunks =
+      inflateRaw === undefined
+        ? inflateStream(compressed, entry, ctx.opts.signal)
+        : inflateWith(inflateRaw, compressed, entry, ctx)
+  } else {
+    throw new DocError('CORRUPT', `Unsupported compression method ${entry.method} in part "${part}"`, { part })
+  }
+
+  let total = 0
+  for await (const chunk of chunks) {
+    total += chunk.length
+    ctx.bytes.charge(part, total, chunk.length)
+    if (total > entry.uncompressedSize)
+      throw new DocError(
+        'CORRUPT',
+        `The decompressed data of part "${part}" exceeds its declared size (${entry.uncompressedSize} bytes)`,
+        { part },
+      )
+    await ctx.scheduler.tick()
+    yield chunk
+  }
+  if (total !== entry.uncompressedSize) throw sizeMismatch(entry, total)
+}
+
+/**
+ * Reads a whole entry into one fresh buffer, with the checks of inflateEntry. Meant for small parts (relationships,
+ * content types); XML parts are streamed instead.
+ */
+export async function readEntryBytes(zip: ZipArchive, entry: ZipEntry, ctx: Ctx): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for await (const chunk of inflateEntry(zip, entry, ctx)) {
+    chunks.push(chunk)
+    total += chunk.length
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.length
+  }
+  return out
+}
+
+/**
+ * Checks the local header against the central directory and returns the offset of the entry's data. The sizes always
+ * come from the central directory: a local header may leave them 0 and use a data descriptor (flag bit 3).
+ */
+async function openEntry(source: ByteSource, entry: ZipEntry): Promise<number> {
+  const name = entry.name
+  const header = await readAt(source, entry.localHeaderOffset, LOCAL_HEADER_SIZE, `The local header of "${name}"`)
+  const fields = new DataView(header.buffer, header.byteOffset, header.byteLength)
+  if (fields.getUint32(0, true) !== LOCAL_HEADER_SIG)
+    throw structural(`The local header of "${name}" is missing or malformed`)
+  const nameLength = fields.getUint16(26, true)
+  const extraLength = fields.getUint16(28, true)
+  const dataOffset = entry.localHeaderOffset + LOCAL_HEADER_SIZE + nameLength + extraLength
+  // Checked before the local name is read: the local extra field is only known here (archive.ts checks the rest).
+  if (dataOffset + entry.compressedSize > entry.dataLimit)
+    throw structural(`The entry "${name}" overlaps the next entry or the central directory`)
+  const localName = decodeZipName(
+    await readAt(source, entry.localHeaderOffset + LOCAL_HEADER_SIZE, nameLength, `The local header of "${name}"`),
+  )
+  if (localName.toLowerCase() !== name.toLowerCase())
+    throw structural(`The local header of "${name}" names a different entry ("${localName}")`)
+  const localMethod = fields.getUint16(8, true)
+  if (localMethod !== entry.method)
+    throw structural(
+      `The local header of "${name}" gives compression method ${localMethod}, the central directory ${entry.method}`,
+    )
+  return dataOffset
+}
+
+async function* readStored(source: ByteSource, offset: number, entry: ZipEntry): AsyncGenerator<Uint8Array> {
+  const size = entry.compressedSize
+  for (let at = 0; at < size; at += STORED_SLICE)
+    yield await readAt(source, offset + at, Math.min(STORED_SLICE, size - at), `The data of "${entry.name}"`)
+}
+
+/**
+ * Inflates with the platform's DecompressionStream. The writer runs on its own and is paced by the reader: the next
+ * slice is only processed once the output is read. Its rejection is always handled, so neither side can hang or leave
+ * an unhandled rejection; only `signal.reason` or a DocError ever comes out.
+ */
+async function* inflateStream(
+  data: Uint8Array,
+  entry: ZipEntry,
+  signal: AbortSignal | undefined,
+): AsyncGenerator<Uint8Array> {
+  const stream = new DecompressionStream('deflate-raw')
+  const writer = stream.writable.getWriter()
+  const reader = stream.readable.getReader()
+  // Uint8Array views of `data`, never copies; never ArrayBuffers, on which the stream hangs in Node 22.
+  const writing = (async () => {
+    for (let i = 0; i < data.length; i += DEFLATE_SLICE) await writer.write(data.subarray(i, i + DEFLATE_SLICE))
+    await writer.close()
+  })()
+  // Cancelling the reader rejects the pending write; that rejection is expected.
+  writing.catch(() => {})
+  let produced = 0
+  // Throws the error to report for a failed stream, or returns when the failure can be ignored.
+  const failed = (err: unknown): void => {
+    if (signal?.aborted) throw signal.reason
+    if (produced < entry.uncompressedSize)
+      throw new DocError('CORRUPT', `The compressed data of part "${entry.name}" is invalid or truncated`, {
+        part: entry.name,
+        cause: err,
+      })
+    // All declared bytes arrived, so the failure is about bytes after the end of the deflate stream: Node 24 rejects
+    // them, Node 22 ignores them. Accepting the entry gives the same result on every runtime.
+  }
+  try {
+    for (;;) {
+      let chunk: Uint8Array
+      try {
+        const result = await reader.read()
+        if (result.done) break
+        chunk = result.value
+      } catch (err) {
+        failed(err)
+        // Ignored after all declared bytes arrived; the writer then rejects with the same error, so it is not awaited.
+        return
+      }
+      produced += chunk.length
+      yield chunk
+    }
+    await writing.catch(failed)
+  } finally {
+    // An early exit (limit, abort, size check, or a consumer that stops) cancels the stream and so ends the writer.
+    await reader.cancel().catch(() => {})
+  }
+}
+
+/**
+ * Inflates with the `inflateRaw` option, which decompresses the whole entry at once. The declared size is checked
+ * against the byte limits first, so the function is never asked for more than `maxBytes`.
+ */
+async function* inflateWith(
+  inflateRaw: InflateRaw,
+  compressed: Uint8Array,
+  entry: ZipEntry,
+  ctx: Ctx,
+): AsyncGenerator<Uint8Array> {
+  const part = entry.name
+  const { maxEntryBytes, maxTotalBytes } = ctx.limits
+  const remaining = maxTotalBytes - ctx.bytes.totalBytes
+  const maxBytes = Math.min(maxEntryBytes, remaining)
+  if (entry.uncompressedSize > maxEntryBytes)
+    throw new DocError(
+      'LIMIT_EXCEEDED',
+      `Part "${part}" is larger than maxEntryBytes (${maxEntryBytes} bytes) when decompressed`,
+      { part, limit: 'maxEntryBytes' },
+    )
+  if (entry.uncompressedSize > remaining)
+    throw new DocError(
+      'LIMIT_EXCEEDED',
+      `The decompressed parts would be larger than maxTotalBytes (${maxTotalBytes} bytes) in total; the limit was reached in part "${part}"`,
+      { part, limit: 'maxTotalBytes' },
+    )
+  // Errors of inflateRaw itself pass through unchanged.
+  const out: unknown = await inflateRaw(compressed, entry.uncompressedSize, maxBytes)
+  if (!isUint8Array(out)) throw new TypeError('The inflateRaw option must return a Uint8Array')
+  if (out.length > maxBytes || out.length !== entry.uncompressedSize) throw sizeMismatch(entry, out.length)
+  yield out
+}
+
+function sizeMismatch(entry: ZipEntry, size: number): DocError {
+  return new DocError(
+    'CORRUPT',
+    `The decompressed data of part "${entry.name}" is ${size} bytes, but its declared size is ${entry.uncompressedSize} bytes`,
+    { part: entry.name },
+  )
+}
+
+/** A structural problem of the archive: the whole document fails (spec §5.3). */
+function structural(message: string): DocError {
+  return new DocError('CORRUPT', message, { format: 'zip' })
+}

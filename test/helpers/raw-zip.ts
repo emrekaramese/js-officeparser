@@ -7,6 +7,13 @@ export interface RawEntry {
   data: Uint8Array
   /** Compression method written to both headers; default 0 (stored). With 8 the data is deflated, else written as is. */
   method?: number
+  /** Appended to the (deflated or stored) data, inside the compressed size: bytes after the end of a deflate stream. */
+  trailingCompressed?: Uint8Array
+  /**
+   * Written as the compressed data, as is, instead of `data` (which then only sets the CRC-32 and the default
+   * declared size).
+   */
+  rawCompressed?: Uint8Array
   /** General purpose bit flags written to both headers; default 0. */
   flags?: number
   /** Name written to the local header instead of `name`. */
@@ -60,7 +67,9 @@ export function rawZip(entries: RawEntry[], opts: RawZipOptions = {}): Uint8Arra
     const method = e.method ?? 0
     const localMethod = e.localMethod ?? method
     const flags = e.flags ?? 0
-    const data = method === 8 ? deflateSync(e.data) : e.data
+    const data =
+      e.rawCompressed ??
+      concat([method === 8 ? deflateSync(e.data) : e.data, e.trailingCompressed ?? new Uint8Array(0)])
     const size = e.declaredSize ?? e.data.length
     const crc = crc32(e.data)
     const zip64 = e.zip64Extra === true
