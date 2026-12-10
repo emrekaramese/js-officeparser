@@ -1,0 +1,286 @@
+// Public types (spec §6 and §7), followed by the internal types shared across modules.
+// Blob, ReadableStream and AbortSignal are the global web types (declared for the core in src/env.d.ts).
+
+// ── Formats and input ───────────────────────────────────────────
+
+export type OfficeFormat = 'docx' | 'xlsx' | 'pptx'
+
+/** A format the detector can recognise. May grow in minor releases. */
+export type DetectedFormat =
+  | OfficeFormat
+  | 'encrypted-ooxml'
+  | 'doc'
+  | 'xls'
+  | 'ppt'
+  | 'xlsb'
+  | 'cfb'
+  | 'odt'
+  | 'ods'
+  | 'odp'
+  | 'pdf'
+  | 'rtf'
+  | 'zip'
+  | 'unknown'
+
+/** Converts an unsupported format to docx/xlsx/pptx. Returns null when it cannot convert. */
+export type Converter = (file: {
+  /** The original file (treat it as read-only). */
+  bytes: Uint8Array
+  /** The detected format. */
+  from: ConvertibleFormat
+  /** Target format: doc/rtf/odt → docx; xls/xlsb/ods → xlsx; ppt/odp → pptx. */
+  to: OfficeFormat
+  /** Equals limits.maxInputBytes; the converter should not produce a larger file. */
+  maxBytes: number
+  signal?: AbortSignal
+}) => Promise<Uint8Array | null>
+
+export type ConvertibleFormat = 'doc' | 'xls' | 'ppt' | 'xlsb' | 'odt' | 'ods' | 'odp' | 'rtf'
+
+/**
+ * The document bytes:
+ * - Uint8Array or ArrayBuffer: Node buffers are Uint8Array instances too. The input is never modified or detached.
+ * - Blob (a File too): only the byte ranges that are needed are read, with slice.
+ * - ReadableStream: buffered in memory up to maxInputBytes (reading a ZIP needs its end).
+ */
+export type Input = Uint8Array | ArrayBuffer | Blob | ReadableStream<Uint8Array>
+
+export interface ExtractOptions {
+  signal?: AbortSignal
+  include?: {
+    /** PPTX speaker notes. Default true. */
+    notes?: boolean
+    /** DOCX footnotes and endnotes. Default true. */
+    footnotes?: boolean
+    /** DOCX headers and footers plus PPTX slide footers; repeats are removed. Default true. */
+    headersFooters?: boolean
+    /** DOCX comments. Default false. */
+    comments?: boolean
+    /** Hidden slides, sheets, rows, columns, shapes and text. Default false. */
+    hidden?: boolean
+  }
+  /** Overrides for some of DEFAULT_LIMITS; Infinity turns a limit off. */
+  limits?: Partial<Limits>
+  /** What happens when an output limit is exceeded. Default 'truncate'. */
+  onOutputLimit?: 'truncate' | 'error'
+  /** Converter hook for other formats. Without it only docx, xlsx and pptx are read. */
+  convert?: Converter
+  /**
+   * Raw DEFLATE decoder for runtimes without DecompressionStream('deflate-raw').
+   * It must not produce more than maxBytes bytes; parts decoded this way are held whole in memory.
+   */
+  inflateRaw?: (compressed: Uint8Array, declaredSize: number, maxBytes: number) => Uint8Array | Promise<Uint8Array>
+}
+
+// ── Result ──────────────────────────────────────────────────────
+
+export type ExtractResult = ExtractSuccess | ExtractFailure
+
+interface ResultBase {
+  format: DetectedFormat
+  metadata: Metadata
+  warnings: Warning[]
+  /** Equals EXTRACTOR_VERSION. */
+  version: number
+}
+
+export interface ExtractSuccess extends ResultBase {
+  /**
+   * partial: a PART_SKIPPED or OUTPUT_TRUNCATED warning exists (partial wins even when the text is empty).
+   * empty: nothing was lost, but there is no text.
+   */
+  status: 'ok' | 'partial' | 'empty'
+  format: OfficeFormat
+  /** The plain texts of the blocks joined with '\n\n'. */
+  text: string
+  /** A flat list in reading order. */
+  blocks: Block[]
+  /** slides/sheets: how many made it into the output. */
+  stats: { blocks: number; chars: number; slides?: number; sheets?: number }
+  /** Summary of the hidden content in the file. */
+  hidden: HiddenSummary
+  /** Present when the convert hook was used. */
+  conversion?: Conversion
+}
+
+export interface Conversion {
+  from: ConvertibleFormat
+  to: OfficeFormat
+}
+
+export interface HiddenSummary {
+  /** Whether any count is above zero. */
+  found: boolean
+  /** Equals include.hidden; the counts do not depend on it. */
+  included: boolean
+  /** false: the output was truncated, so the file was not scanned to its end. */
+  complete: boolean
+  slides: number
+  sheets: number
+  rows: number
+  columns: number
+  shapes: number
+  paragraphs: number
+}
+
+/** May grow in minor releases. */
+export type ErrorCode =
+  | 'UNSUPPORTED_FORMAT'
+  | 'CORRUPT'
+  | 'ENCRYPTED'
+  | 'LIMIT_EXCEEDED'
+  | 'CONVERSION_FAILED'
+  | 'INTERNAL'
+
+export interface ExtractFailure extends ResultBase {
+  status: 'error'
+  error: {
+    code: ErrorCode
+    message: string
+    part?: string
+    limit?: keyof Limits
+    /** The underlying error for INTERNAL and CONVERSION_FAILED. Non-enumerable, so it stays out of JSON and logs. */
+    cause?: unknown
+  }
+  /** Always empty, so reading .text is safe without narrowing. */
+  text: ''
+  blocks: []
+  /** Present when the error came from the converted file. */
+  conversion?: Conversion
+}
+
+export type Block = HeadingBlock | ParagraphBlock | ListItemBlock | TableBlock
+
+interface BlockBase {
+  /** The plain text of this block. */
+  text: string
+  /** Context of the block, such as the slide title or the headings above it. */
+  path: string[]
+  source: Source
+}
+
+export interface HeadingBlock extends BlockBase {
+  kind: 'heading'
+  /** 1–9. */
+  level: number
+}
+
+export interface ParagraphBlock extends BlockBase {
+  kind: 'paragraph'
+}
+
+export interface ListItemBlock extends BlockBase {
+  kind: 'list-item'
+  /** Starts at 0. */
+  level: number
+  ordered: boolean
+}
+
+export interface TableBlock extends BlockBase {
+  kind: 'table'
+  /** Rectangular: every row has the same length. */
+  rows: Cell[][]
+  /** xlsx only: the Excel row number (from 1) of rows[i]. */
+  rowNumbers?: number[]
+  /** xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. */
+  columnNumbers?: number[]
+  /** xlsx with include.hidden only: Excel numbers of the hidden rows present in rows. */
+  hiddenRows?: number[]
+  /** xlsx with include.hidden only: Excel numbers of the hidden columns present in rows. */
+  hiddenColumns?: number[]
+}
+
+/**
+ * docx/pptx: string | null.
+ * xlsx: number → the raw double (rounded only in the text); date → ISO text; boolean;
+ * error → text such as '#N/A'; empty → null.
+ */
+export type Cell = string | number | boolean | null
+
+export type Source =
+  | { format: 'docx'; part: 'body' | 'header' | 'footer' | 'footnote' | 'endnote' | 'comment' }
+  | { format: 'pptx'; slide: number; hidden: boolean; part: 'slide' | 'notes' | 'footer' }
+  | {
+      format: 'xlsx'
+      sheet: string
+      sheetNumber: number
+      hidden: boolean
+      part: 'sheet-name' | 'table' | 'drawing'
+      /** The range is present only for part 'table'. */
+      firstRow?: number
+      lastRow?: number
+      firstColumn?: number
+      lastColumn?: number
+    }
+
+/** From core.xml and app.xml. Flat and JSON-safe; dates are ISO text as stored. */
+export interface Metadata {
+  title?: string
+  subject?: string
+  author?: string
+  keywords?: string
+  description?: string
+  lastModifiedBy?: string
+  created?: string
+  modified?: string
+  /** From app.xml, written by the last program that saved the file; may be stale. */
+  application?: string
+  pages?: number
+  words?: number
+  slides?: number
+}
+
+export interface Warning {
+  /** May grow in minor releases. */
+  code: 'PART_SKIPPED' | 'UNSUPPORTED_CONTENT' | 'OUTPUT_TRUNCATED' | 'FORMULA_RESULT_MISSING'
+  /** English, for humans. */
+  message: string
+  /** Path of the ZIP part. */
+  part?: string
+  /** UNSUPPORTED_CONTENT only. */
+  kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue'
+  /** OUTPUT_TRUNCATED only. */
+  limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells'
+  count?: number
+}
+
+/** Every limit can be changed; Infinity really means unlimited. */
+export interface Limits {
+  /** Default 100 MiB. */
+  maxInputBytes: number
+  /** Default 10 000. */
+  maxEntries: number
+  /** Default 128 MiB: the decompressed size of a single part. */
+  maxEntryBytes: number
+  /** Default 256 MiB: the decompressed total of all parts read; also bounds the work done. */
+  maxTotalBytes: number
+  /** Default 20 000 000. */
+  maxOutputChars: number
+  /** Default 1 000 000. */
+  maxBlocks: number
+  /** Default 5 000 000: table area in the output (rows × columns, empty cells included). */
+  maxCells: number
+  /** Default 512. */
+  maxXmlDepth: number
+}
+
+// ── Internal types (not exported from the package entry points) ──
+
+export type InflateRaw = (
+  compressed: Uint8Array,
+  declaredSize: number,
+  maxBytes: number,
+) => Uint8Array | Promise<Uint8Array>
+
+export type HiddenKind = 'slides' | 'sheets' | 'rows' | 'columns' | 'shapes' | 'paragraphs'
+
+export type WarningKind = 'chart' | 'ole' | 'altchunk' | 'richvalue'
+
+export interface ResolvedOptions {
+  signal: AbortSignal | undefined
+  include: { notes: boolean; footnotes: boolean; headersFooters: boolean; comments: boolean; hidden: boolean }
+  limits: Limits
+  onOutputLimit: 'truncate' | 'error'
+  convert: Converter | undefined
+  inflateRaw: InflateRaw | undefined
+}

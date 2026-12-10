@@ -1,0 +1,140 @@
+import { DEFAULT_LIMITS, EDGE_LIMITS, OUTPUT_LIMIT_KEYS, SECURITY_LIMIT_KEYS } from '../../../src/api/limits.ts'
+import { assertInput, resolveOptions } from '../../../src/api/options.ts'
+
+it('applies defaults', () => {
+  const o = resolveOptions(undefined)
+  expect(o.include).toEqual({ notes: true, footnotes: true, headersFooters: true, comments: false, hidden: false })
+  expect(o.limits).toEqual(DEFAULT_LIMITS)
+  expect(o.onOutputLimit).toBe('truncate')
+})
+it('merges partial limits; Infinity means off', () => {
+  const o = resolveOptions({ limits: { maxBlocks: Infinity, maxCells: 10 } })
+  expect(o.limits.maxBlocks).toBe(Infinity)
+  expect(o.limits.maxCells).toBe(10)
+  expect(o.limits.maxEntries).toBe(10_000)
+})
+it.each([
+  [{ limits: { maxBlocks: -1 } }, RangeError],
+  [{ limits: { maxBlocks: Number.NaN } }, RangeError],
+  [{ limits: { nope: 1 } }, TypeError],
+  [{ include: { slides: true } }, TypeError],
+  [{ include: { hidden: 'yes' } }, TypeError],
+  [{ onOutputLimit: 'drop' }, TypeError],
+  [{ convert: 'x' }, TypeError],
+  [{ inflateRaw: 1 }, TypeError],
+  [{ signal: {} }, TypeError],
+  ['opts', TypeError],
+])('rejects %j', (o, E) => expect(() => resolveOptions(o)).toThrow(E))
+it('pins limit constants', () => {
+  expect(DEFAULT_LIMITS).toEqual({
+    maxInputBytes: 104857600,
+    maxEntries: 10000,
+    maxEntryBytes: 134217728,
+    maxTotalBytes: 268435456,
+    maxOutputChars: 20000000,
+    maxBlocks: 1000000,
+    maxCells: 5000000,
+    maxXmlDepth: 512,
+  })
+  expect(EDGE_LIMITS).toEqual({
+    maxInputBytes: 16777216,
+    maxEntries: 10000,
+    maxEntryBytes: 16777216,
+    maxTotalBytes: 67108864,
+    maxOutputChars: 2000000,
+    maxBlocks: 100000,
+    maxCells: 500000,
+    maxXmlDepth: 512,
+  })
+  expect(Object.isFrozen(DEFAULT_LIMITS) && Object.isFrozen(EDGE_LIMITS)).toBe(true)
+})
+it.each([[null], [42], ['path/to/file.pptx'], [new DataView(new ArrayBuffer(1))], [{}]])(
+  'assertInput rejects %j',
+  (x) => expect(() => assertInput(x)).toThrow(TypeError),
+)
+
+it('splits every limit into exactly one of the security and output groups', () => {
+  expect([...SECURITY_LIMIT_KEYS, ...OUTPUT_LIMIT_KEYS].sort()).toEqual(Object.keys(DEFAULT_LIMITS).sort())
+})
+
+it('treats undefined values as absent at every level', () => {
+  const o = resolveOptions({
+    signal: undefined,
+    include: { notes: undefined, hidden: undefined },
+    limits: { maxBlocks: undefined },
+    onOutputLimit: undefined,
+    convert: undefined,
+    inflateRaw: undefined,
+    nope: undefined,
+  })
+  expect(o).toEqual(resolveOptions(undefined))
+  expect(resolveOptions({ include: undefined, limits: undefined })).toEqual(resolveOptions(undefined))
+})
+
+it('keeps the given values', () => {
+  const signal = new AbortController().signal
+  const convert = async () => null
+  const inflateRaw = (b: Uint8Array) => b
+  const o = resolveOptions({
+    signal,
+    include: { notes: false, comments: true, hidden: true },
+    limits: { maxXmlDepth: 0 },
+    onOutputLimit: 'error',
+    convert,
+    inflateRaw,
+  })
+  expect(o).toEqual({
+    signal,
+    include: { notes: false, footnotes: true, headersFooters: true, comments: true, hidden: true },
+    limits: { ...DEFAULT_LIMITS, maxXmlDepth: 0 },
+    onOutputLimit: 'error',
+    convert,
+    inflateRaw,
+  })
+  expect(o.signal).toBe(signal)
+})
+
+it('returns fresh objects, never the shared defaults', () => {
+  const a = resolveOptions({})
+  a.limits.maxBlocks = 1
+  a.include.hidden = true
+  expect(resolveOptions({}).limits.maxBlocks).toBe(DEFAULT_LIMITS.maxBlocks)
+  expect(resolveOptions({}).include.hidden).toBe(false)
+})
+
+it.each([[null], [[]], [{ include: null }], [{ limits: [] }], [{ limits: { maxBlocks: '5' } }], [{ signal: null }]])(
+  'rejects malformed option objects %j',
+  (o) => expect(() => resolveOptions(o)).toThrow(TypeError),
+)
+
+it('reads only own properties, so a polluted prototype cannot inject options', () => {
+  const inherited = Object.create({ inflateRaw: () => new Uint8Array(), limits: { maxBlocks: 1 } })
+  const o = resolveOptions(inherited)
+  expect(o.inflateRaw).toBeUndefined()
+  expect(o.limits).toEqual(DEFAULT_LIMITS)
+})
+
+it.each([
+  '{"limits":{"__proto__":1}}',
+  '{"limits":{"constructor":1}}',
+  '{"include":{"__proto__":true}}',
+  '{"include":{"toString":true}}',
+])('rejects inherited Object member names used as keys: %s', (json) => {
+  expect(() => resolveOptions(JSON.parse(json))).toThrow(TypeError)
+})
+
+it('accepts every input kind', () => {
+  const bytes = new Uint8Array([1, 2, 3])
+  for (const x of [bytes, Buffer.from(bytes), bytes.buffer, new Blob([bytes]), new Blob([bytes]).stream()])
+    expect(() => assertInput(x)).not.toThrow()
+})
+
+it('needs the Blob members that reading uses', () => {
+  expect(() => assertInput({ arrayBuffer: async () => new ArrayBuffer(0), size: 0 })).toThrow(TypeError)
+  expect(() => assertInput({ arrayBuffer: async () => new ArrayBuffer(0), size: 0, slice: () => null })).not.toThrow()
+  expect(() => assertInput({ getReader: () => null })).not.toThrow()
+})
+
+it('explains that file paths are not accepted', () => {
+  expect(() => assertInput('report.pptx')).toThrow(/file path/)
+})
