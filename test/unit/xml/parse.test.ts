@@ -4,6 +4,7 @@ import { createCtx } from '../../../src/core/context.ts'
 import { canonicalNs, isKnownNs, NS } from '../../../src/xml/namespaces.ts'
 import { parseXml, type XmlHandler } from '../../../src/xml/parse.ts'
 import { XmlSyntaxError } from '../../../src/xml/tokenizer.ts'
+import { MiB, retainedBytes } from '../../helpers/heap.ts'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
@@ -297,7 +298,6 @@ describe('markup compatibility', () => {
 })
 
 describe('the bound on a held Choice', () => {
-  const MiB = 1024 * 1024
   const comment = (chars: number) => `<!--${'c'.repeat(chars)}-->`
   const fallback = '</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>'
   /**
@@ -358,41 +358,204 @@ describe('the bound on a held Choice', () => {
       `+p:a ${`${'+p:x -x '.repeat(2_000)}+p:t "t" -t `.repeat(4)}+p:t "outer" -t +p:t "old" -t -a`,
     )
   })
-  it('streams an undecided Choice once the input read since it began outgrows its bound', async () => {
-    // Comments are not held, but a held string may keep the input chunk it was cut from alive.
+  it('counts nothing for input it does not hold, however the bytes are split', async () => {
+    // Comments are not held: 3 MiB of them leave the Choice to its Fallback.
     const head = `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:x/>`
-    const far = await runHeld([head, comment(3 * MiB), '<p:y/>', fallback])
-    expect(far.before).toBe('+a +x -x +y -y')
-    expect(far.all).toBe('+a +x -x +y -y -a')
-    const near = await runHeld([head, comment(MiB), '<p:y/>', fallback])
-    expect(near.before).toBe('+a')
-    expect(near.all).toBe('+a +t "old" -t -a')
-    // The input is counted from the outermost undecided Choice, where the held events begin: not from an inner one,
-    // and not from before the Choice.
+    const commented = await runHeld([head, comment(3 * MiB), '<p:y/>', fallback])
+    expect(commented.before).toBe('+a')
+    expect(commented.all).toBe('+a +t "old" -t -a')
+    // Nor are elements skipped as ignorable: more than 3 MiB of them, then a Choice with no text.
+    const skipped = '<z:b><z:c>skipped</z:c></z:b>'.repeat(110_000)
+    const bytes = enc(
+      `<p:a ${P} ${MC} xmlns:z="urn:zz" mc:Ignorable="z"><mc:AlternateContent><mc:Choice>${skipped}<p:pic/>${fallback}`,
+    )
+    expect(bytes.length).toBeGreaterThan(3 * MiB)
+    for (const size of [bytes.length, Math.ceil(bytes.length / 8), 64 * 1024])
+      expect(await runChunks(split(bytes, size)), `chunks of ${size} bytes`).toBe('+p:a +p:t "old" -t -a')
+  })
+  it('decides the same way however held whitespace is split across chunks', async () => {
+    // An empty element followed by 40 spaces is held as about 340 bytes: 2,800 of them stay below the bound, 3,300
+    // pass it. Each chunk size splits the spaces at other places.
+    const ws = ' '.repeat(40)
+    const choice = (n: number) =>
+      enc(`<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>${`<p:x/>${ws}`.repeat(n)}</p:g>${fallback}`)
+    const cases = [
+      [2_800, '+p:a +p:t "old" -t -a'],
+      [3_300, `+p:a +p:g ${`+p:x -x "${ws}" `.repeat(3_300)}-g -a`],
+    ] as const
+    for (const [n, expected] of cases) {
+      const bytes = choice(n)
+      for (const size of [bytes.length, 4096, 3])
+        expect(await runChunks(split(bytes, size)), `${n} elements in chunks of ${size} bytes`).toBe(expected)
+    }
+  })
+  it('joins held text only within the branch that holds it', async () => {
+    // The tabs of the inner Choice follow the outer Choice's held space, but the inner Fallback drops them with the
+    // inner Choice; then its text proves the outer Choice.
     const inner =
-      '<mc:AlternateContent><mc:Choice><p:y/></mc:Choice><mc:Fallback><p:t>in</p:t></mc:Fallback></mc:AlternateContent>'
-    const nested = await runHeld([head, comment(3 * MiB), inner, fallback])
-    expect(nested.before).toBe('+a +x -x +y -y')
-    expect(nested.all).toBe('+a +x -x +y -y -a')
-    const after = await runHeld([
-      `<p:a ${P} ${MC}>`,
-      comment(3 * MiB),
-      '<mc:AlternateContent><mc:Choice><p:x/>',
-      fallback,
-    ])
-    expect(after.before).toBe('+a')
-    expect(after.all).toBe('+a +t "old" -t -a')
+      '<mc:AlternateContent><mc:Choice>\t\t<p:pic/></mc:Choice><mc:Fallback>b</mc:Fallback></mc:AlternateContent>'
+    expect(await run(`<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:t> ${inner}</p:t>${fallback}`)).toBe(
+      '+p:a +p:t " b" -t -a',
+    )
   })
   it('lets a nested Choice waiting for its Fallback be decided before the bound proves the outer Choice', async () => {
+    // The outer Choice holds about 0.8 MB of events, the inner Choice a little more, and the inner Choice ends
+    // undecided. The 2 MiB of whitespace directly inside the inner AlternateContent are dropped, not held, so the
+    // inner Fallback replaces the inner Choice; then the Fallback's events take the log past the bound and prove the
+    // outer Choice, whose Fallback is dropped.
     const { before, all } = await runHeld([
-      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice>`,
-      comment(3 * MiB),
-      '<mc:Fallback><p:img/></mc:Fallback></mc:AlternateContent></p:g>',
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>${'<p:x/>'.repeat(4_000)}<mc:AlternateContent><mc:Choice><p:pic/></mc:Choice>`,
+      ' '.repeat(2 * MiB),
+      `<mc:Fallback><p:img/>${'<p:y/>'.repeat(2_000)}</mc:Fallback></mc:AlternateContent></p:g>`,
       fallback,
     ])
-    // The inner Fallback replaces the inner Choice; then the bound proves the outer Choice and drops its Fallback.
-    expect(before).toBe('+a +g +img -img -g')
-    expect(all).toBe('+a +g +img -img -g -a')
+    expect(before).toBe(`+a +g ${'+x -x '.repeat(4_000)}+img -img ${'+y -y '.repeat(2_000)}-g`)
+    expect(all).toBe(`${before} -a`)
+  })
+})
+
+describe('string ownership (Node)', () => {
+  const PIECES = 64
+  const id = (i: number) => String(i).padStart(4, '0')
+  /** `<!--`, a comment of 1 MiB, `-->`, then `tail`, as UTF-8 bytes. */
+  const afterComment = (tail: string): Uint8Array => {
+    const end = enc(`-->${tail}`)
+    const out = new Uint8Array(4 + MiB + end.length).fill(0x63)
+    out.set(enc('<!--'))
+    out.set(end, 4 + MiB)
+    return out
+  }
+  /**
+   * Parses `head`, then PIECES chunks of more than 1 MiB (a comment, then `piece(i)`), then `tail`, with a handler
+   * that keeps every string it is given. Returns those strings and the memory still retained after a garbage
+   * collection: before `tail` is read (`open`) and after the parse (`kept`).
+   */
+  const parseLarge = async (head: string, piece: (i: number) => string, tail: string) => {
+    const strings: string[] = []
+    const handler: XmlHandler = {
+      start: (n, a) => strings.push('+', n.ns, n.local, a.get('v') ?? ''),
+      end: (n) => strings.push('-', n.local),
+      text: (t) => strings.push(t),
+    }
+    const base = retainedBytes()
+    let open = 0
+    async function* gen() {
+      yield enc(head)
+      for (let i = 0; i < PIECES; i++) yield afterComment(piece(i))
+      open = retainedBytes() - base
+      yield enc(tail)
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    const kept = retainedBytes() - base
+    return { strings, open, kept }
+  }
+  const indexes = Array.from({ length: PIECES }, (_, i) => i)
+  const text = (i: number) => `text-piece-${id(i)}-xxxxxxxxxx`
+  const value = (i: number) => `attribute-value-${id(i)}-xxxx`
+  const uri = (i: number) => `urn:example:long-namespace-${id(i)}`
+  const local = (i: number) => `longElementName${id(i)}`
+  const element = (i: number, content: string) =>
+    `<u:${local(i)} xmlns:u="${uri(i)}" v="${value(i)}"${content === '' ? '/>' : `>${content}</u:${local(i)}>`}`
+
+  it('keeps no input chunk alive through the text, names and attribute values it delivers', async () => {
+    const { strings, kept } = await parseLarge(`<p:sld ${P}>`, (i) => element(i, text(i)), '</p:sld>')
+    expect(strings).toEqual([
+      ...['+', 'p', 'sld', ''],
+      ...indexes.flatMap((i) => ['+', uri(i), local(i), value(i), text(i), '-', local(i)]),
+      ...['-', 'sld'],
+    ])
+    expect(kept).toBeLessThan(16 * MiB)
+  })
+  it('keeps no input chunk alive through text that is still open', async () => {
+    const { strings, open, kept } = await parseLarge(`<p:sld ${P}><p:t>`, text, '</p:t></p:sld>')
+    expect(strings).toEqual([
+      ...['+', 'p', 'sld', '', '+', 'p', 't', ''],
+      indexes.map(text).join(''),
+      ...['-', 't', '-', 'sld'],
+    ])
+    expect(open).toBeLessThan(16 * MiB)
+    expect(kept).toBeLessThan(16 * MiB)
+  })
+  it('keeps no input chunk alive through the events held for an undecided Choice', async () => {
+    const ws = ' '.repeat(20)
+    const sent = ['+', 'p', 'sld', '', '+', 'p', 't', '', 'old', '-', 't', '-', 'sld']
+    const tail = '</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:sld>'
+    const head = `<p:sld ${P} ${MC}><mc:AlternateContent><mc:Choice>`
+    // Held elements with attributes, and whitespace between them.
+    const elements = await parseLarge(head, (i) => `${element(i, '')}${ws}`, tail)
+    expect(elements.strings).toEqual(sent)
+    expect(elements.open).toBeLessThan(16 * MiB)
+    // Held whitespace that comments split into pieces.
+    const spaces = await parseLarge(`${head}<p:t>`, () => ws, `</p:t>${tail}`)
+    expect(spaces.strings).toEqual(sent)
+    expect(spaces.open).toBeLessThan(16 * MiB)
+  })
+  it('keeps held text that many comments split within its estimate', async () => {
+    // 61 × 8,192 one-space pieces, in chunks of 64 KiB, are counted as about 0.5 MB; joined without flattening they
+    // would take about 16 MB.
+    const base = retainedBytes()
+    let held = 0
+    const ev: string[] = []
+    const handler: XmlHandler = {
+      start: (n) => ev.push(`+${n.local}`),
+      end: (n) => ev.push(`-${n.local}`),
+      // Long text by its length, so that a failed comparison stays cheap.
+      text: (t) => ev.push(t.length > 16 ? `<${t.length} chars>` : JSON.stringify(t)),
+    }
+    async function* gen() {
+      yield enc(`<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:t>`)
+      for (let i = 0; i < 61; i++) yield enc(' <!---->'.repeat(8_192))
+      held = retainedBytes() - base
+      yield enc('</p:t></mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>')
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(ev.join(' ')).toBe('+a +t "old" -t -a')
+    expect(held).toBeLessThan(8 * MiB)
+  })
+  it('keeps no input chunk alive through the names and namespaces of open elements', async () => {
+    const closing = indexes.map((i) => `</u:${local(PIECES - 1 - i)}>`).join('')
+    const { strings, open } = await parseLarge(
+      `<p:sld ${P}>`,
+      (i) => `<u:${local(i)} xmlns:u="${uri(i)}">`,
+      `${closing}</p:sld>`,
+    )
+    expect(strings).toEqual([
+      ...['+', 'p', 'sld', ''],
+      ...indexes.flatMap((i) => ['+', uri(i), local(i), '']),
+      ...indexes.flatMap((i) => ['-', local(PIECES - 1 - i)]),
+      ...['-', 'sld'],
+    ])
+    expect(open).toBeLessThan(16 * MiB)
+  })
+})
+
+describe('deep nesting', () => {
+  // Nests about 500 levels deep, just under the default maxXmlDepth of 512, repeated as siblings so that work that
+  // grows with the depth for each element (such as copying the scope of every open level) would pass the time bound.
+  const REPEAT = 100
+  /** Parses `xml` with `run`; returns its events and the time taken. */
+  const timed = async (xml: string) => {
+    const start = performance.now()
+    const events = await run(xml)
+    return { events, ms: performance.now() - start }
+  }
+
+  it('proves every enclosing Choice from text in the innermost one', async () => {
+    const levels = 249 // the root, 249 × (AlternateContent, Choice) and the innermost p:t: 500 elements deep
+    const nest = `${'<mc:AlternateContent><mc:Choice><p:g/>'.repeat(levels)}<p:t>in</p:t>${'</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent>'.repeat(levels)}`
+    const { events, ms } = await timed(`<p:a ${P} ${MC}>${nest.repeat(REPEAT)}</p:a>`)
+    expect(events).toBe(`+p:a ${`${'+p:g -g '.repeat(levels)}+p:t "in" -t `.repeat(REPEAT)}-a`)
+    expect(ms).toBeLessThan(2000)
+  })
+  it('applies an mc:Ignorable declared at each of about 500 levels', async () => {
+    const levels = 499 // the root, 499 × p:g and the innermost elements: 501 elements deep
+    const z = Array.from({ length: levels }, (_, i) => `z${i}`)
+    const open = z.map((p) => `<p:g xmlns:${p}="urn:${p}" mc:Ignorable="${p}" ${p}:v="1"><${p}:x>gone</${p}:x>`)
+    const innermost = z.map((p) => `<${p}:y>gone</${p}:y>`).join('')
+    const nest = `${open.join('')}${innermost}<p:t>kept</p:t>${'</p:g>'.repeat(levels)}`
+    const { events, ms } = await timed(`<p:a ${P} ${MC}>${nest.repeat(REPEAT)}</p:a>`)
+    expect(events).toBe(`+p:a ${`${'+p:g '.repeat(levels)}+p:t "kept" -t ${'-g '.repeat(levels)}`.repeat(REPEAT)}-a`)
+    expect(ms).toBeLessThan(2000)
   })
 })
 

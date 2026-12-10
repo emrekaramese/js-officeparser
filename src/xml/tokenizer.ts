@@ -1,4 +1,5 @@
 import { DocError } from '../api/errors'
+import { detach } from '../core/strings'
 
 /** An attribute as written in a start tag: its qualified name and its value with references expanded. */
 export interface RawAttr {
@@ -112,7 +113,7 @@ export class XmlTokenizer {
   private readonly sink: TokenSink
   private readonly maxDepth: number
   private readonly onProgress: (() => void) | undefined
-  /** Qualified names of the open elements, outermost first. */
+  /** Qualified names of the open elements, outermost first; each owns its memory (`detach`). */
   private readonly stack: string[] = []
   private rootSeen = false
   private mode: Mode = MODE_TEXT
@@ -232,7 +233,8 @@ export class XmlTokenizer {
   private readTag(s: string, from: number): number {
     const end = this.scanTag(s, from)
     if (end === -1) {
-      this.tagParts.push(s.slice(this.tagStart))
+      // Kept past this write: a piece cut from the end of the input must not keep the rest of it alive.
+      this.tagParts.push(this.tagStart === 0 ? s : detach(s.slice(this.tagStart)))
       this.tagStart = 0
       return s.length
     }
@@ -321,7 +323,8 @@ export class XmlTokenizer {
 
     this.sink.open(qname, attrs, selfClosing)
     if (selfClosing) this.sink.close(qname)
-    else this.stack.push(qname)
+    // Kept until the element ends, so it must not keep the input it was cut from alive.
+    else this.stack.push(detach(qname))
   }
 
   private closeTag(t: string, from: number, end: number): void {
