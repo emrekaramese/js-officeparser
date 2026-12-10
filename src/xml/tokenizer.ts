@@ -503,7 +503,8 @@ function replaceAttributeChar(c: string): string {
   return replaceInvalid(c)
 }
 
-function clip(s: string): string {
+/** `s`, shortened for quoting in an error message. */
+export function clip(s: string): string {
   return s.length > MAX_QUOTED ? `${s.slice(0, MAX_QUOTED)}…` : s
 }
 

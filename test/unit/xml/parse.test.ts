@@ -1,0 +1,394 @@
+import { DocError } from '../../../src/api/errors.ts'
+import { resolveOptions } from '../../../src/api/options.ts'
+import { createCtx } from '../../../src/core/context.ts'
+import { canonicalNs, isKnownNs, NS } from '../../../src/xml/namespaces.ts'
+import { parseXml, type XmlHandler } from '../../../src/xml/parse.ts'
+import { XmlSyntaxError } from '../../../src/xml/tokenizer.ts'
+
+const enc = (s: string) => new TextEncoder().encode(s)
+
+const run = async (xml: string) => {
+  const ev: string[] = []
+  const h: XmlHandler = {
+    start: (n, a) =>
+      ev.push(
+        `+${n.ns}:${n.local}${a.get('id') ? `#${a.get('id')}` : ''}${a.get('id', 'r') ? `@${a.get('id', 'r')}` : ''}`,
+      ),
+    end: (n) => ev.push(`-${n.local}`),
+    text: (t) => ev.push(JSON.stringify(t)),
+  }
+  async function* one() {
+    yield new TextEncoder().encode(xml)
+  }
+  await parseXml(one(), h, createCtx(resolveOptions({})), 'x.xml')
+  return ev.join(' ')
+}
+const P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+const PS = 'xmlns:q="http://purl.oclc.org/ooxml/presentationml/main"'
+const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+const MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+const A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+/** Collects events like `run`, without attributes, feeding the part in the given byte chunks. */
+const runChunks = async (chunks: Uint8Array[], opts: object = {}) => {
+  const ev: string[] = []
+  const h: XmlHandler = {
+    start: (n) => ev.push(`+${n.ns}:${n.local}`),
+    end: (n) => ev.push(`-${n.local}`),
+    text: (t) => ev.push(JSON.stringify(t)),
+  }
+  async function* gen() {
+    yield* chunks
+  }
+  await parseXml(gen(), h, createCtx(resolveOptions(opts)), 'x.xml')
+  return ev.join(' ')
+}
+/** Splits `bytes` into chunks of `size` bytes. */
+const split = (bytes: Uint8Array, size: number) => {
+  const out: Uint8Array[] = []
+  for (let i = 0; i < bytes.length; i += size) out.push(bytes.subarray(i, i + size))
+  return out
+}
+const caught = async (p: Promise<unknown>): Promise<unknown> => {
+  try {
+    await p
+  } catch (err) {
+    return err
+  }
+  return expect.unreachable('expected a rejection')
+}
+
+it('resolves prefixes to canonical keys (Strict = Transitional)', async () => {
+  expect(await run(`<p:sld ${P} ${R}><p:x r:id="rId1" id="5"/></p:sld>`)).toBe('+p:sld +p:x#5@rId1 -x -sld')
+  expect(await run(`<q:sld ${PS}><q:x/></q:sld>`)).toBe('+p:sld +p:x -x -sld')
+})
+it('skips ignorable unknown namespaces', async () => {
+  expect(await run(`<p:a ${P} ${MC} xmlns:z="urn:zz" mc:Ignorable="z"><z:b>gone</z:b><p:c>kept</p:c></p:a>`)).toBe(
+    '+p:a +p:c "kept" -c -a',
+  )
+})
+it('uses the first Choice when it has text, otherwise Fallback', async () => {
+  expect(
+    await run(
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice Requires="x"><p:t>new</p:t></mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>`,
+    ),
+  ).toBe('+p:a +p:t "new" -t -a')
+  expect(
+    await run(
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice Requires="x"><p:pic/></mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>`,
+    ),
+  ).toBe('+p:a +p:t "old" -t -a')
+})
+it('a Choice holding a:graphicData wins over a text Fallback', async () => {
+  const A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+  expect(
+    await run(
+      `<p:a ${P} ${A} ${MC}><mc:AlternateContent><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1"><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"/></mc:Choice><mc:Fallback><p:t>This chart isn't available</p:t></mc:Fallback></mc:AlternateContent></p:a>`,
+    ),
+  ).toBe('+p:a +a:graphicData -graphicData -a')
+})
+it('keeps namespace declarations made on mc elements and ignores unknown prefixes in Ignorable/Requires', async () => {
+  expect(
+    await run(
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><a14:m><p:t>x</p:t></a14:m></mc:Choice></mc:AlternateContent></p:a>`,
+    ),
+  ).toBe('+p:a +http://schemas.microsoft.com/office/drawing/2010/main:m +p:t "x" -t -m -a')
+  expect(await run(`<p:a ${P} ${MC} mc:Ignorable="zz"><p:t>ok</p:t></p:a>`)).toBe('+p:a +p:t "ok" -t -a')
+})
+it('merges adjacent text and maps syntax errors to CORRUPT with part', async () => {
+  expect(await run(`<p:a ${P}>x<![CDATA[y]]>z</p:a>`)).toBe('+p:a "xyz" -a')
+  await expect(run('<a:b/>')).rejects.toMatchObject({ code: 'CORRUPT', part: 'x.xml' })
+})
+
+describe('namespace table', () => {
+  it('maps Transitional and Strict URIs to one key and leaves unknown URIs as they are', () => {
+    expect(canonicalNs('http://schemas.openxmlformats.org/drawingml/2006/main')).toBe(NS.a)
+    expect(canonicalNs('http://purl.oclc.org/ooxml/drawingml/main')).toBe(NS.a)
+    expect(canonicalNs('http://purl.oclc.org/ooxml/officeDocument/extendedProperties')).toBe(NS.ep)
+    expect(canonicalNs('http://www.w3.org/XML/1998/namespace')).toBe(NS.xml)
+    expect(canonicalNs('urn:zz')).toBe('urn:zz')
+    expect(canonicalNs('')).toBe('')
+  })
+  it('knows only the canonical keys', () => {
+    for (const key of Object.values(NS)) expect(isKnownNs(key), key).toBe(true)
+    for (const key of ['urn:zz', 'http://schemas.openxmlformats.org/drawingml/2006/main', '', '__proto__', 'toString'])
+      expect(isKnownNs(key), key).toBe(false)
+  })
+})
+
+describe('namespace resolution', () => {
+  it('uses the default namespace for elements but not for attributes, and xmlns="" undeclares it', async () => {
+    const h: string[] = []
+    const handler: XmlHandler = {
+      start: (n, a) => h.push(`+${n.ns}:${n.local}[${a.get('id') ?? ''}|${a.get('id', 'p') ?? ''}]`),
+      end: () => {},
+      text: () => {},
+    }
+    async function* one() {
+      yield enc(
+        `<sld xmlns="http://purl.oclc.org/ooxml/presentationml/main" ${P} id="1"><x xmlns="" p:id="2"/><p:y xml:space="preserve"/></sld>`,
+      )
+    }
+    await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(h).toEqual(['+p:sld[1|]', '+:x[|2]', '+p:y[|]'])
+  })
+  it('resolves the xml prefix without a declaration', async () => {
+    let space: string | undefined
+    const handler: XmlHandler = { start: (_, a) => (space = a.get('space', NS.xml)), end: () => {}, text: () => {} }
+    async function* one() {
+      yield enc('<a xml:space="preserve"/>')
+    }
+    await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(space).toBe('preserve')
+  })
+  it('ends a declaration with the element that makes it', async () => {
+    expect(await run(`<p:a ${P}><p:b xmlns:p="urn:other"><p:c/></p:b><p:d/></p:a>`)).toBe(
+      '+p:a +urn:other:b +urn:other:c -c -b +p:d -d -a',
+    )
+  })
+  it.each([
+    ['an undeclared attribute prefix', `<p:a ${P} z:x="1"/>`],
+    ['a prefix used outside its scope', `<p:a ${P}><p:b xmlns:z="urn:z"/><z:c/></p:a>`],
+    ['an empty prefixed declaration', `<p:a ${P} xmlns:z=""/>`],
+    ['declaring the xmlns prefix', `<p:a ${P} xmlns:xmlns="urn:z"/>`],
+    ['binding the xml prefix elsewhere', `<p:a ${P} xmlns:xml="urn:z"/>`],
+    ['binding a prefix to the xml namespace', `<p:a ${P} xmlns:z="http://www.w3.org/XML/1998/namespace"/>`],
+    ['binding the default namespace to the xmlns namespace', `<a xmlns="http://www.w3.org/2000/xmlns/"/>`],
+    ['an element with the xmlns prefix', '<xmlns:a/>'],
+    ['two colons in a name', `<p:a ${P}><p:b:c/></p:a>`],
+    ['an empty local part', `<p:a ${P} p:="1"/>`],
+    ['an empty prefix', '<:a/>'],
+    ['a local part starting with a digit', `<p:a ${P}><p:1b/></p:a>`],
+    [
+      'attributes that collide after resolution',
+      `<p:a ${P} xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main" p:x="1" q:x="2"/>`,
+    ],
+  ])('rejects %s as CORRUPT with the part', async (_, xml) => {
+    const err = await caught(run(xml))
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({
+      code: 'CORRUPT',
+      part: 'x.xml',
+      message: expect.stringMatching(/^Malformed XML in x\.xml: /),
+    })
+    expect(err).not.toHaveProperty('format')
+  })
+  it('checks attribute collisions after resolution in a tag with many attributes', async () => {
+    const many = Array.from({ length: 20 }, (_, i) => `p:a${i}="${i}"`).join(' ')
+    const Q = 'xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main"'
+    await expect(run(`<p:a ${P} ${Q} ${many} q:a19="x"/>`)).rejects.toMatchObject({ code: 'CORRUPT' })
+    expect(await run(`<p:a ${P} ${Q} ${many} q:b="x" a0="y"/>`)).toBe('+p:a -a')
+  })
+  it('keeps the first value when different URIs share a canonical key', async () => {
+    let id: string | undefined
+    const handler: XmlHandler = { start: (_, a) => (id = a.get('id', NS.p)), end: () => {}, text: () => {} }
+    async function* one() {
+      yield enc(`<p:a ${P} ${PS} p:id="1" q:id="2"/>`)
+    }
+    await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(id).toBe('1')
+  })
+})
+
+describe('markup compatibility', () => {
+  it('drops attributes in ignorable namespaces, on the element itself and below', async () => {
+    const seen: string[] = []
+    const handler: XmlHandler = {
+      start: (n, a) => seen.push(`${n.local}:${a.get('v', 'urn:zz') ?? '-'}:${a.get('v', 'urn:yy') ?? '-'}`),
+      end: () => {},
+      text: () => {},
+    }
+    async function* one() {
+      yield enc(
+        `<p:a ${P} ${MC} xmlns:z="urn:zz" xmlns:y="urn:yy" mc:Ignorable="z" z:v="1" y:v="2"><p:b z:v="3" y:v="4"/></p:a>`,
+      )
+    }
+    await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(seen).toEqual(['a:-:2', 'b:-:4'])
+  })
+  it('scopes Ignorable to its element and resolves it with the declarations on that element', async () => {
+    expect(
+      await run(
+        `<p:a ${P} ${MC}><p:b xmlns:z="urn:zz" mc:Ignorable="z"><z:c>gone</z:c></p:b><p:d xmlns:z="urn:zz"><z:c>kept</z:c></p:d></p:a>`,
+      ),
+    ).toBe('+p:a +p:b -b +p:d +urn:zz:c "kept" -c -d -a')
+  })
+  it('never ignores known namespaces, whatever prefix they use', async () => {
+    expect(await run(`<p:a ${P} ${MC} ${PS} mc:Ignorable="q p mc"><q:b>kept</q:b></p:a>`)).toBe(
+      '+p:a +p:b "kept" -b -a',
+    )
+  })
+  it('skips an element whose own Ignorable names its namespace', async () => {
+    expect(await run(`<p:a ${P} ${MC}><z:b xmlns:z="urn:zz" mc:Ignorable="z">gone</z:b><p:c/></p:a>`)).toBe(
+      '+p:a +p:c -c -a',
+    )
+  })
+  it('emits a Choice without text when there is no Fallback', async () => {
+    expect(
+      await run(
+        `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice Requires="x"><p:pic> </p:pic></mc:Choice></mc:AlternateContent></p:a>`,
+      ),
+    ).toBe('+p:a +p:pic " " -pic -a')
+  })
+  it('only the first Choice is considered; later Choices are skipped', async () => {
+    const ac = (first: string) =>
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice Requires="x">${first}</mc:Choice><mc:Choice Requires="y"><p:t>second</p:t></mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>`
+    expect(await run(ac('<p:t>first</p:t>'))).toBe('+p:a +p:t "first" -t -a')
+    expect(await run(ac('<p:pic/>'))).toBe('+p:a +p:t "old" -t -a')
+  })
+  it('uses a Fallback that comes before any Choice and drops strays inside AlternateContent', async () => {
+    expect(
+      await run(
+        `<p:a ${P} ${MC}><mc:AlternateContent>stray<p:x>stray</p:x><mc:Fallback><p:t>old</p:t></mc:Fallback><mc:Choice><p:t>new</p:t></mc:Choice></mc:AlternateContent></p:a>`,
+      ),
+    ).toBe('+p:a +p:t "old" -t -a')
+  })
+  it('judges a Choice by what its nested AlternateContent produces', async () => {
+    const inner = (choice: string, fallback: string) =>
+      `<mc:AlternateContent><mc:Choice>${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`
+    const outer = (choice: string) =>
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>${choice}</p:g></mc:Choice><mc:Fallback><p:t>outer</p:t></mc:Fallback></mc:AlternateContent></p:a>`
+    // Text in the inner Choice proves both Choices: neither Fallback is sent.
+    expect(await run(outer(inner('<p:t>in</p:t>', '<p:t>inner</p:t>')))).toBe('+p:a +p:g +p:t "in" -t -g -a')
+    expect(await run(outer(inner('<p:pic/>', '<p:t>inner</p:t>')))).toBe('+p:a +p:g +p:t "inner" -t -g -a')
+    expect(await run(outer(inner('<p:pic/>', '<p:pic/>')))).toBe('+p:a +p:t "outer" -t -a')
+  })
+  it('keeps a nested Choice without Fallback in place until its outer Choice is decided', async () => {
+    const nested =
+      '<mc:AlternateContent><mc:Choice><p:pic/></mc:Choice><mc:Choice><p:t>no</p:t></mc:Choice></mc:AlternateContent>'
+    const outer = (rest: string, fallback: string) =>
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>${nested}${rest}</p:g></mc:Choice>${fallback}</mc:AlternateContent></p:a>`
+    const fallback = '<mc:Fallback><p:t>old</p:t></mc:Fallback>'
+    // Text after the nested AlternateContent proves the outer Choice: both are sent, in document order.
+    expect(await run(outer('<p:t>x</p:t>', fallback))).toBe('+p:a +p:g +p:pic -pic +p:t "x" -t -g -a')
+    // Nothing proves it: the outer Fallback replaces both, or without one both are sent.
+    expect(await run(outer('', fallback))).toBe('+p:a +p:t "old" -t -a')
+    expect(await run(outer('', ''))).toBe('+p:a +p:g +p:pic -pic -g -a')
+  })
+  it('passes stray Choice and Fallback elements through without sending them', async () => {
+    expect(
+      await run(`<p:a ${P} ${MC}><mc:Choice><p:t>c</p:t></mc:Choice><mc:Fallback><p:t>f</p:t></mc:Fallback></p:a>`),
+    ).toBe('+p:a +p:t "c" -t +p:t "f" -t -a')
+  })
+  it('merges text across the hidden mc elements', async () => {
+    expect(
+      await run(
+        `<p:t ${P} ${MC}>a<mc:AlternateContent><mc:Choice>b</mc:Choice><mc:Fallback>x</mc:Fallback></mc:AlternateContent>c</p:t>`,
+      ),
+    ).toBe('+p:t "abc" -t')
+  })
+  it('streams a Choice once it is known to be productive', async () => {
+    const ev: string[] = []
+    const handler: XmlHandler = {
+      start: (n) => ev.push(`+${n.local}`),
+      end: (n) => ev.push(`-${n.local}`),
+      text: (t) => ev.push(JSON.stringify(t)),
+    }
+    let seenBeforeChoiceEnd: string[] = []
+    async function* gen() {
+      yield enc(`<p:a ${P} ${A} ${MC}><mc:AlternateContent><mc:Choice><p:pic/><p:t>new</p:t><a:graphicData/>`)
+      seenBeforeChoiceEnd = [...ev]
+      yield enc('</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>')
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(seenBeforeChoiceEnd).toEqual(['+a', '+pic', '-pic', '+t', '"new"', '-t', '+graphicData', '-graphicData'])
+    expect(ev.join(' ')).toBe('+a +pic -pic +t "new" -t +graphicData -graphicData -a')
+  })
+})
+
+describe('streaming', () => {
+  const doc = `<?xml version="1.0" encoding="UTF-8"?>\n<p:sld ${P} ${MC} xmlns:z="urn:zz" mc:Ignorable="z"><p:t>héllo <![CDATA[wörld]]> &amp; 𝄞</p:t><z:x>gone</z:x><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice><mc:Fallback><p:t>fallback</p:t></mc:Fallback></mc:AlternateContent></p:sld>`
+  const expected = '+p:sld +p:t "héllo wörld & 𝄞" -t +p:t "fallback" -t -sld'
+
+  it('gives the same events however the bytes are split', async () => {
+    const bytes = enc(doc)
+    expect(await runChunks([bytes])).toBe(expected)
+    for (const size of [1, 2, 3, 7, 64]) expect(await runChunks(split(bytes, size)), `size ${size}`).toBe(expected)
+  })
+  it('decodes UTF-16 parts', async () => {
+    const utf16 = new Uint8Array(2 + doc.length * 2)
+    utf16.set([0xff, 0xfe])
+    for (let i = 0; i < doc.length; i++) {
+      utf16[2 + 2 * i] = doc.charCodeAt(i) & 0xff
+      utf16[3 + 2 * i] = doc.charCodeAt(i) >> 8
+    }
+    expect(await runChunks(split(utf16, 5))).toBe(expected)
+  })
+  it('checks the signal after every chunk and passes its reason through unchanged', async () => {
+    const c = new AbortController()
+    const reason = new Error('stop')
+    let after = 0
+    async function* gen() {
+      yield enc(`<p:a ${P}>`)
+      c.abort(reason)
+      yield enc('<p:b/>')
+      after++
+      yield enc('</p:a>')
+    }
+    const handler: XmlHandler = { start: () => {}, end: () => {}, text: () => {} }
+    expect(await caught(parseXml(gen(), handler, createCtx(resolveOptions({ signal: c.signal })), 'x.xml'))).toBe(
+      reason,
+    )
+    expect(after).toBe(0)
+  })
+  it('passes errors from the chunk source through unchanged', async () => {
+    const boom = new DocError('CORRUPT', 'bad deflate', { part: 'x.xml' })
+    async function* gen(): AsyncGenerator<Uint8Array> {
+      yield enc(`<p:a ${P}>`)
+      throw boom
+    }
+    const handler: XmlHandler = { start: () => {}, end: () => {}, text: () => {} }
+    expect(await caught(parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml'))).toBe(boom)
+  })
+})
+
+describe('errors', () => {
+  it('adds the part to the depth limit error and keeps its code and limit', async () => {
+    const deep = `${'<x>'.repeat(5)}${'</x>'.repeat(5)}`
+    const err = await caught(runChunks([enc(deep)], { limits: { maxXmlDepth: 4 } }))
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth', part: 'x.xml' })
+    expect(await runChunks([enc(deep)], { limits: { maxXmlDepth: 5 } })).toBe('+:x +:x +:x +:x +:x -x -x -x -x -x')
+  })
+  it('maps every tokenizer syntax error, including at the end of input', async () => {
+    for (const xml of ['<!DOCTYPE a><a/>', '<a>', '', '<a></b>']) {
+      const err = await caught(run(xml))
+      expect(err, xml).toMatchObject({ code: 'CORRUPT', part: 'x.xml' })
+      expect(err, xml).not.toBeInstanceOf(XmlSyntaxError)
+    }
+  })
+  it('passes errors thrown by the handler through unchanged, whatever their type', async () => {
+    const thrown = [
+      new Error('stop'),
+      new XmlSyntaxError('from the handler'),
+      new DocError('LIMIT_EXCEEDED', 'from the handler', { limit: 'maxXmlDepth' }),
+    ]
+    for (const e of thrown) {
+      for (const where of ['start', 'end', 'text'] as const) {
+        const handler: XmlHandler = { start: () => {}, end: () => {}, text: () => {} }
+        handler[where] = () => {
+          throw e
+        }
+        async function* one() {
+          yield enc(`<p:a ${P}>t</p:a>`)
+        }
+        const err = await caught(parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml'))
+        expect(err, `${e.name} from ${where}`).toBe(e)
+      }
+    }
+  })
+  it('passes handler errors through unchanged when a buffered Choice is replayed', async () => {
+    const e = new XmlSyntaxError('from the handler')
+    const handler: XmlHandler = {
+      start: (n) => {
+        if (n.local === 'pic') throw e
+      },
+      end: () => {},
+      text: () => {},
+    }
+    async function* one() {
+      yield enc(`<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice></mc:AlternateContent></p:a>`)
+    }
+    expect(await caught(parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml'))).toBe(e)
+  })
+})
