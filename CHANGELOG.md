@@ -27,7 +27,8 @@ replaces the 1.0.x placeholder, which had no functionality. This alpha reads PPT
   - warnings for charts and OLE objects, whose text is not extracted.
 - Security and output limits (`DEFAULT_LIMITS`, `EDGE_LIMITS`) and the `onOutputLimit` option.
 - Cancellation with `signal`.
-- The `convert` hook for legacy and OpenDocument files.
+- The `convert` hook for legacy and OpenDocument presentations (PPT and ODP): a converter turns them into PPTX,
+  which this release reads. The other legacy and OpenDocument formats follow with their readers.
 - The `inflateRaw` option for runtimes without `DecompressionStream`.
 - The `js-officeparser` command.
 - ES modules and CommonJS builds with TypeScript types, for Node.js 22.12 or later, Bun and Deno 2.

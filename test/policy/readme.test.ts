@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
+import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
-import { asSuccess, enc } from '../helpers/common.ts'
-import { buildFiles, shape } from '../helpers/pptx.ts'
+import { asSuccess, enc, minimalDocx, minimalXlsx } from '../helpers/common.ts'
+import { buildFiles, buildPptx, shape } from '../helpers/pptx.ts'
 import { rawZip } from '../helpers/raw-zip.ts'
 
 const README = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+const CHANGELOG = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8')
 
 /** The first ```js block of the README section headed `heading`. */
 function codeBlock(heading: string): string {
@@ -68,5 +70,28 @@ describe('README: the fflate inflateRaw recipe', () => {
     expect(viaStream.status).toBe('partial')
     expect(viaStream.warnings).toEqual([expect.objectContaining({ code: 'PART_SKIPPED', part: SLIDE })])
     expect(outcome(await extract(deck, { inflateRaw: readmeInflateRaw() }))).toEqual(outcome(viaStream))
+  })
+})
+
+describe('CHANGELOG', () => {
+  it('claims the convert hook only for the formats whose converted file the root entry reads', async () => {
+    const targets: Array<[string, Uint8Array]> = [
+      ['docx', minimalDocx()],
+      ['xlsx', minimalXlsx()],
+      ['pptx', buildPptx({ slides: [] })],
+    ]
+    const read = new Set<string>()
+    for (const [format, file] of targets) {
+      const result = await extract(file)
+      if (result.status !== 'error' || result.error.code !== 'UNSUPPORTED_FORMAT') read.add(format)
+    }
+    const converted = Object.entries(NATURAL_TARGET).filter(([, to]) => read.has(to))
+    expect(converted.map(([from]) => from)).toEqual(['ppt', 'odp'])
+
+    const release = CHANGELOG.split(/^## /m).find((s) => s.startsWith('2.0.0-alpha.0\n'))
+    const line = release?.split('\n').find((l) => l.includes('`convert` hook'))
+    if (line === undefined) throw new Error('no line on the convert hook under ## 2.0.0-alpha.0')
+    const named = Object.keys(NATURAL_TARGET).filter((f) => new RegExp(`\\b${f.toUpperCase()}\\b`).test(line))
+    expect(named, line).toEqual(converted.map(([from]) => from))
   })
 })
