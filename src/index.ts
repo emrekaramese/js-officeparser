@@ -1,3 +1,11 @@
+import { DocError, InputReadError } from './api/errors'
+import { assertInput, resolveOptions } from './api/options'
+import type { DetectedFormat, Input, Limits } from './api/types'
+import { createCtx } from './core/context'
+import { toSource } from './io/source'
+import { detect } from './sniff/detect'
+import { type MagicKind, readMagic } from './sniff/magic'
+
 export { ExtractError } from './api/errors'
 export { DEFAULT_LIMITS, EDGE_LIMITS } from './api/limits'
 export type {
@@ -25,3 +33,49 @@ export type {
   Warning,
 } from './api/types'
 export { EXTRACTOR_VERSION } from './api/version'
+
+/**
+ * Recognises the format of a file from its content (spec §8.5); the file name plays no part. In a ZIP archive it
+ * reads the central directory, `[Content_Types].xml` and, when needed, the package relationships and the ODF
+ * `mimetype` entry, under the ZIP and XML security limits. It does not check whether the file is password-protected.
+ *
+ * Document problems are not thrown: for a broken file or one over a limit the result is what its first bytes say
+ * ('zip', 'cfb' or 'unknown'), and 'unknown' for an input larger than `maxInputBytes`. It rejects only for a wrong
+ * input or option (TypeError, RangeError), with the error of reading the input (a failing stream or Blob), and with
+ * `signal.reason` when the signal is aborted.
+ */
+export async function detectFormat(
+  input: Input,
+  options?: { signal?: AbortSignal; limits?: Partial<Limits> },
+): Promise<DetectedFormat> {
+  assertInput(input)
+  const opts = resolveOptions(detectOptions(options))
+  const ctx = createCtx(opts)
+  // An aborted signal rejects before the input is touched.
+  ctx.scheduler.check()
+  let fallback: MagicKind = 'unknown'
+  try {
+    const source = await toSource(input, opts.limits.maxInputBytes, opts.signal)
+    fallback = await readMagic(source)
+    return (await detect(source, ctx, false)).format
+  } catch (err) {
+    // After an abort, whatever failed reports the abort.
+    if (opts.signal?.aborted) throw opts.signal.reason
+    if (err instanceof InputReadError) throw err.original
+    if (err instanceof DocError) return fallback
+    // Not a document problem: a bug, reported as such.
+    throw err
+  }
+}
+
+/**
+ * The options detectFormat uses, `signal` and `limits`, for resolveOptions to check with the rules of extract. Other
+ * keys are left out, so the options of an extract call can be passed as they are. Only own properties are read, so
+ * a polluted prototype cannot inject options; anything but an object is passed on for resolveOptions to reject.
+ */
+function detectOptions(options: unknown): unknown {
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return options
+  const own = (key: string): unknown =>
+    Object.hasOwn(options, key) ? (options as Record<string, unknown>)[key] : undefined
+  return { signal: own('signal'), limits: own('limits') }
+}

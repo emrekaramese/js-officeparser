@@ -1,0 +1,423 @@
+import type { ExtractOptions } from '../../../src/api/types.ts'
+import { detectFormat } from '../../../src/index.ts'
+import { type ByteSource, toSource } from '../../../src/io/source.ts'
+import { detect } from '../../../src/sniff/detect.ts'
+import { sniffMagic } from '../../../src/sniff/magic.ts'
+import { cfb, fib } from '../../helpers/cfb.ts'
+import { ctFor, ctx, DOCX_MAIN, enc, MANIFEST_ENCRYPTED, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
+import { buildPptx, PKG_RELS, PRES_EMPTY } from '../../helpers/pptx.ts'
+import { zip } from '../../helpers/zip.ts'
+
+const PPTX_MAIN = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
+const ODT = 'application/vnd.oasis.opendocument.text'
+const detectBytes = async (bytes: Uint8Array, checkEncryption = true, opts?: ExtractOptions) =>
+  detect(await toSource(bytes, 1e9), ctx(opts), checkEncryption)
+const deepXml = (root: string) => `<${root}>${'<x>'.repeat(600)}${'</x>'.repeat(600)}</${root}>`
+const officeDocumentRels = (target: string) =>
+  '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+  `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${target}"/>` +
+  '</Relationships>'
+
+describe('detectFormat', () => {
+  it.each([
+    ['pptx via content type', buildPptx({ slides: [{ shapes: '' }] }), 'pptx'],
+    ['pptx without content types', buildPptx({ slides: [{ shapes: '' }], omitContentTypes: true }), 'pptx'],
+    [
+      'docx',
+      zip({ '[Content_Types].xml': ctFor('word/document.xml', DOCX_MAIN), 'word/document.xml': '<w/>' }),
+      'docx',
+    ],
+    [
+      'xlsm',
+      zip({
+        '[Content_Types].xml': ctFor('xl/workbook.xml', 'application/vnd.ms-excel.sheet.macroEnabled.main+xml'),
+        'xl/workbook.xml': '<x/>',
+      }),
+      'xlsx',
+    ],
+    [
+      'xlsb',
+      zip({
+        '[Content_Types].xml': ctFor('xl/workbook.bin', 'application/vnd.ms-excel.sheet.binary.macroEnabled.main'),
+        'xl/workbook.bin': 'x',
+      }),
+      'xlsb',
+    ],
+    [
+      'odp',
+      zip({ mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': '<x/>' }, { level: 0 }),
+      'odp',
+    ],
+    ['plain zip', zip({ 'a.txt': 'x' }), 'zip'],
+    ['pdf', enc('%PDF-1.7\n…'), 'pdf'],
+    ['rtf', enc('{\\rtf1 hi}'), 'rtf'],
+    ['empty', new Uint8Array(0), 'unknown'],
+    ['cfb doc', cfb({ WordDocument: fib(false) }), 'doc'],
+  ])('%s', async (_, bytes, expected) => expect(await detectFormat(bytes)).toBe(expected))
+
+  it('reports encrypted ODF and legacy files through detect()', async () => {
+    const d = await detect(
+      await toSource(
+        zip(
+          { mimetype: 'application/vnd.oasis.opendocument.text', 'META-INF/manifest.xml': MANIFEST_ENCRYPTED },
+          { level: 0 },
+        ),
+        1e9,
+      ),
+      ctx(),
+      true,
+    )
+    expect([d.format, d.encrypted]).toEqual(['odt', true])
+    expect(await detectFormat(cfb({ WordDocument: fib(true) }))).toBe('doc') // detectFormat does not check encryption
+    const legacy = await detectBytes(cfb({ WordDocument: fib(true) }))
+    expect([legacy.format, legacy.encrypted]).toEqual(['doc', true])
+  })
+
+  it('declared main part decides the format even if the part is missing', async () => {
+    const d = await detect(await toSource(buildPptx({ slides: [], omit: ['ppt/presentation.xml'] }), 1e9), ctx(), true)
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
+  })
+
+  it('a broken _rels/.rels falls back to the override; a too-deep [Content_Types].xml is not swallowed', async () => {
+    const d = await detect(
+      await toSource(buildPptx({ slides: [], extra: { '_rels/.rels': '<broken' } }), 1e9),
+      ctx(),
+      true,
+    )
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
+    const deep = buildPptx({
+      slides: [],
+      extra: {
+        '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${'<x>'.repeat(600)}${'</x>'.repeat(600)}</Types>`,
+      },
+    })
+    await expect(detect(await toSource(deep, 1e9), ctx(), true)).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxXmlDepth',
+    })
+    expect(await detectFormat(deep)).toBe('zip')
+  })
+
+  it('detectFormat never throws on broken documents', async () => {
+    const b = buildPptx({ slides: [{ shapes: '' }] })
+    expect(await detectFormat(b.subarray(0, b.length - 30))).toBe('zip')
+    expect(await detectFormat(cfb({ WordDocument: fib(false) }).subarray(0, 600))).toBe('cfb')
+  })
+
+  it('detectFormat rethrows I/O errors and aborts', async () => {
+    const boom = new Error('reset')
+    await expect(detectFormat(new ReadableStream({ pull: (c) => c.error(boom) }))).rejects.toBe(boom)
+    const reason = new Error('x')
+    await expect(detectFormat(new Uint8Array(4), { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+    // Aborted beforehand: the stream is never read
+    const pull = vi.fn()
+    await expect(
+      detectFormat(new ReadableStream({ pull }, { highWaterMark: 0 }), { signal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason)
+    expect(pull).not.toHaveBeenCalled()
+  })
+
+  it('rethrows an error that is not a document problem', async () => {
+    // A runtime without DecompressionStream cannot inflate [Content_Types].xml: not a problem of the document.
+    vi.stubGlobal('DecompressionStream', undefined)
+    try {
+      await expect(detectFormat(buildPptx({ slides: [] }))).rejects.toThrow(TypeError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(await detectFormat(buildPptx({ slides: [] }))).toBe('pptx')
+  })
+
+  it('recognises the minimal docx and xlsx helpers', async () => {
+    expect(await detectFormat(minimalDocx())).toBe('docx')
+    expect(await detectFormat(minimalXlsx())).toBe('xlsx')
+  })
+
+  it('checks the input type before anything else, even with an aborted signal', async () => {
+    const signal = AbortSignal.abort(new Error('x'))
+    await expect(detectFormat('report.pptx' as never, { signal })).rejects.toThrow(TypeError)
+    await expect(detectFormat(42 as never)).rejects.toThrow(TypeError)
+  })
+
+  it('validates signal and limits through the extract option rules', async () => {
+    const b = buildPptx({ slides: [] })
+    await expect(detectFormat(b, { limits: { maxEntries: -1 } })).rejects.toThrow(RangeError)
+    await expect(detectFormat(b, { limits: { maxEntrys: 1 } as never })).rejects.toThrow(TypeError)
+    await expect(detectFormat(b, { signal: 'now' as never })).rejects.toThrow(TypeError)
+    await expect(detectFormat(b, null as never)).rejects.toThrow(TypeError)
+    // undefined-valued keys are absent; the other extract options are accepted and ignored
+    expect(await detectFormat(b, { signal: undefined, limits: undefined } as never)).toBe('pptx')
+    const shared: ExtractOptions = { include: { notes: false }, onOutputLimit: 'error' }
+    expect(await detectFormat(b, shared)).toBe('pptx')
+  })
+
+  it('applies the limits it is given and falls back to the magic-level result', async () => {
+    const b = buildPptx({ slides: [{ shapes: '' }] })
+    expect(await detectFormat(b, { limits: { maxInputBytes: 100 } })).toBe('unknown') // input larger than allowed
+    expect(await detectFormat(b, { limits: { maxEntries: 2 } })).toBe('zip')
+    expect(await detectFormat(b, { limits: { maxXmlDepth: 1 } })).toBe('zip') // [Content_Types].xml is too deep
+    expect(await detectFormat(cfb({ WordDocument: fib(false) }), { limits: { maxTotalBytes: 100 } })).toBe('cfb')
+  })
+
+  it('returns pdf, rtf and unknown without reading further, whatever follows the magic bytes', async () => {
+    expect(await detectFormat(enc('%PDF-'))).toBe('pdf')
+    expect(await detectFormat(enc('%PDF'))).toBe('unknown')
+    expect(await detectFormat(new Blob([enc('{\\rtf1')]))).toBe('rtf')
+    expect(await detectFormat(enc('PK\x03'))).toBe('unknown')
+  })
+
+  it('maps a failing Blob read to its original error', async () => {
+    const failure = new Error('NotReadableError')
+    const blob = {
+      size: 4096,
+      slice: () => ({ arrayBuffer: () => Promise.reject(failure) }),
+      arrayBuffer: () => Promise.reject(failure),
+    }
+    await expect(detectFormat(blob as never)).rejects.toBe(failure)
+  })
+
+  it('reports an abort that happens while the document is being read', async () => {
+    const reason = new Error('late')
+    const controller = new AbortController()
+    let reads = 0
+    const bytes = buildPptx({ slides: [{ shapes: '' }] })
+    const blob = {
+      size: bytes.length,
+      slice: (start: number, end: number) => ({
+        arrayBuffer: async () => {
+          if (++reads === 3) controller.abort(reason)
+          return bytes.slice(start, end).buffer
+        },
+      }),
+      arrayBuffer: async () => bytes.slice().buffer,
+    }
+    await expect(detectFormat(blob as never, { signal: controller.signal })).rejects.toBe(reason)
+  })
+})
+
+describe('sniffMagic', () => {
+  it.each([
+    [[0x50, 0x4b, 0x03, 0x04], 'zip'],
+    [[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 'cfb'],
+    [[...enc('%PDF-1.4')], 'pdf'],
+    [[...enc('{\\rtf1')], 'rtf'],
+    [[0x50, 0x4b, 0x05, 0x06], 'unknown'], // an empty ZIP archive has no local header at byte 0
+    [[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a], 'unknown'],
+    [[...enc('{\\RTF1')], 'unknown'],
+    [[], 'unknown'],
+  ])('%j → %s', (head, expected) => expect(sniffMagic(new Uint8Array(head))).toBe(expected))
+})
+
+describe('detect', () => {
+  it('returns the package and the main part of an OOXML file', async () => {
+    const d = await detectBytes(buildPptx({ slides: [{ shapes: '' }] }))
+    expect(d).toMatchObject({ format: 'pptx', encrypted: false, mainPart: 'ppt/presentation.xml' })
+    expect(d.pkg?.has('ppt/slides/slide1.xml')).toBe(true)
+  })
+
+  it('takes the main part from the officeDocument relationship when it names a declared main part', async () => {
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      `<Override PartName="/ppt/a.xml" ContentType="${PPTX_MAIN}"/>` +
+      `<Override PartName="/ppt/b.xml" ContentType="${PPTX_MAIN}"/>` +
+      '</Types>'
+    const files = { '[Content_Types].xml': ct, 'ppt/a.xml': PRES_EMPTY, 'ppt/B.xml': PRES_EMPTY }
+    const viaRels = await detectBytes(zip({ ...files, '_rels/.rels': officeDocumentRels('/ppt/b.xml') }))
+    expect([viaRels.format, viaRels.mainPart]).toEqual(['pptx', 'ppt/B.xml']) // the stored name
+    const viaOverride = await detectBytes(zip(files))
+    expect([viaOverride.format, viaOverride.mainPart]).toEqual(['pptx', 'ppt/a.xml'])
+  })
+
+  it('ignores an officeDocument relationship to a part not declared as that main part', async () => {
+    const d = await detectBytes(
+      zip({
+        '[Content_Types].xml': ctFor('ppt/presentation.xml', PPTX_MAIN),
+        '_rels/.rels': officeDocumentRels('word/document.xml'),
+        'ppt/presentation.xml': PRES_EMPTY,
+        'word/document.xml': '<w/>',
+      }),
+    )
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
+  })
+
+  it('names the main part as stored when it comes from an override or the standard path', async () => {
+    const stored = { 'PPT/Presentation.XML': PRES_EMPTY }
+    const viaOverride = await detectBytes(
+      zip({ '[Content_Types].xml': ctFor('ppt/presentation.xml', PPTX_MAIN), ...stored }),
+    )
+    expect([viaOverride.format, viaOverride.mainPart]).toEqual(['pptx', 'PPT/Presentation.XML'])
+    const viaPath = await detectBytes(zip(stored))
+    expect([viaPath.format, viaPath.mainPart]).toEqual(['pptx', 'PPT/Presentation.XML'])
+  })
+
+  it('prefers the spelling of an escaped override PartName that is stored', async () => {
+    // System.IO.Packaging stores URI-escaped item names: the raw PartName names the entry, the decoded one does not.
+    const d = await detectBytes(
+      zip({ '[Content_Types].xml': ctFor('ppt/my%20deck.xml', PPTX_MAIN), 'ppt/my%20deck.xml': PRES_EMPTY }),
+    )
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/my%20deck.xml'])
+  })
+
+  it('prefers a declared main part that is stored over one that is missing', async () => {
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      `<Override PartName="/word/document.xml" ContentType="${DOCX_MAIN}"/>` +
+      `<Override PartName="/ppt/presentation.xml" ContentType="${PPTX_MAIN}"/>` +
+      '</Types>'
+    const d = await detectBytes(zip({ '[Content_Types].xml': ct, 'ppt/presentation.xml': PRES_EMPTY }))
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
+  })
+
+  it('matches main content types ignoring case', async () => {
+    const d = await detectBytes(
+      zip({
+        '[Content_Types].xml': ctFor('book.xml', 'Application/VND.MS-Excel.Sheet.MacroEnabled.Main+XML'),
+        'book.xml': '<x/>',
+      }),
+    )
+    expect([d.format, d.mainPart]).toEqual(['xlsx', 'book.xml'])
+  })
+
+  it.each([
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml', 'docx'],
+    ['application/vnd.ms-word.document.macroEnabled.main+xml', 'docx'],
+    ['application/vnd.ms-word.template.macroEnabledTemplate.main+xml', 'docx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'xlsx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml', 'xlsx'],
+    ['application/vnd.ms-excel.template.macroEnabled.main+xml', 'xlsx'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml', 'pptx'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.template.main+xml', 'pptx'],
+    ['application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml', 'pptx'],
+    ['application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml', 'pptx'],
+    ['application/vnd.ms-powerpoint.template.macroEnabled.main+xml', 'pptx'],
+  ])('maps %s to %s', async (type, format) => {
+    const d = await detectBytes(zip({ '[Content_Types].xml': ctFor('main.xml', type), 'main.xml': '<x/>' }))
+    expect([d.format, d.mainPart]).toEqual([format, 'main.xml'])
+  })
+
+  it('ignores content types that are not main types and falls back to the standard paths in order', async () => {
+    const notMain = ctFor('ppt/presentation.xml', 'application/xml')
+    const docFirst = await detectBytes(
+      zip({ '[Content_Types].xml': notMain, 'ppt/presentation.xml': PRES_EMPTY, 'word/document.xml': '<w/>' }),
+    )
+    expect([docFirst.format, docFirst.mainPart]).toEqual(['docx', 'word/document.xml'])
+    const xlsxFirst = await detectBytes(zip({ 'xl/workbook.bin': 'x', 'xl/workbook.xml': '<x/>' }))
+    expect([xlsxFirst.format, xlsxFirst.mainPart]).toEqual(['xlsx', 'xl/workbook.xml'])
+    const xlsb = await detectBytes(zip({ 'xl/workbook.bin': 'x', 'ppt/presentation.xml': PRES_EMPTY }))
+    expect([xlsb.format, xlsb.mainPart]).toEqual(['xlsb', 'xl/workbook.bin'])
+  })
+
+  it('does not read _rels/.rels for the standard path', async () => {
+    const d = await detectBytes(zip({ '_rels/.rels': deepXml('Relationships'), 'ppt/presentation.xml': PRES_EMPTY }))
+    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
+  })
+
+  it('rethrows package relationship errors that are not skippable', async () => {
+    const tooDeep = buildPptx({ slides: [], extra: { '_rels/.rels': deepXml('Relationships') } })
+    await expect(detectBytes(tooDeep)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' })
+    const tooBig = buildPptx({ slides: [], extra: { '_rels/.rels': `${PKG_RELS}${' '.repeat(5000)}` } })
+    await expect(detectBytes(tooBig, true, { limits: { maxEntryBytes: 4096 } })).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxEntryBytes',
+    })
+  })
+
+  it.each([
+    ['application/vnd.oasis.opendocument.text', 'odt'],
+    ['application/vnd.oasis.opendocument.spreadsheet', 'ods'],
+    ['application/vnd.oasis.opendocument.presentation', 'odp'],
+  ])('recognises the ODF mimetype %s', async (mimetype, format) => {
+    const d = await detectBytes(zip({ mimetype, 'content.xml': '<x/>' }, { level: 0 }))
+    expect(d).toEqual({ format, encrypted: false })
+  })
+
+  it.each([
+    ['a template', 'application/vnd.oasis.opendocument.text-template'],
+    ['a trailing newline', `${ODT}\n`],
+    ['another case', ODT.toUpperCase()],
+  ])('does not take a mimetype with %s for ODF', async (_, mimetype) => {
+    expect(await detectFormat(zip({ mimetype }, { level: 0 }))).toBe('zip')
+  })
+
+  it('does not read a mimetype entry longer than every ODF type', async () => {
+    const long = zip({ mimetype: ODT.padEnd(10_000, ' ') }, { level: 0 })
+    expect(await detectBytes(long, true, { limits: { maxEntryBytes: 5000 } })).toEqual({
+      format: 'zip',
+      encrypted: false,
+    })
+  })
+
+  it('reads the ODF mimetype only when no OOXML main part is found', async () => {
+    const d = await detectBytes(zip({ mimetype: ODT, 'word/document.xml': '<w/>' }))
+    expect(d.format).toBe('docx')
+  })
+
+  it('reads the ODF manifest only to check encryption', async () => {
+    const encrypted = zip({ mimetype: ODT, 'META-INF/manifest.xml': MANIFEST_ENCRYPTED }, { level: 0 })
+    expect(await detectBytes(encrypted, false)).toEqual({ format: 'odt', encrypted: false })
+    expect(await detectFormat(encrypted)).toBe('odt')
+    const deep = zip({ mimetype: ODT, 'META-INF/manifest.xml': deepXml('m') })
+    await expect(detectBytes(deep)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' })
+    expect(await detectBytes(deep, false)).toEqual({ format: 'odt', encrypted: false })
+    expect(await detectFormat(deep)).toBe('odt')
+  })
+
+  it('counts a missing or unreadable manifest as not encrypted', async () => {
+    const plain = MANIFEST_ENCRYPTED.replace(/<manifest:encryption-data[\s\S]*<\/manifest:encryption-data>/, '')
+    for (const files of [
+      { mimetype: ODT },
+      { mimetype: ODT, 'META-INF/manifest.xml': plain },
+      { mimetype: ODT, 'META-INF/manifest.xml': '<manifest:manifest' },
+      // the element must be in the manifest namespace
+      { mimetype: ODT, 'META-INF/manifest.xml': '<manifest><encryption-data/></manifest>' },
+    ])
+      expect(await detectBytes(zip(files, { level: 0 }))).toEqual({ format: 'odt', encrypted: false })
+  })
+
+  it('reports compound files with their encryption only when asked', async () => {
+    expect(await detectBytes(cfb({ WordDocument: fib(true) }), false)).toEqual({ format: 'doc', encrypted: false })
+    expect(await detectBytes(cfb({ EncryptedPackage: new Uint8Array(8) }), false)).toEqual({
+      format: 'encrypted-ooxml',
+      encrypted: true,
+    })
+    expect(await detectBytes(cfb({ Other: new Uint8Array(8) }))).toEqual({ format: 'cfb', encrypted: false })
+  })
+
+  it('rejects with the DocError of a broken container', async () => {
+    const b = buildPptx({ slides: [{ shapes: '' }] })
+    await expect(detectBytes(b.subarray(0, b.length - 30))).rejects.toMatchObject({ code: 'CORRUPT', format: 'zip' })
+    await expect(detectBytes(cfb({ WordDocument: fib(false) }).subarray(0, 600))).rejects.toMatchObject({
+      code: 'CORRUPT',
+      format: 'cfb',
+    })
+    await expect(
+      detectBytes(cfb({ WordDocument: fib(false) }), true, { limits: { maxTotalBytes: 100 } }),
+    ).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', format: 'cfb' })
+  })
+
+  it('returns pdf, rtf and unknown after reading only the first bytes', async () => {
+    for (const [text, format] of [
+      ['%PDF-1.7 PK\x03\x04', 'pdf'],
+      ['{\\rtf1 x}', 'rtf'],
+      ['hello', 'unknown'],
+    ] as const) {
+      const bytes = enc(text)
+      const reads: [number, number][] = []
+      const source: ByteSource = {
+        size: bytes.length,
+        read: async (offset, length) => {
+          reads.push([offset, length])
+          return bytes.subarray(offset, offset + length)
+        },
+      }
+      expect(await detect(source, ctx(), true)).toEqual({ format, encrypted: false })
+      expect(reads).toEqual([[0, Math.min(8, bytes.length)]])
+    }
+  })
+
+  it('passes errors that are not document problems through unchanged', async () => {
+    const failure = new Error('disk')
+    const source: ByteSource = { size: 100, read: () => Promise.reject(failure) }
+    await expect(detect(source, ctx(), true)).rejects.toBe(failure)
+  })
+})

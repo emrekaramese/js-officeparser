@@ -1,0 +1,218 @@
+import type { DetectedFormat } from '../api/types'
+import type { Ctx } from '../core/context'
+import { isSkippable } from '../core/part-policy'
+import type { ByteSource } from '../io/source'
+import { type OpcPackage, openPackage } from '../opc/package'
+import type { Relationship } from '../opc/rels'
+import { NS } from '../xml/namespaces'
+import { parseXml, type XmlHandler, type XmlName } from '../xml/parse'
+import { readZip, type ZipArchive } from '../zip/archive'
+import { inflateEntry, readEntryBytes } from '../zip/inflate'
+import { classifyCfb, openCfb } from './cfb'
+import { readMagic } from './magic'
+
+/** What a file is, as told from its content (spec §8.5). */
+export interface Detection {
+  readonly format: DetectedFormat
+  /**
+   * Whether the file is password-protected: always for `encrypted-ooxml`; for a doc, xls, ppt or ODF file only
+   * when detect was asked to check encryption.
+   */
+  readonly encrypted: boolean
+  /** The package of an OOXML file (docx, xlsx, pptx, xlsb). */
+  readonly pkg?: OpcPackage
+  /** The main part of an OOXML file: its stored entry name, or the declared name when the archive lacks it. */
+  readonly mainPart?: string
+}
+
+type OoxmlFormat = 'docx' | 'xlsx' | 'xlsb' | 'pptx'
+type OdfFormat = 'odt' | 'ods' | 'odp'
+
+/** The content types of the main parts (spec §8.5), lower-cased: content types are compared ignoring case. */
+const MAIN_TYPES: ReadonlyMap<string, OoxmlFormat> = new Map(
+  (
+    [
+      [
+        'docx',
+        [
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml',
+          'application/vnd.ms-word.document.macroEnabled.main+xml',
+          'application/vnd.ms-word.template.macroEnabledTemplate.main+xml',
+        ],
+      ],
+      [
+        'xlsx',
+        [
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml',
+          'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+          'application/vnd.ms-excel.template.macroEnabled.main+xml',
+        ],
+      ],
+      ['xlsb', ['application/vnd.ms-excel.sheet.binary.macroEnabled.main']],
+      [
+        'pptx',
+        [
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
+          'application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml',
+          'application/vnd.openxmlformats-officedocument.presentationml.template.main+xml',
+          'application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml',
+          'application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml',
+          'application/vnd.ms-powerpoint.template.macroEnabled.main+xml',
+        ],
+      ],
+    ] as const
+  ).flatMap(([format, types]) => types.map((type) => [type.toLowerCase(), format] as const)),
+)
+
+/** Where the main part is looked for when `[Content_Types].xml` declares none, in this order. */
+const STANDARD_PATHS: readonly (readonly [string, OoxmlFormat])[] = [
+  ['word/document.xml', 'docx'],
+  ['xl/workbook.xml', 'xlsx'],
+  ['xl/workbook.bin', 'xlsb'],
+  ['ppt/presentation.xml', 'pptx'],
+]
+
+/** The ODF `mimetype` entry: its whole content is the media type, compared exactly. */
+const MIMETYPE = 'mimetype'
+const ODF_TYPES: ReadonlyMap<string, OdfFormat> = new Map([
+  ['application/vnd.oasis.opendocument.text', 'odt'],
+  ['application/vnd.oasis.opendocument.spreadsheet', 'ods'],
+  ['application/vnd.oasis.opendocument.presentation', 'odp'],
+])
+/** A longer `mimetype` entry cannot name an ODF type, so it is not read. The types are ASCII: one byte a character. */
+const MAX_MIMETYPE_LENGTH = Math.max(...Array.from(ODF_TYPES.keys(), (type) => type.length))
+const MANIFEST = 'META-INF/manifest.xml'
+
+const mimetypeDecoder = new TextDecoder()
+
+/**
+ * Tells what `source` is from its content (spec §8.5): the first bytes pick the container, then
+ * - a ZIP archive is an OOXML file when `[Content_Types].xml` declares a main part (an Override with a main content
+ *   type) or, failing that, when a main part is at its standard path; else an ODF file when its `mimetype` entry
+ *   names one; else 'zip';
+ * - a compound file is classified by the names under its root storage (see classifyCfb).
+ *
+ * Password checks of doc, xls, ppt and ODF files are made only with `checkEncryption`: extract asks for them,
+ * detectFormat does not, so it never reads the ODF manifest. A secondary part (package relationships, `mimetype`,
+ * the manifest) that cannot be read for a skippable reason (see isSkippable) counts as missing.
+ *
+ * Rejects with the DocError of a structural problem (a broken ZIP archive or compound file, `[Content_Types].xml`
+ * over a security limit, …); errors that are not document problems (input read errors, aborts) pass through.
+ */
+export async function detect(source: ByteSource, ctx: Ctx, checkEncryption: boolean): Promise<Detection> {
+  const kind = await readMagic(source)
+  switch (kind) {
+    case 'zip':
+      return detectZip(await readZip(source, ctx), ctx, checkEncryption)
+    case 'cfb': {
+      const { format, encrypted } = await classifyCfb(await openCfb(source, ctx), checkEncryption)
+      return { format, encrypted }
+    }
+    default:
+      return { format: kind, encrypted: false }
+  }
+}
+
+async function detectZip(zip: ZipArchive, ctx: Ctx, checkEncryption: boolean): Promise<Detection> {
+  const pkg = await openPackage(zip, ctx)
+  const declared = declaredMain(pkg)
+  if (declared !== undefined) {
+    const mainPart = (await startPart(pkg, declared.format)) ?? declared.part
+    return { format: declared.format, encrypted: false, pkg, mainPart }
+  }
+  for (const [path, format] of STANDARD_PATHS) {
+    const entry = zip.get(path)
+    if (entry !== undefined) return { format, encrypted: false, pkg, mainPart: entry.name }
+  }
+  const odf = await odfFormat(zip, ctx)
+  if (odf !== undefined) return { format: odf, encrypted: checkEncryption && (await isOdfEncrypted(zip, ctx)) }
+  return { format: 'zip', encrypted: false }
+}
+
+function mainFormat(contentType: string | undefined): OoxmlFormat | undefined {
+  return contentType === undefined ? undefined : MAIN_TYPES.get(contentType.toLowerCase())
+}
+
+/**
+ * The first Override of `[Content_Types].xml` with a main content type, preferring one whose part the archive has:
+ * `pkg.overrides` holds an escaped PartName both decoded and as written, and only one spelling may be stored. When
+ * no declared main part is stored, the first declared one is returned all the same: the declaration decides the
+ * format, and reading the missing part fails later (spec §5.3). The part is named as stored when it is.
+ */
+function declaredMain(pkg: OpcPackage): { readonly format: OoxmlFormat; readonly part: string } | undefined {
+  let missing: { readonly format: OoxmlFormat; readonly part: string } | undefined
+  for (const [part, contentType] of pkg.overrides) {
+    const format = mainFormat(contentType)
+    if (format === undefined) continue
+    const entry = pkg.zip.get(part)
+    if (entry !== undefined) return { format, part: entry.name }
+    missing ??= { format, part }
+  }
+  return missing
+}
+
+/**
+ * The stored name of the part the package's officeDocument relationship targets, when the archive has that part and
+ * `[Content_Types].xml` declares it a main part of `format`. Package relationships that cannot be read for a
+ * skippable reason count as missing; other errors are thrown.
+ */
+async function startPart(pkg: OpcPackage, format: OoxmlFormat): Promise<string | undefined> {
+  let rels: readonly Relationship[]
+  try {
+    rels = await pkg.rels('')
+  } catch (err) {
+    if (isSkippable(err)) return undefined
+    throw err
+  }
+  for (const r of rels) {
+    if (r.external || r.kind !== 'officeDocument') continue
+    const entry = pkg.zip.get(r.target)
+    if (entry !== undefined && mainFormat(pkg.contentType(r.target)) === format) return entry.name
+  }
+  return undefined
+}
+
+/** The ODF format the `mimetype` entry names; an entry that cannot be read for a skippable reason names none. */
+async function odfFormat(zip: ZipArchive, ctx: Ctx): Promise<OdfFormat | undefined> {
+  const entry = zip.get(MIMETYPE)
+  if (entry === undefined || entry.uncompressedSize > MAX_MIMETYPE_LENGTH) return undefined
+  let bytes: Uint8Array
+  try {
+    bytes = await readEntryBytes(zip, entry, ctx)
+  } catch (err) {
+    if (isSkippable(err)) return undefined
+    throw err
+  }
+  return ODF_TYPES.get(mimetypeDecoder.decode(bytes))
+}
+
+/**
+ * Whether `META-INF/manifest.xml` has a `manifest:encryption-data` element. A missing manifest, or one that cannot
+ * be read for a skippable reason, says the file is not encrypted; other errors are thrown.
+ */
+async function isOdfEncrypted(zip: ZipArchive, ctx: Ctx): Promise<boolean> {
+  const entry = zip.get(MANIFEST)
+  if (entry === undefined) return false
+  const finder = new EncryptionDataFinder()
+  try {
+    await parseXml(inflateEntry(zip, entry, ctx), finder, ctx, entry.name)
+  } catch (err) {
+    if (isSkippable(err)) return false
+    throw err
+  }
+  return finder.found
+}
+
+class EncryptionDataFinder implements XmlHandler {
+  found = false
+
+  start(name: XmlName): void {
+    if (name.ns === NS.manifest && name.local === 'encryption-data') this.found = true
+  }
+
+  end(): void {}
+
+  text(): void {}
+}

@@ -1,6 +1,7 @@
 import { resolveOptions } from '../../src/api/options.ts'
 import type { ExtractFailure, ExtractOptions, ExtractResult, ExtractSuccess } from '../../src/api/types.ts'
 import { type Ctx, createCtx } from '../../src/core/context.ts'
+import { zip } from './zip.ts'
 
 /** UTF-8 bytes of `s`. */
 export function enc(s: string): Uint8Array {
@@ -44,6 +45,48 @@ export function ctFor(part: string, contentType: string): string {
     `<Override PartName="${name}" ContentType="${contentType}"/>` +
     '</Types>'
   )
+}
+
+/** The content type of the main part of a Word document (.docx). */
+export const DOCX_MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
+
+/** The content type of the main part of an Excel workbook (.xlsx). */
+const XLSX_MAIN = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+
+/** An ODF `META-INF/manifest.xml` as LibreOffice writes it for a password-protected text document. */
+export const MANIFEST_ENCRYPTED: string =
+  '<?xml version="1.0" encoding="UTF-8"?>' +
+  '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">' +
+  '<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/>' +
+  '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml" manifest:size="3172">' +
+  '<manifest:encryption-data manifest:checksum-type="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#sha256-1k" manifest:checksum="Zm9v">' +
+  '<manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="YmFy"/>' +
+  '<manifest:start-key-generation manifest:start-key-generation-name="http://www.w3.org/2000/09/xmldsig#sha256" manifest:key-size="32"/>' +
+  '<manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:key-size="32" manifest:iteration-count="100000" manifest:salt="YmF6"/>' +
+  '</manifest:encryption-data>' +
+  '</manifest:file-entry>' +
+  '</manifest:manifest>'
+
+/** The smallest .docx: `[Content_Types].xml` declaring the main part, and a main part with one paragraph. */
+export function minimalDocx(): Uint8Array {
+  return zip({
+    '[Content_Types].xml': ctFor('word/document.xml', DOCX_MAIN),
+    'word/document.xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body>' +
+      '</w:document>',
+  })
+}
+
+/** The smallest .xlsx: `[Content_Types].xml` declaring the main part, and a workbook without sheets. */
+export function minimalXlsx(): Uint8Array {
+  return zip({
+    '[Content_Types].xml': ctFor('xl/workbook.xml', XLSX_MAIN),
+    'xl/workbook.xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>',
+  })
 }
 
 /** Narrows `r` to a success; fails the test, showing the result, when it is not one. */
