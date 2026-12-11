@@ -77,9 +77,10 @@ const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd)
 /** The longest piece of the document quoted in an error message. */
 const MAX_QUOTED = 40
 
-// Characters XML 1.0 forbids (§2.2) plus NUL. With the u flag the surrogate range matches lone surrogates only.
+// What character data changes: a literal CRLF or lone CR (XML 1.0 §2.11 line ends), the characters XML 1.0 forbids
+// (§2.2) and NUL. With the u flag the surrogate range matches lone surrogates only.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
-const INVALID_CHARS = /[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
+const REPLACED_IN_TEXT = /\r\n?|[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
 const DECIMAL_DIGITS = /^[0-9]{1,8}$/
 const HEX_DIGITS = /^[0-9A-Fa-f]{1,8}$/
 
@@ -99,11 +100,14 @@ const ASCII_NAME = asciiNameTable()
  * a reference or a surrogate pair), and `end` closes the input; the tokens reach the sink as they complete.
  *
  * - The XML declaration, other processing instructions and comments are skipped; CDATA sections become text.
+ * - Line ends are normalized as XML 1.0 §2.11 requires: a CRLF or a lone CR written in character data or CDATA becomes
+ *   one line feed, also when a write ends between the CR and the LF. A CRLF is two adjacent characters of the input,
+ *   so markup or a reference after a CR makes it a lone CR; character references (`&#13;`) are not normalized.
  * - Only the entities `amp`, `lt`, `gt`, `quot`, `apos` and character references are expanded. DOCTYPE (and any
  *   other markup declaration), an unknown entity, or a malformed or out-of-range character reference throws.
- * - Attribute values may use either quote, with whitespace around `=`; a literal tab, line feed or carriage return
- *   in a value becomes a space. A duplicate attribute, a `<` in a value or more than 4,096 attributes in a start tag
- *   (namespace declarations included) throws.
+ * - Attribute values may use either quote, with whitespace around `=`; a literal CRLF in a value becomes one space,
+ *   and a literal tab, line feed or carriage return a space each. A duplicate attribute, a `<` in a value or more than
+ *   4,096 attributes in a start tag (namespace declarations included) throws.
  * - Characters XML 1.0 forbids and lone surrogates become U+FFFD; NUL is dropped, also outside the root element.
  * - Mismatched or unclosed elements, a missing or second root element, and non-whitespace text or references outside
  *   the root element throw.
@@ -133,6 +137,11 @@ export class XmlTokenizer {
   /** Offsets of the next `<` and `&` in this write's text (its length when there is none); -1 when unknown. */
   private nextLt = -1
   private nextAmp = -1
+  /**
+   * The last character of the input was a CR passed on in character data or CDATA (as a line feed): a LF right after
+   * it, in this write or the next, is the rest of a CRLF and is dropped. Markup and references clear it.
+   */
+  private afterCr = false
   private tokens = 0
 
   constructor(sink: TokenSink, maxDepth: number, onProgress?: () => void) {
@@ -182,7 +191,11 @@ export class XmlTokenizer {
     if (this.nextLt < i) this.nextLt = indexOrLength(s, '<', i)
     if (this.nextAmp < i) this.nextAmp = indexOrLength(s, '&', i)
     const stop = Math.min(this.nextLt, this.nextAmp)
-    if (stop === i) return s.charCodeAt(i) === LT ? this.readMarkup(s, i) : this.readReference(s, i)
+    if (stop === i) {
+      // A CR before markup or a reference is a lone CR: the LF that may come after them is a line end of its own.
+      this.afterCr = false
+      return s.charCodeAt(i) === LT ? this.readMarkup(s, i) : this.readReference(s, i)
+    }
     let end = stop
     // Inside the root, a high surrogate that ends the input waits for the code unit that may complete it.
     if (end === s.length && this.stack.length > 0 && isHighSurrogate(s.charCodeAt(end - 1))) {
@@ -373,6 +386,7 @@ export class XmlTokenizer {
     if (at !== -1) {
       this.mode = MODE_TEXT
       if (at > i) this.emit(s.slice(i, at))
+      this.afterCr = false
       this.tick()
       return at + CDATA_CLOSE.length
     }
@@ -382,8 +396,12 @@ export class XmlTokenizer {
     return this.keep(s, end)
   }
 
+  /** Passes on `raw`, the next piece of character data or CDATA as written in the input, normalized. */
   private emit(raw: string): void {
-    const text = raw.replace(INVALID_CHARS, replaceInvalid)
+    // After a CR that ended the previous piece, a LF is the rest of a CRLF: the CR gave the line feed.
+    const from = this.afterCr && raw.charCodeAt(0) === LF ? 1 : 0
+    this.afterCr = raw.charCodeAt(raw.length - 1) === CR
+    const text = (from === 0 ? raw : raw.slice(from)).replace(REPLACED_IN_TEXT, replaceInText)
     if (text !== '') this.sink.text(text)
   }
 
@@ -402,9 +420,10 @@ export class XmlTokenizer {
 }
 
 /**
- * Expands the references in an attribute value and normalizes its literal whitespace (XML 1.0 §3.3.3): a literal tab,
- * line feed or carriage return becomes a space, a character XML 1.0 forbids or a lone surrogate becomes U+FFFD, and
- * NUL is dropped. A character reference adds its character as is: `&#10;` stays a line feed.
+ * Expands the references in an attribute value and normalizes its literal whitespace (XML 1.0 §3.3.3, after the line
+ * ends of §2.11): a literal CRLF becomes one space and a literal tab, line feed or carriage return a space each, a
+ * character XML 1.0 forbids or a lone surrogate becomes U+FFFD, and NUL is dropped. A character reference adds its
+ * character as is: `&#10;` stays a line feed, and `&#13;&#10;` two characters.
  *
  * One pass over the value: the runs between the characters it changes are joined with a StringJoiner, so neither a
  * reference nor a replaced character costs memory of its own (spec §5.2 memory model); a value it does not change is
@@ -426,6 +445,8 @@ function attributeValue(raw: string): string {
       next = semicolon + 1
     } else if (c === TAB || c === LF || c === CR) {
       replacement = ' '
+      // A CRLF written in the value is one line end, so one space.
+      if (c === CR && raw.charCodeAt(i + 1) === LF) next = i + 2
     } else if (c === 0) {
       replacement = ''
     } else if (isHighSurrogate(c) && isLowSurrogate(raw.charCodeAt(i + 1))) {
@@ -532,8 +553,9 @@ function isXmlChar(c: number): boolean {
   )
 }
 
-function replaceInvalid(c: string): string {
-  return c === '\0' ? '' : REPLACEMENT_CHARACTER
+/** The replacement of a match of REPLACED_IN_TEXT: a line feed for a line end, nothing for NUL, else U+FFFD. */
+function replaceInText(c: string): string {
+  return c.charCodeAt(0) === CR ? '\n' : c === '\0' ? '' : REPLACEMENT_CHARACTER
 }
 
 /**

@@ -6,7 +6,10 @@ const VT = 0x0b
 const FF = 0x0c
 const CR = 0x0d
 const SPACE = 0x20
+const NEL = 0x85
 const NBSP = 0xa0
+const LS = 0x2028
+const PS = 0x2029
 
 /**
  * Whether the UTF-16 code unit `c` is a blank: tab, vertical tab, form feed or a Unicode space separator (\p{Zs}:
@@ -36,17 +39,26 @@ function isDeleted(c: number): boolean {
   return c === 0 || c === 0xad || c === 0x200b || c === 0x2060 || c === 0xfeff
 }
 
+/**
+ * Whether the UTF-16 code unit `c` is a line break that stands alone: LF, NEL (U+0085), LINE SEPARATOR (U+2028) or
+ * PARAGRAPH SEPARATOR (U+2029). CR, the other line break, makes one line break with a LF right after it.
+ */
+function isLineBreak(c: number): boolean {
+  return c === LF || c === NEL || c === LS || c === PS
+}
+
 /** Whether the UTF-16 code unit `c` is kept as it is: not a line break, a blank or a deleted character. */
 function isKept(c: number): boolean {
-  // The fast path: no character from '!' to U+009F is a line break, a blank or deleted.
-  if (c > SPACE && c < NBSP) return true
-  return c !== LF && c !== CR && !isBlank(c) && !isDeleted(c)
+  // The fast path: no character from '!' to U+0084 is a line break, a blank or deleted.
+  if (c > SPACE && c < NEL) return true
+  return c !== CR && !isLineBreak(c) && !isBlank(c) && !isDeleted(c)
 }
 
 /**
- * Applies the plain-text rules of spec §8.1 to the raw text of a block or a cell: CRLF and CR become `\n`; NUL, the
- * soft hyphen and the zero-width characters above are deleted; runs of tabs, form feeds and Unicode spaces (NBSP
- * included) become one space; each line is trimmed, then the whole text. `\n` is kept. Idempotent.
+ * Applies the plain-text rules of spec §8.1 to the raw text of a block or a cell: CRLF, CR, NEL (U+0085), LINE
+ * SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029) become `\n` (a CR before a NEL makes two); NUL, the soft
+ * hyphen and the zero-width characters above are deleted; runs of tabs, form feeds and Unicode spaces (NBSP included)
+ * become one space; each line is trimmed, then the whole text. `\n` is kept. Idempotent.
  *
  * One pass over the code units, with no regular expression: the memory used while it runs is about the size of the
  * text and of the result, however many characters it changes (spec §5.2 memory model; whole-text global replaces kept
@@ -113,7 +125,7 @@ function normalize(raw: string, oneLine: boolean): string {
       pieces++
       run = -1
     }
-    if (c === LF) {
+    if (isLineBreak(c)) {
       breaks++
     } else if (c === CR) {
       breaks++
@@ -311,6 +323,10 @@ export class TextBuffer {
     } else if (c === CR) {
       this.#breaks++
       this.#cr = true
+    } else if (isLineBreak(c)) {
+      // NEL, LS or PS: a line break of its own, also after a CR.
+      this.#breaks++
+      this.#cr = false
     } else {
       if (isBlank(c)) this.#blank = true
       this.#cr = false

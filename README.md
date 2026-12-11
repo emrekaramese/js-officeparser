@@ -293,7 +293,7 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
     `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
   - The list may grow in minor releases.
-- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules: 1 in 2.0. See
+- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules: 2 since 2.1.0; it was 1 in 2.0. See
   [Versioning and changelog](#versioning-and-changelog).
 - **`conversion`**: `{ from, to }` whenever the converter was called and did not return `null`, on a failed result
   too; see [Convert hook](#convert-hook).
@@ -676,9 +676,9 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
 [changelog](CHANGELOG.md), which also ships in the package.
 
 - **The output has its own version.** `EXTRACTOR_VERSION`, the result's `version` field, is the version of the output
-  rules; it is 1 in 2.0. A release that changes the output for a document is at least a minor release: it raises
-  `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases never change the
-  output.
+  rules; it is 2 since 2.1.0; it was 1 in 2.0. A release that changes the output for a document is at least a minor
+  release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
+  never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
 - **Planned:** DOCX in 2.1.0, XLSX in 2.2.0 and the LibreOffice converter in 2.3.0.
 

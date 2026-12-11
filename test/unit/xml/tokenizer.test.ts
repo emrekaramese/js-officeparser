@@ -185,8 +185,9 @@ describe('references and characters', () => {
     '&ampamp;',
   ])('rejects %s', (ref) => expect(() => collect(`<a>${ref}</a>`)).toThrow(XmlSyntaxError))
   it('replaces characters XML 1.0 forbids and lone surrogates with U+FFFD, and drops NUL', () => {
+    // A literal CR in text is a line feed (XML 1.0 §2.11, D07); the &#13; below stays a CR.
     expect(collect('<a>\x01\x08\x0B\x0C\x0E\x1F\uFFFE\uFFFF|\uD800x\uDC00|\0\t\n\r\x7F</a>')).toBe(
-      `<a>${JSON.stringify(`${'\uFFFD'.repeat(8)}|\uFFFDx\uFFFD|\t\n\r\x7F`)}</a>`,
+      `<a>${JSON.stringify(`${'\uFFFD'.repeat(8)}|\uFFFDx\uFFFD|\t\n\n\x7F`)}</a>`,
     )
     expect(collect('<a>&#1;&#xB;&#xD800;&#xDFFF;&#xFFFE;&#xFFFF;&#x0;|&#9;&#10;&#13;&#x10FFFF;</a>')).toBe(
       `<a>${JSON.stringify(`${'\uFFFD'.repeat(6)}|\t\n\r\u{10FFFF}`)}</a>`,
@@ -198,15 +199,18 @@ describe('references and characters', () => {
     const t = new XmlTokenizer({ ...ignore, open: (_, a) => values.push(...a.map((x) => x.value)) }, 8)
     t.write('<a v="1\r\n2&#10;3&#9;\x01\0&#0;\uD800&#xD800;" w=""/>')
     t.end()
-    expect(values).toEqual(['1  2\n3\t\uFFFD\uFFFD\uFFFD', ''])
+    expect(values).toEqual(['1 2\n3\t\uFFFD\uFFFD\uFFFD', ''])
   })
   it('expands attribute values as the former piece-by-piece replace did, on random values', () => {
     // The former attributeValue, kept as the reference oracle: each literal run between references is normalized
     // with a global replace (lone surrogates are found within the run), and each reference is decoded as it is.
+    // Since EXTRACTOR_VERSION 2 a literal CRLF is one space (ruling 25, XML 1.0 §3.3.3).
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
     const ATTRIBUTE_CHARS = /[\0-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
     const literal = (s: string) =>
-      s.replace(ATTRIBUTE_CHARS, (c) => (c === '\t' || c === '\n' || c === '\r' ? ' ' : c === '\0' ? '' : '\uFFFD'))
+      s
+        .replace(/\r\n/g, ' ')
+        .replace(ATTRIBUTE_CHARS, (c) => (c === '\t' || c === '\n' || c === '\r' ? ' ' : c === '\0' ? '' : '\uFFFD'))
     const REFERENCES: Record<string, string> = {
       '&lt;': '<',
       '&amp;': '&',
@@ -264,6 +268,38 @@ describe('references and characters', () => {
   })
   it('ends CDATA at the first "]]>"', () => {
     expect(collect('<a><![CDATA[]]><![CDATA[x]]]]><![CDATA[>]]></a>')).toBe('<a>"x]]>"</a>')
+  })
+})
+
+describe('D07: line ends in character data', () => {
+  it('CRLF and a lone CR become LF in text and CDATA', () => {
+    expect(collect('<a>x\r\ny\rz\n</a>')).toBe('<a>"x\\ny\\nz\\n"</a>')
+    expect(collect('<a><![CDATA[x\r\ny\r]]></a>')).toBe('<a>"x\\ny\\n"</a>')
+  })
+  it('a CRLF split between two writes is one LF', () => {
+    expect(collect(['<a>x\r', '\ny</a>'])).toBe('<a>"x\\ny"</a>')
+    expect(charByChar('<a>x\r\ny\r\rz</a>')).toBe('<a>"x\\ny\\n\\nz"</a>')
+  })
+  it('character references are not line-end normalized', () => {
+    expect(collect('<a>x&#13;&#10;y&#xD;z</a>')).toBe('<a>"x\\r\\ny\\rz"</a>')
+  })
+  it('a CR followed by markup or a reference is a lone CR; the LF after it stays', () => {
+    expect(collect('<r><a>x\r</a><b>\ny</b></r>')).toBe('<r><a>"x\\n"</a><b>"\\ny"</b></r>')
+    expect(charByChar('<r><a>x\r</a><b>\ny</b></r>')).toBe('<r><a>"x\\n"</a><b>"\\ny"</b></r>')
+    expect(collect('<a>x\r&#10;y</a>')).toBe('<a>"x\\n\\ny"</a>')
+    expect(collect('<a>x\r<!--c-->\ny</a>')).toBe('<a>"x\\n\\ny"</a>')
+    expect(collect('<a>x\r<?p?>\ny</a>')).toBe('<a>"x\\n\\ny"</a>')
+    expect(collect('<a><![CDATA[x\r]]>\ny</a>')).toBe('<a>"x\\n\\ny"</a>')
+  })
+})
+describe('ruling 25: attribute value normalization', () => {
+  it('a literal CRLF is one space; CR, LF and TAB are one space each', () => {
+    expect(collect('<a v="x\r\ny"/>')).toBe('<a v=x y/></a>')
+    expect(collect('<a v="x\ry\nz\tw"/>')).toBe('<a v=x y z w/></a>')
+    expect(charByChar('<a v="x\r\ny"/>')).toBe('<a v=x y/></a>')
+  })
+  it('character references keep their characters', () => {
+    expect(collect('<a v="x&#13;&#10;y&#9;z"/>')).toBe('<a v=x\r\ny\tz/></a>')
   })
 })
 
@@ -421,6 +457,7 @@ describe('properties', () => {
     "'",
     ' ',
     '\n',
+    '\r', // a CRLF split between two writes is one line feed (D07)
     'a',
     'b:c',
     '&',

@@ -15,7 +15,7 @@ test('require("js-officeparser") reads the deck', async () => {
   const bytes = deck()
   const result = await extract(bytes)
   expect({ status: result.status, text: result.text }).toEqual({ status: 'ok', text: 'Merhaba' })
-  expect(EXTRACTOR_VERSION).toBe(1)
+  expect(EXTRACTOR_VERSION).toBe(2)
   expect(await detectFormat(bytes)).toBe('pptx')
 })
 

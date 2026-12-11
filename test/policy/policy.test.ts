@@ -98,6 +98,6 @@ it('the CLI imports only CLI modules, the root entry and Node built-ins, so it n
   expect(cliImportViolations('src/cli.ts', "import { extract } from './pptx'")).toEqual(['import of ./pptx'])
 })
 
-it('exports EXTRACTOR_VERSION = 1', async () => {
-  expect((await import('../../src/index.ts')).EXTRACTOR_VERSION).toBe(1)
+it('exports EXTRACTOR_VERSION = 2', async () => {
+  expect((await import('../../src/index.ts')).EXTRACTOR_VERSION).toBe(2)
 })

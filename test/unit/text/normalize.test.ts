@@ -12,7 +12,9 @@ const EMSP = char(0x2003) // em space
 const IDSP = char(0x3000) // ideographic space
 const ZWNJ = char(0x200c)
 const ZWJ = char(0x200d)
+const NEL = char(0x85) // next line
 const LSEP = char(0x2028) // line separator
+const PSEP = char(0x2029) // paragraph separator
 
 it.each([
   ['  a \t b  ', 'a b'],
@@ -30,9 +32,26 @@ it.each([
   ['\n\n a \n\n\n b \n', 'a\n\n\nb'], // inner empty lines stay, outer ones go
   [`a${ZWSP} ${NBSP}\t\v\f${IDSP}b`, 'a b'], // a deleted character does not split a run of blanks
   [` ${ZWSP} \n ${SHY}\r\n`, ''],
-  [`a ${LSEP} b`, `a ${LSEP} b`], // U+2028 is not a blank (the spec lists \p{Zs})
+  [`a ${LSEP} b`, 'a\nb'], // U+2028 is a line break, not a blank (D05; the spec lists \p{Zs} as blanks)
   ['already clean', 'already clean'],
 ])('normalizeText(%j) = %j (edges)', (i, o) => expect(normalizeText(i)).toBe(o))
+
+describe('D05: NEL, LS and PS are line breaks', () => {
+  it.each(['\u0085', '\u2028', '\u2029'])('%j', (c) => {
+    expect(normalizeText(`a${c}b`)).toBe('a\nb')
+    expect(normalizeText(`a ${c} b`)).toBe('a\nb')
+    expect(normalizeText(`a${c}${c}b`)).toBe('a\n\nb')
+    expect(normalizeText(`${c}a${c}`)).toBe('a')
+    expect(tableLine([`a${c}b`, 'c'])).toBe('a b | c')
+    const buf = new TextBuffer(100, 'block')
+    buf.append(`a${c}`)
+    buf.append('b')
+    expect(normalizeText(buf.take())).toBe('a\nb')
+  })
+  it('a CR before a NEL makes two line breaks', () => {
+    expect(normalizeText('a\r\u0085b')).toBe('a\n\nb')
+  })
+})
 
 it('normalizeText is idempotent', () => {
   for (const s of ['  a \t b  ', ` x \n\n  y${NBSP} `, `\r\n${ZWSP}z\r`, `p${EMSP}${EMSP}q\n \n r`])
@@ -55,9 +74,11 @@ describe('the one-pass implementation equals the former regular-expression one',
   const DELETED = /[\u0000­​⁠﻿]/g
   const BLANKS = /(?! (?![\t\v\f\p{Zs}]))[\t\v\f\p{Zs}]+/gu
   const isEdge = (c: number): boolean => c === 0x20 || c === 0x0a
+  // Since EXTRACTOR_VERSION 2 NEL, LS and PS are line breaks too (D05), which do not pair with a CR as LF does.
   const oracle = (raw: string): string => {
     const s = raw
       .replace(/\r\n?/g, '\n')
+      .replace(/[\u0085\u2028\u2029]/g, '\n')
       .replace(DELETED, '')
       .replace(BLANKS, ' ')
       .replace(/ \n ?|\n /g, '\n')
@@ -138,7 +159,25 @@ describe('the one-pass implementation equals the former regular-expression one',
 
 describe('TextBuffer holds a text as far as an output could show it', () => {
   /** Characters of every class the rules know, line breaks weighted up: they are what joins and edges are made of. */
-  const PIECES = ['a', 'bc', 'wxyz0123456789', ' ', '\t', NBSP, SHY, ZWSP, '\n', '\r', '\r\n', '\n\r', '😀', '𝄞']
+  const PIECES = [
+    'a',
+    'bc',
+    'wxyz0123456789',
+    ' ',
+    '\t',
+    NBSP,
+    SHY,
+    ZWSP,
+    '\n',
+    '\r',
+    '\r\n',
+    '\n\r',
+    NEL,
+    LSEP,
+    PSEP,
+    '😀',
+    '𝄞',
+  ]
   const piece = fc.constantFrom(...PIECES)
   const raw = fc.array(piece, { maxLength: 30 }).map((p) => p.join(''))
   /** A text cut into pieces as it is appended, so that runs, CRLFs and surrogate pairs straddle two appends. */

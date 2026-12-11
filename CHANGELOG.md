@@ -8,6 +8,15 @@
   read each format natively, for example "Native PPT support is planned for 2.7.0."
 - The `UNSUPPORTED_FORMAT` message for a PDF lists the formats the entry point reads in a fixed order: DOCX, XLSX, PPTX.
 
+### Output changes
+
+`EXTRACTOR_VERSION` is 2.
+
+- NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029) are line breaks: `\n` in the text of a
+  block, a space in the text of a table row.
+- XML line ends are normalized as XML 1.0 requires: a CRLF or CR written in text is one line break, and a CRLF written
+  in an attribute value is one space instead of two.
+
 ## 2.0.0
 
 The first stable release of js-officeparser 2, with the same API and output contract as 2.0.0-alpha.0

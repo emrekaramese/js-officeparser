@@ -14,7 +14,7 @@ const root = await extract(bytes)
 assert.deepEqual({ status: root.status, text: root.text }, { status: 'ok', text: 'Merhaba' })
 const pptx = await extractPptx(bytes)
 assert.deepEqual({ status: pptx.status, text: pptx.text }, { status: 'ok', text: 'Merhaba' })
-assert.equal(EXTRACTOR_VERSION, 1)
+assert.equal(EXTRACTOR_VERSION, 2)
 assert.equal(await detectFormat(bytes), 'pptx')
 
 console.log('smoke ok')
