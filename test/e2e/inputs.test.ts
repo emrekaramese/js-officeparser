@@ -1,8 +1,152 @@
-// Every accepted input kind through the public entry points (spec §6 Input): a Uint8Array over shared memory reads
-// like any other; a transferred (detached) buffer is a wrong input.
+// Every accepted input kind through the public entry points (spec §6 Input, §5.1): a Blob is read lazily, range by
+// range; a ReadableStream is buffered up to maxInputBytes; a Uint8Array over shared memory reads like any other; a
+// transferred (detached) buffer is a wrong input. Each gives the result of the same bytes in a plain Uint8Array.
+import type { ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
+
+/** `n` bytes that do not compress, the same on every run (xorshift32). */
+function noise(n: number): Uint8Array {
+  const out = new Uint8Array(n)
+  let x = 2463534242
+  for (let i = 0; i < n; i++) {
+    x ^= x << 13
+    x ^= x >>> 17
+    x ^= x << 5
+    out[i] = x & 0xff
+  }
+  return out
+}
+
+/** A deflated two-slide deck with 4 MiB of incompressible media, which reading never needs. */
+const deck = buildPptx({
+  slides: [
+    { shapes: shape.title('Inputs') + shape.body(['from a Blob', 'from a stream']) },
+    { shapes: shape.textBox(['çğ 日本語 👍🏽']), notes: shape.body(['notes']) },
+  ],
+  extra: { 'ppt/media/video1.bin': noise(4 << 20) },
+})
+
+let expected: ExtractResult
+beforeAll(async () => {
+  expected = await extract(deck)
+  expect([expected.status, expected.text]).toEqual([
+    'ok',
+    'Inputs\n\nfrom a Blob\n\nfrom a stream\n\nçğ 日本語 👍🏽\n\nnotes',
+  ])
+})
+
+/** A Blob of `bytes` that counts the bytes its slices cover; reading the whole Blob at once is not expected. */
+function countingBlob(bytes: Uint8Array) {
+  const blob = new Blob([bytes])
+  const slice = Blob.prototype.slice
+  const counter = { bytes: 0, reads: 0 }
+  vi.spyOn(blob, 'slice').mockImplementation((start = 0, end = blob.size) => {
+    counter.bytes += end - start
+    counter.reads++
+    return slice.call(blob, start, end)
+  })
+  const whole = [vi.spyOn(blob, 'arrayBuffer'), vi.spyOn(blob, 'stream'), vi.spyOn(blob, 'bytes')]
+  return { blob, counter, readWhole: () => whole.some((spy) => spy.mock.calls.length > 0) }
+}
+
+/**
+ * A ReadableStream of `bytes` delivered in chunks of `size` bytes, one per pull. `delivered()` tells how many bytes
+ * it has handed out; `cancel` records its cancellations.
+ */
+function chunkedStream(bytes: Uint8Array, size: number) {
+  let at = 0
+  const cancel = vi.fn()
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (at >= bytes.length) {
+        c.close()
+      } else {
+        c.enqueue(bytes.slice(at, at + size))
+        at += size
+      }
+    },
+    cancel,
+  })
+  return { stream, cancel, delivered: () => Math.min(at, bytes.length) }
+}
+
+describe('a Blob is read lazily: only the byte ranges reading needs', () => {
+  it('extract and extractText give the result of the same bytes', async () => {
+    for (const read of [extract, extractPptx]) {
+      const { blob, counter, readWhole } = countingBlob(deck)
+      expect(await read(blob)).toEqual(expected)
+      expect(readWhole()).toBe(false)
+      expect(counter.reads).toBeGreaterThan(1)
+      expect(counter.bytes).toBeLessThan(blob.size * 0.05)
+    }
+    for (const read of [extractText, extractPptxText]) {
+      const { blob, counter } = countingBlob(deck)
+      expect(await read(blob)).toBe(expected.text)
+      expect(counter.bytes).toBeLessThan(blob.size * 0.05)
+    }
+  })
+  it('detectFormat reads only what detection needs', async () => {
+    const { blob, counter, readWhole } = countingBlob(deck)
+    expect(await detectFormat(blob)).toBe('pptx')
+    expect(readWhole()).toBe(false)
+    expect(counter.bytes).toBeLessThan(blob.size * 0.05)
+  })
+})
+
+describe('a ReadableStream is buffered, then read like the bytes', () => {
+  it('a Blob stream and a stream of small chunks give the result of the same bytes', async () => {
+    expect(await extract(new Blob([deck]).stream())).toEqual(expected)
+    expect(await extractPptx(new Blob([deck]).stream())).toEqual(expected)
+    expect(await extract(chunkedStream(deck, 7919).stream)).toEqual(expected)
+    expect(await extractText(chunkedStream(deck, 1000).stream)).toBe(expected.text)
+    expect(await extractPptxText(chunkedStream(deck, 65_536).stream)).toBe(expected.text)
+  })
+  it('a stream of exactly maxInputBytes is read; a longer one is LIMIT_EXCEEDED, read no further', async () => {
+    const exact = chunkedStream(deck, 7919)
+    expect(await extract(exact.stream, { limits: { maxInputBytes: deck.length } })).toEqual(expected)
+    expect(exact.cancel).not.toHaveBeenCalled()
+
+    // One byte too many: the last chunk crosses the limit.
+    const over = chunkedStream(deck, 7919)
+    expect(await extract(over.stream, { limits: { maxInputBytes: deck.length - 1 } })).toEqual({
+      status: 'error',
+      format: 'unknown',
+      error: {
+        code: 'LIMIT_EXCEEDED',
+        limit: 'maxInputBytes',
+        message: `The input is larger than maxInputBytes (${deck.length - 1} bytes)`,
+      },
+      text: '',
+      blocks: [],
+      metadata: {},
+      warnings: [],
+      version: expected.version,
+    })
+
+    // A quarter of the deck allowed: the stream is cancelled at the chunk that crosses the limit.
+    const quarter = Math.floor(deck.length / 4)
+    for (const read of [extract, extractPptx]) {
+      const long = chunkedStream(deck, 7919)
+      expect(await read(long.stream, { limits: { maxInputBytes: quarter } })).toMatchObject({
+        status: 'error',
+        format: 'unknown',
+        error: { code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' },
+      })
+      expect(long.cancel).toHaveBeenCalledOnce()
+      expect(long.delivered()).toBeLessThan(quarter + 2 * 7919)
+    }
+    const text = chunkedStream(deck, 7919)
+    await expect(extractText(text.stream, { limits: { maxInputBytes: quarter } })).rejects.toMatchObject({
+      name: 'ExtractError',
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxInputBytes',
+      format: 'unknown',
+    })
+    expect(text.cancel).toHaveBeenCalledOnce()
+  })
+})
 
 it.each([
   ['deflated', 6],
