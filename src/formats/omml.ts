@@ -51,6 +51,7 @@ interface Arg {
  *   `m:sSubSup` → `e_(sub)^(sup)`; `m:rad` → `√(e)`, or `√[deg](e)` when the degree has text;
  *   `m:nary` → `chr_(sub)^(sup) e` (`chr` from `m:naryPr/m:chr`, default `∫`);
  *   `m:d` → `begChr` + its `m:e` texts joined by `sepChr` + `endChr` (defaults `(`, `|`, `)`; '' is no character).
+ *   Each of these characters is the first character of its `m:val` (ST_Char allows one).
  *   An empty sub- or superscript, degree or n-ary operand is left out with its marker.
  * - An argument (`m:e`, `m:num`, `m:sup`, …) is its elements' texts written one after another.
  * - Any other element (`m:func`, `m:acc`, `m:limLow`, `m:eqArr`, `m:m`, …): its children's non-empty texts joined with
@@ -107,8 +108,9 @@ export class OmmlLinearizer implements XmlHandler {
     const owner = this.stack.at(-1) as Frame
     const structure = this.stack.at(-2)
     if (structure?.kind !== STRUCTURE) return
-    const value = attrs.get('val', NS.m)
-    if (value === undefined) return
+    const raw = attrs.get('val', NS.m)
+    if (raw === undefined) return
+    const value = firstCharacter(raw)
     if (structure.local === 'nary' && owner.local === 'naryPr' && local === 'chr') structure.chr = value
     else if (structure.local === 'd' && owner.local === 'dPr') {
       if (local === 'begChr') structure.begChr = value
@@ -116,6 +118,17 @@ export class OmmlLinearizer implements XmlHandler {
       else if (local === 'endChr') structure.endChr = value
     }
   }
+}
+
+/**
+ * The first character (code point) of an `m:val` of type ST_Char, which allows one character; '' stays '' (no
+ * character). An `m:d` writes its `sepChr` between every two items, so a longer value would let a small part build a
+ * text of `len(sepChr) × count(m:e)` characters before any output limit can act.
+ */
+function firstCharacter(value: string): string {
+  // Destructuring takes one step of the string iterator; it never walks the rest of the value.
+  const [c = ''] = value
+  return c
 }
 
 function frame(kind: Kind, local: string): Frame {

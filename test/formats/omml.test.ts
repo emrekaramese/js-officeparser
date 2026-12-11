@@ -1,7 +1,7 @@
-import { OmmlLinearizer } from '../../../src/formats/omml.ts'
-import { NS } from '../../../src/xml/namespaces.ts'
-import { parseXml, type XmlAttrs, type XmlHandler } from '../../../src/xml/parse.ts'
-import { ctx, enc } from '../../helpers/common.ts'
+import { OmmlLinearizer } from '../../src/formats/omml.ts'
+import { NS } from '../../src/xml/namespaces.ts'
+import { parseXml, type XmlAttrs, type XmlHandler } from '../../src/xml/parse.ts'
+import { ctx, enc } from '../helpers/common.ts'
 
 const ROOT_NS =
   'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ' +
@@ -57,6 +57,18 @@ it('uses the delimiter characters of m:dPr; an empty value means no character', 
     ),
   ).toBe('[a;b]')
   expect(await linear(`<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="}"/></m:dPr>${e(r('x'))}</m:d>`)).toBe('x}')
+})
+
+it('keeps only the first character of a structure character, so a long m:sepChr cannot multiply the output', async () => {
+  const items = 1_000
+  const text = await linear(
+    `<m:d><m:dPr><m:begChr m:val="[${'x'.repeat(999)}"/><m:sepChr m:val=";${'y'.repeat(999)}"/>` +
+      `<m:endChr m:val="]${'z'.repeat(999)}"/></m:dPr>${e(r('1')).repeat(items)}</m:d>`,
+  )
+  expect(text.length).toBe(2 * items + 1) // without the clamp: about a million characters
+  expect(text).toBe(`[${Array(items).fill('1').join(';')}]`)
+  // One character is one code point: a character outside the BMP is kept whole.
+  expect(await linear(`<m:nary><m:naryPr><m:chr m:val="𝛴∑∫"/></m:naryPr>${e(r('k'))}</m:nary>`)).toBe('𝛴 k')
 })
 
 it('joins m:eqArr rows with a space', async () => {
