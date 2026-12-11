@@ -7,7 +7,7 @@ import { partKey, relsPartFor } from '../../opc/part-name'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { clip } from '../../xml/tokenizer'
-import { readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
+import { type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
 
 /**
  * Reads a presentation (spec §8.2): the slides in `p:sldIdLst` order, each numbered by its 1-based position in that
@@ -21,7 +21,9 @@ import { readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
  *
  * Each slide's notes (include.notes) come right after its blocks, even when the slide part was skipped, and share
  * its path (see readSlideNotes). A slide whose blocks or notes add a block is a unit (`stats.slides`). The footers
- * (include.headersFooters) of the slides that are not excluded come after the last slide (see Footers).
+ * (include.headersFooters) of the slides that are not excluded, those of hidden shapes only with include.hidden, come
+ * after the last slide (see Footers). Every footer of hidden content is seen for the hidden counts all the same: its
+ * hidden slide or outermost hidden shape counts when no visible footer has its text (spec §8.6).
  */
 export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   const ids = await readSlideIds(pkg, mainPart)
@@ -60,19 +62,51 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     // An excluded slide whose own probe found text is counted already: its notes cannot change that.
     const notesFound =
       include.notes && !(excluded && state.probeFound) && (await readSlideNotes(pkg, part, ctx, state.hidden, out))
+    let counted = false
     if (excluded) {
       // An excluded hidden slide was read into probes: it adds nothing and is counted when it would add text.
-      if (state.probeFound || notesFound) out.countHidden('slides')
+      counted = state.probeFound || notesFound
     } else {
       out.setPathSince(m, state.title === undefined ? [] : [state.title])
       if (out.hasBlocksSince(m)) {
         out.countUnit()
-        if (state.hidden) out.countHidden('slides')
+        counted = state.hidden
       }
-      if (include.headersFooters) for (const text of state.footers) footers.add(text, ctx.slide, state.hidden)
     }
+    if (counted) out.countHidden('slides')
+    if (include.headersFooters)
+      seeFooters(footers, state, ctx.slide, { excluded, counted, include: include.hidden }, out)
   }
   footers.output(out)
+}
+
+/**
+ * Gives `footers` the footers of slide `slide` (see readPptx): to output, unless the slide is `excluded`, those of
+ * hidden shapes only when hidden content is `include`d; and every one to see for the hidden counts, with its owner (the
+ * slide when it is hidden, `counted` when it is counted already; else its outermost hidden shape, if any).
+ */
+function seeFooters(
+  footers: Footers,
+  state: SlideState,
+  slide: number,
+  how: { excluded: boolean; counted: boolean; include: boolean },
+  out: ResultBuilder,
+): void {
+  const slideOwner: FooterOwner | undefined = state.hidden ? { kind: 'slides', counted: how.counted } : undefined
+  const shapeOwners = new Map<HiddenScope, FooterOwner>()
+  for (const { text, scope } of state.footers) {
+    if (!how.excluded && (scope === undefined || how.include)) footers.add(text, slide, state.hidden)
+    let owner = slideOwner
+    if (owner === undefined && scope !== undefined) {
+      owner = shapeOwners.get(scope)
+      if (owner === undefined) {
+        // A hidden shape that produced text was counted when it ended (see SlideReader).
+        owner = { kind: 'shapes', counted: scope.text }
+        shapeOwners.set(scope, owner)
+      }
+    }
+    footers.see(text, owner, out)
+  }
 }
 
 /**
@@ -111,6 +145,16 @@ async function readSlideNotes(
 }
 
 /**
+ * A hidden container that footers were seen in (spec §8.6), counted once: a hidden slide ('slides'), or the outermost
+ * hidden shape or group of a visible slide ('shapes').
+ */
+interface FooterOwner {
+  readonly kind: 'slides' | 'shapes'
+  /** Whether it is counted: for these footers, or for the other text it holds. */
+  counted: boolean
+}
+
+/**
  * The deck's footers (spec §8.2): each distinct normalized footer text once, in the order first seen, with the slide
  * it was first seen on, output as `paragraph` blocks after the last slide.
  *
@@ -118,6 +162,12 @@ async function readSlideNotes(
  * could not all be output (more than maxBlocks of them, or longer than maxOutputChars joined with '\n\n'), the text
  * that crossed the limit is the last one kept. Its add is sure to stop the output (or fail it in error mode) if the
  * output gets that far, so the result is the same as with every text kept.
+ *
+ * The footers of hidden content are counted the same way whatever include.hidden is (spec §8.6): the owner of one (see
+ * FooterOwner) counts once the last slide is read, unless a visible footer has its text, for then include.hidden adds
+ * nothing. What that holds is bounded alike: the visible texts up to the output limits (past them the output is cut,
+ * so the counts are incomplete anyway), and the owners waiting for the end up to maxBlocks entries and maxOutputChars
+ * characters; past that an owner counts at once, even if a visible footer has its text later.
  */
 class Footers {
   readonly #limits: Limits
@@ -127,6 +177,14 @@ class Footers {
   #chars = 0
   /** Whether the texts held already cross an output limit. */
   #full = false
+  /** The footer texts of visible content, and their length. */
+  readonly #visible = new Set<string>()
+  #visibleChars = 0
+  /** Each footer text of hidden content that no visible footer has had yet, with its owners not counted yet. */
+  readonly #pending = new Map<string, FooterOwner[]>()
+  /** The texts and owners in #pending, and the length of its texts. */
+  #pendingEntries = 0
+  #pendingChars = 0
 
   constructor(limits: Limits) {
     this.#limits = limits
@@ -140,12 +198,51 @@ class Footers {
     this.#full = this.#first.size > this.#limits.maxBlocks || this.#chars > this.#limits.maxOutputChars
   }
 
-  /** Adds the footers to `out` in order, until it stops. */
+  /** Sees `text` (normalized, not empty), a footer of `owner`, or of visible content when undefined (see the class). */
+  see(text: string, owner: FooterOwner | undefined, out: ResultBuilder): void {
+    const { maxBlocks, maxOutputChars } = this.#limits
+    if (owner === undefined) {
+      const owners = this.#pending.get(text)
+      if (owners !== undefined) {
+        this.#pending.delete(text)
+        this.#pendingEntries -= 1 + owners.length
+        this.#pendingChars -= text.length
+      }
+      if (this.#visible.has(text) || this.#visible.size > maxBlocks || this.#visibleChars > maxOutputChars) return
+      this.#visible.add(text)
+      this.#visibleChars += text.length
+      return
+    }
+    if (owner.counted || this.#visible.has(text)) return
+    const owners = this.#pending.get(text)
+    const entries = this.#pendingEntries + (owners === undefined ? 2 : 1)
+    const chars = this.#pendingChars + (owners === undefined ? text.length : 0)
+    if (entries > maxBlocks || chars > maxOutputChars) count(owner, out)
+    else if (owners === undefined) this.#pending.set(text, [owner])
+    else owners.push(owner)
+    this.#pendingEntries = entries
+    this.#pendingChars = chars
+  }
+
+  /**
+   * Counts the owners of the footers of hidden content that no visible footer has (see the class), then adds the
+   * footers to `out` in order, until it stops. Once the output has stopped before them, neither is done: no footer
+   * would be output.
+   */
   output(out: ResultBuilder): void {
+    if (out.stopped) return
+    for (const owners of this.#pending.values()) for (const owner of owners) count(owner, out)
     for (const [text, source] of this.#first) {
       if (out.add({ kind: 'paragraph', text, path: [], source }) === 'stopped') return
     }
   }
+}
+
+/** Counts `owner` once. */
+function count(owner: FooterOwner, out: ResultBuilder): void {
+  if (owner.counted) return
+  owner.counted = true
+  out.countHidden(owner.kind)
 }
 
 /**

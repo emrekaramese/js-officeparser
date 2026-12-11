@@ -224,7 +224,7 @@ it('notes of a hidden slide: probed when excluded, marked hidden when included',
   expect([all.stats.slides, all.hidden.slides]).toEqual([2, 1])
   // A hidden slide whose notes are empty adds nothing and is not counted.
   const blank = asSuccess(
-    await read({ slides: [{ shapes: shape.ph('ftr', 'F'), notes: shape.ph('body', ' '), show: '0' }] }),
+    await read({ slides: [{ shapes: shape.ph('dt', 'tarih'), notes: shape.ph('body', ' '), show: '0' }] }),
   )
   expect([blank.status, blank.hidden.found]).toEqual(['empty', false])
   // Once the slide's own probe found text the notes are not read: their corruption goes unseen.
@@ -372,4 +372,69 @@ it('include.notes false opens neither the notes part nor the slide rels', async 
     off,
   )
   expect([rels.status, rels.text, rels.warnings]).toEqual(['ok', 'A', []])
+})
+
+describe('hidden footers are counted alike in both include.hidden modes (spec §8.6)', () => {
+  const HIDE = { hidden: '1' } as const
+  /** Reads `spec` without and with hidden content, and checks that the hidden summary is the same. */
+  const both = async (spec: PptxSpec) => {
+    const off = asSuccess(await read(spec))
+    const on = asSuccess(await read(spec, { include: { hidden: true } }))
+    expect(on.hidden).toEqual({ ...off.hidden, included: true })
+    return { off, on }
+  }
+
+  it('a hidden slide whose only text is its footer counts as a hidden slide', async () => {
+    const spec: PptxSpec = {
+      slides: [{ shapes: shape.title('A') }, { shapes: shape.ph('ftr', 'Gizli altbilgi'), show: '0' }],
+    }
+    const { off, on } = await both(spec)
+    expect([off.text, off.hidden]).toMatchObject(['A', { found: true, slides: 1, shapes: 0 }])
+    expect(on.text).toBe('A\n\nGizli altbilgi')
+    // Without footers, it holds nothing to add.
+    const none = asSuccess(await read(spec, { include: { headersFooters: false } }))
+    expect([none.text, none.hidden.found]).toEqual(['A', false])
+  })
+  it('a hidden footer shape, or a hidden group of them, on a visible slide counts as a hidden shape', async () => {
+    const { off, on } = await both({
+      slides: [
+        {
+          shapes:
+            shape.title('A') +
+            shape.ph('ftr', 'G1', HIDE) +
+            shape.group(shape.ph('ftr', 'G2') + shape.ph('ftr', 'G3'), HIDE) +
+            // Counted once: for its text box already.
+            shape.group(shape.textBox(['g']) + shape.ph('ftr', 'G4'), HIDE),
+        },
+      ],
+    })
+    expect([off.text, off.hidden]).toMatchObject(['A', { found: true, slides: 0, shapes: 3 }])
+    expect(on.text).toBe('A\n\ng\n\nG1\n\nG2\n\nG3\n\nG4')
+  })
+  it('a hidden slide counted for its other text counts once', async () => {
+    const { off } = await both({
+      slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') + shape.ph('ftr', 'F'), show: '0' }],
+    })
+    expect(off.hidden).toMatchObject({ found: true, slides: 1, shapes: 0 })
+  })
+  it('a hidden footer that a visible footer shows too adds nothing and is not counted', async () => {
+    const { off, on } = await both({
+      slides: [
+        { shapes: shape.ph('ftr', 'Ortak'), show: '0' },
+        { shapes: shape.title('A') + shape.ph('ftr', ' Ortak ', HIDE) },
+        { shapes: shape.ph('ftr', 'Ortak') },
+      ],
+    })
+    expect([off.text, on.text, off.hidden.found]).toEqual(['A\n\nOrtak', 'A\n\nOrtak', false])
+  })
+  it('past maxBlocks entries waiting for the end, a hidden footer counts at once, in both modes alike', async () => {
+    const hidden = ['a', 'b', 'c'].map((t) => ({ shapes: shape.ph('ftr', t), show: '0' as const }))
+    const spec: PptxSpec = { slides: [...hidden, { shapes: shape.ph('ftr', 'a') }] }
+    const limits = { maxBlocks: 2 }
+    const off = asSuccess(await read(spec, { limits }))
+    const on = asSuccess(await read(spec, { limits, include: { hidden: true } }))
+    // Slide 1 waits ('a', its owner: 2 entries) and a visible 'a' takes it back; slides 2 and 3 count at once.
+    expect([off.text, off.hidden.complete, off.hidden.slides]).toEqual(['a', true, 2])
+    expect([on.status, on.hidden.complete, on.hidden.slides]).toEqual(['partial', false, 2])
+  })
 })

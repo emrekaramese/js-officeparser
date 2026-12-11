@@ -194,9 +194,10 @@ it('a hidden group is one shape, the hidden shapes inside it included', async ()
   const all = asSuccess(await read(spec, { include: { hidden: true } }))
   expect([all.text, all.hidden.shapes]).toEqual(['T\n\na\n\nb', 1])
 })
-it('a hidden slide whose only text is a footer is not counted', async () => {
+it('a hidden slide whose only text is a footer is counted, but is no unit', async () => {
+  // include.hidden would add the footer (spec §8.6); a footer is not the slide's own block (spec §8.2).
   const r = asSuccess(await read({ slides: [{ shapes: shape.ph('ftr', 'Şirket'), show: '0' }] }))
-  expect([r.status, r.hidden.found, r.stats.slides]).toEqual(['empty', false, 0])
+  expect([r.status, r.hidden.found, r.hidden.slides, r.stats.slides]).toEqual(['empty', true, 1, 0])
 })
 it('stops at the output limit: later slides are not read, the stopped slide still counts', async () => {
   const r = asSuccess(
@@ -411,19 +412,24 @@ describe('readSlide', () => {
     return { state, result: out.finish({}), stopped }
   }
 
-  it('collects normalized footer texts; a hidden footer only when hidden content is included', async () => {
+  it('collects normalized footer texts, hidden ones with their hidden shape, whatever include.hidden is', async () => {
     const shapes =
       shape.title('T') +
       shape.ph('ftr', 'Şirkete  özel') +
       shape.ph('ftr', ' ') +
       shape.ph('ftr', 'Gizli', { hidden: '1' }) +
       shape.textBox(['x'])
+    const footers = [
+      { text: 'Şirkete özel', scope: undefined },
+      { text: 'Gizli', scope: expect.objectContaining({ text: false }) },
+    ]
     const visible = await readFirst({ slides: [{ shapes }] })
     expect(visible.stopped).toBe(false)
-    expect(visible.state).toEqual({ hidden: false, title: 'T', footers: ['Şirkete özel'], probeFound: false })
-    expect([visible.result.text, visible.result.hidden.found]).toEqual(['T\n\nx', false]) // a hidden footer is no hidden shape
+    expect(visible.state).toEqual({ hidden: false, title: 'T', footers, probeFound: false })
+    // The slide reader does not count a hidden footer: the deck's reader does, once it knows the visible footers.
+    expect([visible.result.text, visible.result.hidden.found]).toEqual(['T\n\nx', false])
     const all = await readFirst({ slides: [{ shapes }] }, { include: { hidden: true } })
-    expect(all.state.footers).toEqual(['Şirkete özel', 'Gizli'])
+    expect(all.state.footers).toEqual(footers)
   })
 
   it('reads no footer text when include.headersFooters is off', async () => {

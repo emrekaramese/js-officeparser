@@ -36,14 +36,23 @@ export interface SlideCtx {
   readonly probed: Set<string>
 }
 
+/** A footer text of a slide and the outermost hidden shape or group it is in; undefined when it is in none. */
+export interface SlideFooter {
+  readonly text: string
+  readonly scope: HiddenScope | undefined
+}
+
 /** What readSlide learns while it reads; filled even when reading fails or stops, so the caller can read it. */
 export interface SlideState {
   /** `p:sld@show` is '0' or 'false'. */
   hidden: boolean
   /** The normalized text of the first title added. */
   title: string | undefined
-  /** The normalized, non-empty footer (`ftr`) texts; none are read when include.headersFooters is off. */
-  footers: string[]
+  /**
+   * The normalized, non-empty footer (`ftr`) texts, hidden ones included whatever the sink adds (the caller outputs
+   * and counts them, see readPptx); none are read when include.headersFooters is off.
+   */
+  footers: SlideFooter[]
   /** On an excluded hidden slide: whether a block that produces text was found. */
   probeFound: boolean
 }
@@ -153,7 +162,7 @@ function unsupportedKind(segment: string | undefined): WarningKind | undefined {
 }
 
 /** The outermost open hidden shape, frame or group (spec §8.6: nested hidden content is counted once, there). */
-interface HiddenScope {
+export interface HiddenScope {
   readonly depth: number
   /** Whether it has produced text; set by a SmartArt frame in it too, once the slide is parsed. */
   text: boolean
@@ -200,7 +209,8 @@ interface OpenShape {
  * options, so a probe sees them. A hidden shape, frame or group that produces text is counted once, when the
  * outermost hidden one ends, or, when only its SmartArt text shows it has text, once that text is read; never on a
  * hidden slide, where the slide is what is counted (spec §8.6). Date and slide-number placeholders are never read,
- * hidden or not (nor footers when include.headersFooters is off), and a hidden footer is never counted.
+ * hidden or not (nor footers when include.headersFooters is off). Footers, hidden or not, go to the slide state with
+ * their hidden scope: the caller outputs and counts them once the deck is read (see readPptx).
  */
 class SlideReader implements XmlHandler {
   readonly #part: string
@@ -483,9 +493,9 @@ class SlideReader implements XmlHandler {
     if (shape.role === 'title') {
       const result = this.#emit({ kind: 'heading', level: 1, text, path: [], source: this.#source() })
       if (result === 'added' && this.#state.title === undefined) this.#state.title = normalizeText(text)
-    } else if (shape.role === 'footer' && (this.#hidden === undefined || this.#sink.includeHidden)) {
+    } else if (shape.role === 'footer') {
       const footer = normalizeText(text)
-      if (footer !== '') this.#state.footers.push(footer)
+      if (footer !== '') this.#state.footers.push({ text: footer, scope: this.#hidden })
     }
   }
 

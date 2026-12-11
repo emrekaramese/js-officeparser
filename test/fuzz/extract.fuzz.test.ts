@@ -395,8 +395,8 @@ it('include.hidden adds exactly the hidden content and leaves the hidden summary
         expect(b.text).not.toContain('dropped')
       }
       expect(off.blocks.map(withoutPath)).toEqual(on.blocks.filter((b) => !isHidden(b)).map(withoutPath))
-      // Hidden footers are output with hidden content but never counted.
-      expect(off.hidden.found).toBe(on.blocks.some((b) => isHidden(b) && b.source.part !== 'footer'))
+      // Hidden footers count like any hidden content: a visible footer never has a hidden one's text here.
+      expect(off.hidden.found).toBe(on.blocks.some(isHidden))
     }),
     FUZZ,
   )
