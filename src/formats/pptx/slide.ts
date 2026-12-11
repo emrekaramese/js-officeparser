@@ -51,9 +51,10 @@ export interface SlideState {
 /**
  * Reads the slide `part` and adds its blocks to `out`, each as soon as it is read, with an empty `path` (the caller
  * sets the slide's path once the slide is read). The text of its SmartArt frames is read once the slide is parsed and
- * fills the place each frame kept (see SlideReader.resolveSmartArt). A hidden slide that is not included is read into
- * a probe instead, which stops at the first block that produces text (`state.probeFound`). Throws StopReading when
- * the output (or the probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
+ * fills the place each frame kept (see SlideReader.resolveSmartArt), also when the output stopped while the slide was
+ * parsed: those places precede the cut (spec §9). A hidden slide that is not included is read into a probe instead,
+ * which stops at the first block that produces text (`state.probeFound`). Throws StopReading when the output (or the
+ * probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
  */
 export async function readSlide(
   pkg: OpcPackage,
@@ -63,7 +64,13 @@ export async function readSlide(
   state: SlideState,
 ): Promise<void> {
   const reader = new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits.maxCells)
-  await pkg.parse(part, reader)
+  try {
+    await pkg.parse(part, reader)
+  } catch (err) {
+    // A probe's stop is the answer it looked for. The output's stop leaves the frames read so far to resolve; then
+    // resolveSmartArt throws StopReading again.
+    if (!(err instanceof StopReading) || state.probeFound) throw err
+  }
   await reader.resolveSmartArt(pkg, out)
 }
 
@@ -410,17 +417,28 @@ class SlideReader implements XmlHandler {
    * fills the frame's place with a `paragraph` per paragraph (spec §8.2): the text comes where the frame is, among the
    * shapes. A read whose text is not output (a probe's, a left-out hidden frame's) does not claim the parts it reads
    * for the output (`ctx.probed`). Text of a hidden frame counts for the outermost hidden shape, frame or group it is
-   * in, once (see the class). Throws StopReading when the sink stops.
+   * in, once (see the class).
+   *
+   * Once the output has stopped (while the slide was parsed, or by a fill that cut what followed its place), the
+   * frames whose places still precede the cut are read and filled; a frame left out or whose place was cut reads
+   * nothing (its place is filled as 'stopped'). Then it throws StopReading. A probe throws StopReading at its first
+   * text.
    */
   async resolveSmartArt(pkg: OpcPackage, out: ResultBuilder): Promise<void> {
     const source = this.#source()
     const { seen, probed } = this.#ctx
     for (const frame of this.#smartArt) {
-      const probe = this.#probing || frame.slot === undefined
-      const texts = await readSmartArt(pkg, this.#part, frame.dataRelId, out, seen, probe ? probed : undefined)
-      if (frame.slot !== undefined) {
+      const { slot } = frame
+      // Once `out` has stopped the sink is `out` (a probe never stops it), so `slot` is one of its own.
+      const read = !out.stopped || (slot !== undefined && !out.isCut(slot))
+      const probe = this.#probing || slot === undefined
+      const texts = read
+        ? await readSmartArt(pkg, this.#part, frame.dataRelId, out, seen, probe ? probed : undefined)
+        : []
+      if (slot !== undefined) {
         const blocks = texts.map((text): TextBlock => ({ kind: 'paragraph', text, path: [], source }))
-        if (this.#sink.fill(frame.slot, blocks) === 'stopped') this.#stop()
+        // The output's 'stopped' may leave later places before the cut: they are still filled.
+        if (this.#sink.fill(slot, blocks) === 'stopped' && this.#probing) this.#stop()
       }
       const scope = frame.hidden
       if (scope !== undefined && !scope.text && texts.length > 0) {
@@ -429,6 +447,7 @@ class SlideReader implements XmlHandler {
         if (!this.#state.hidden) this.#sink.countHidden('shapes')
       }
     }
+    if (out.stopped) this.#stop()
   }
 
   #paragraph(shape: OpenShape, p: DmlParagraph): void {

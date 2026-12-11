@@ -15,15 +15,19 @@ import { type DmlParagraph, TextBodyReader } from './text-body'
 /** Point types whose text is not taken: transitions and presentation points. */
 const TEXTLESS_POINTS: ReadonlySet<string> = new Set(['parTrans', 'sibTrans', 'pres'])
 
-/** Steps of the data-model walk between two checks of the signal. */
+/** Steps of the data-model walk between two ticks of the scheduler (which check the signal and may yield). */
 const CHECK_EVERY = 1024
 
 const INTEGER = /^[+-]?\d+$/
 
+/** readSecondary's `afterStop`: readSmartArt reads its parts even once the output has stopped (see readSmartArt). */
+const AFTER_STOP = true
+
 /**
  * The text of the SmartArt diagram whose data part is the target of the relationship `dataRelId` of `hostPart`: the
  * normalized, non-empty paragraph texts, in the order they are shown. They are returned, not added: the caller
- * places them (spec §8.2).
+ * places them (spec §8.2). The parts are read even once the output has stopped: the caller reads only for a place
+ * that precedes the cut (see ResultBuilder.fill), or before the stop.
  *
  * - The relationship is looked up in the rels part of `hostPart` (readRelsOrSkip: one that cannot be read is
  *   PART_SKIPPED). It is followed only when it is internal and of kind `diagramData`; otherwise the result is [],
@@ -33,15 +37,15 @@ const INTEGER = /^[+-]?\d+$/
  *   the diagram's cached drawing is read: the paragraphs of each `dsp:sp/dsp:txBody`, in document order (the visual
  *   order). Otherwise (no such relationship, or its part is missing) the text comes from the data model, without a
  *   warning (see DataModelReader.texts).
- * - A data or drawing part that cannot be read, or whose root element is not `dgm:dataModel` (`dsp:drawing`), is
- *   PART_SKIPPED (readSecondary) and the result is []. Other errors (limits, aborts) are passed on.
+ * - A data part that cannot be read, or whose root element is not `dgm:dataModel`, is PART_SKIPPED (readSecondary)
+ *   and the result is []. A drawing part that cannot be read, or whose root element is not `dsp:drawing`, is
+ *   PART_SKIPPED and the text comes from the data model: none of the drawing's text is used. Other errors (limits,
+ *   aborts) are passed on.
  * - Each part is read once (spec §9). `seen` holds the keys (see partKey) of the parts read so far: a data part in it
  *   gives [], a drawing part in it is not read again (the data model is read instead), and the parts read are added.
  *   With `probed`, the read is a probe: its text will not be output, it only tells whether there is any (spec §8.6).
  *   A probe treats the parts in `seen` or in `probed` as read and adds the parts it reads to `probed` only, so a later
  *   read whose text is output still reads them.
- *
- * Nothing is read once the output has stopped.
  */
 export async function readSmartArt(
   pkg: OpcPackage,
@@ -51,13 +55,12 @@ export async function readSmartArt(
   seen: Set<string>,
   probed?: Set<string>,
 ): Promise<string[]> {
-  if (out.stopped) return []
   // [] when the host part has no rels part or it cannot be read; otherwise pkg.rel looks the Id up in the cached index.
-  if ((await readRelsOrSkip(pkg, out, hostPart)).length === 0) return []
+  if ((await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)).length === 0) return []
   const data = followed(await pkg.rel(hostPart, dataRelId), 'diagramData')
   if (data === undefined || !claim(data.target, seen, probed)) return []
   const model = new DataModelReader(data.target)
-  if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model)))) return []
+  if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
 
   const drawingRelId = model.drawingRelId
   const drawing =
@@ -65,7 +68,9 @@ export async function readSmartArt(
   // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
   if (drawing !== undefined && pkg.has(drawing.target) && claim(drawing.target, seen, probed)) {
     const reader = new DrawingReader(drawing.target)
-    return (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader))) ? reader.texts : []
+    // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
+    if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
+      return reader.texts
   }
   return model.texts(pkg.ctx.scheduler)
 }
@@ -203,16 +208,18 @@ class DataModelReader implements XmlHandler {
    * The text of the diagram from the data model: a depth-first walk from the first `doc` point, the children of
    * each point in the order of their `parOf` connections (see byOrder), taking the texts of each point. The walk is
    * iterative and visits each point once: a point with two parents is read where it is first reached, and a cycle
-   * ends. Connections to or from an unknown `modelId` are ignored. The signal is checked every CHECK_EVERY steps.
+   * ends. Connections to or from an unknown `modelId` are ignored. Every CHECK_EVERY steps the walk ticks the
+   * scheduler, which checks the signal and yields to the event loop when its time slice is over, so a timer-based
+   * abort (AbortSignal.timeout) can fire during a long walk (spec §5.2).
    */
-  texts(scheduler: Scheduler): string[] {
+  async texts(scheduler: Scheduler): Promise<string[]> {
     const texts: string[] = []
     if (this.#root === undefined) return texts
     const visited = new Set<string>()
     const stack = [this.#root]
     let steps = 0
     while (stack.length > 0) {
-      if (++steps % CHECK_EVERY === 0) scheduler.check()
+      if (++steps % CHECK_EVERY === 0) await scheduler.tick()
       const id = stack.pop() as string
       const point = this.#points.get(id)
       if (point === undefined || visited.has(id)) continue

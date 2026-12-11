@@ -111,12 +111,17 @@ const MAX_PATH_ELEMENT = 200
 
 /** A placeholder: an ordered place in the output, filled once. */
 class Slot {
-  /** The position of this slot in the builder's entries; a rolled-back slot no longer sits there. */
+  /** The builder that reserved it. */
+  readonly owner: ResultBuilder
+  /** The position of this slot in the builder's entries; a rolled-back or cut slot no longer sits there. */
   readonly index: number
   /** Undefined until filled. */
   blocks: Block[] | undefined = undefined
+  /** Past the cut of the truncated output (evicted by a fill, or reserved after the stop): it is filled as 'stopped'. */
+  cut = false
 
-  constructor(index: number) {
+  constructor(owner: ResultBuilder, index: number) {
+    this.owner = owner
     this.index = index
   }
 }
@@ -165,6 +170,10 @@ export class ResultBuilder implements BlockSink {
   readonly #hidden: HiddenCounts = { slides: 0, sheets: 0, rows: 0, columns: 0, shapes: 0, paragraphs: 0 }
   #units = 0
   #stopped = false
+  /** The one OUTPUT_TRUNCATED warning, once the output is cut. */
+  #truncated: Warning | undefined = undefined
+  /** The cells each table entry was charged (see fill's eviction). */
+  readonly #areas = new WeakMap<Block, number>()
   /** Whether a PART_SKIPPED or OUTPUT_TRUNCATED warning exists. */
   #lost = false
   readonly #warnings: Warning[] = []
@@ -179,7 +188,10 @@ export class ResultBuilder implements BlockSink {
     this.signal = opts.signal
   }
 
-  /** True once the output budget is full: every later add returns 'stopped'. */
+  /**
+   * True once the output budget is full: every later add returns 'stopped' (a fill of a place before the cut may still
+   * place blocks, see fill). It stays true.
+   */
   get stopped(): boolean {
     return this.#stopped
   }
@@ -242,27 +254,62 @@ export class ResultBuilder implements BlockSink {
     return this.#truncate(limit)
   }
 
+  /** Reserves a place at the current end of the output. Once the output has stopped, the place is past the cut. */
   placeholder(): BuilderSlot {
-    const slot = new Slot(this.#entries.length)
-    this.#entries.push(slot)
+    const slot = new Slot(this, this.#entries.length)
+    if (this.#stopped) slot.cut = true
+    else this.#entries.push(slot)
     return slot as unknown as BuilderSlot
   }
 
+  /**
+   * Places `blocks` in `slot`, in order and by the rules of `add`, so that the truncated output is the longest prefix,
+   * in output order, that fits the limits (spec §9). Every slot still in the output precedes the cut: the entries
+   * after it were added (and charged) before its blocks, even when they stopped the output. So when a block does not
+   * fit, the entries after the slot are evicted, last first (blocks and tables, the placed blocks of filled slots one
+   * by one, emptied and unfilled slots), each refunding exactly its share of the counters (its characters and the
+   * separator it adds, its block, its cells), until it fits; the output is then cut there. Only when it does not fit
+   * with nothing after the slot is the fill itself truncated, and every entry after the slot is gone by then. Either
+   * way there is one OUTPUT_TRUNCATED warning, which names the limit of the final (earliest) cut. In error mode a
+   * block that does not fit throws LIMIT_EXCEEDED and nothing is evicted.
+   *
+   * Returns 'stopped' when the output is stopped once the fill is done, even when all of `blocks` were placed (the cut
+   * is after them); a slot past the cut (evicted, or reserved after the stop) is filled as 'stopped' with nothing.
+   *
+   * Marks: a slot reserved before a mark is never filled before that mark's rollback (see rollback), so every mark
+   * that is still to be rolled back precedes the slot and eviction never removes an entry it holds. hasBlocksSince,
+   * setPathSince and rollback see the output as it is after the eviction.
+   *
+   * Misuse throws a plain Error: the slot was rolled back, belongs to another sink, or was filled before.
+   */
   fill(slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult {
     const s = slot as unknown as Slot
-    if (this.#entries[s.index] !== s)
+    if (s.owner !== this || (!s.cut && this.#entries[s.index] !== s))
       throw new Error('This placeholder is not in the output: it was rolled back or belongs to another sink')
     if (s.blocks !== undefined) throw new Error('A placeholder can be filled only once')
     const placed: Block[] = []
     s.blocks = placed
+    if (s.cut) return 'stopped'
     this.#filled++
-    if (this.#stopped) return 'stopped'
     for (const block of blocks) {
-      const made = this.#admit(block)
-      if (made === 'stopped') return 'stopped'
-      if (made !== 'empty') placed.push(made)
+      const text = normalizeText(block.text)
+      if (text === '') continue
+      for (let limit = this.#overflow(text.length); limit !== undefined; limit = this.#overflow(text.length)) {
+        if (this.#failOnLimit) this.#fail(limit)
+        // Nothing after the slot is left to give way: the cut is inside it.
+        if (this.#entries.length === s.index + 1) return this.#truncate(limit)
+        this.#evictLast()
+        this.#truncate(limit)
+      }
+      this.#charge(text.length, 0)
+      placed.push(textBlock(block, text))
     }
-    return placed.length > 0 ? 'added' : 'empty'
+    return this.#stopped ? 'stopped' : placed.length > 0 ? 'added' : 'empty'
+  }
+
+  /** Whether `slot` is past the cut of the truncated output (see fill): its fill would place nothing. */
+  isCut(slot: BuilderSlot): boolean {
+    return (slot as unknown as Slot).cut === true
   }
 
   warnUnsupported(part: string, kind: WarningKind, count = 1): void {
@@ -419,12 +466,7 @@ export class ResultBuilder implements BlockSink {
   #admit(block: TextBlock): Block | 'empty' | 'stopped' {
     const text = normalizeText(block.text)
     if (text === '') return 'empty'
-    const limit =
-      this.#blocks + 1 > this.#limits.maxBlocks
-        ? 'maxBlocks'
-        : this.#chars + this.#separator() + text.length > this.#limits.maxOutputChars
-          ? 'maxOutputChars'
-          : undefined
+    const limit = this.#overflow(text.length)
     if (limit !== undefined) {
       if (this.#failOnLimit) this.#fail(limit)
       return this.#truncate(limit)
@@ -433,9 +475,45 @@ export class ResultBuilder implements BlockSink {
     return textBlock(block, text)
   }
 
+  /** The limit a text block of `textLength` characters would cross; undefined when it fits. */
+  #overflow(textLength: number): OutputLimit | undefined {
+    if (this.#blocks + 1 > this.#limits.maxBlocks) return 'maxBlocks'
+    if (this.#chars + this.#separator() + textLength > this.#limits.maxOutputChars) return 'maxOutputChars'
+    return undefined
+  }
+
   #push(block: TableBlock, area: number): void {
     this.#charge(block.text.length, area)
+    this.#areas.set(block, area)
     this.#entries.push(block)
+  }
+
+  /**
+   * Removes the last block of the output, or the last entry when that is an empty or unfilled slot (which is then
+   * cut), and gives back its share of the counters (see fill).
+   */
+  #evictLast(): void {
+    const last = this.#entries.at(-1) as Block | Slot
+    if (last instanceof Slot) {
+      const block = last.blocks?.pop()
+      if (block !== undefined) {
+        this.#refund(block)
+        return
+      }
+      this.#entries.pop()
+      last.cut = true
+      if (last.blocks !== undefined) this.#filled--
+      return
+    }
+    this.#entries.pop()
+    this.#refund(last)
+  }
+
+  /** Gives back the share of the last block of the output: its text and the separator before it, its block, its cells. */
+  #refund(block: Block): void {
+    this.#blocks--
+    this.#chars -= block.text.length + this.#separator()
+    this.#cells -= this.#areas.get(block) ?? 0
   }
 
   /** Characters the next block pays for the separator before it. */
@@ -457,14 +535,18 @@ export class ResultBuilder implements BlockSink {
     )
   }
 
+  /** The output is cut by `limit`: it stops, and its one OUTPUT_TRUNCATED warning names `limit` (the latest cut). */
   #truncate(limit: OutputLimit): 'stopped' {
     this.#stopped = true
     this.#lost = true
-    this.#warnings.push({
-      code: 'OUTPUT_TRUNCATED',
-      message: `The output was truncated at ${limit} (${this.#limits[limit]} ${UNIT[limit]}); the rest of the document was not read`,
-      limit,
-    })
+    const message = `The output was truncated at ${limit} (${this.#limits[limit]} ${UNIT[limit]}); the rest of the document was not read`
+    if (this.#truncated === undefined) {
+      this.#truncated = { code: 'OUTPUT_TRUNCATED', message, limit }
+      this.#warnings.push(this.#truncated)
+    } else {
+      this.#truncated.message = message
+      this.#truncated.limit = limit
+    }
     return 'stopped'
   }
 }

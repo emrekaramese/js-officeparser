@@ -114,9 +114,10 @@ it('placeholders keep order and are charged only when filled', () => {
   const s = b.placeholder()
   b.add(p('after'))
   b.placeholder() // this second slot is never filled
-  expect(b.fill(s, [p('s1'), p('s2')])).toBe('stopped') // s1 fits, s2 hits maxBlocks
+  // s1 fits; s2 hits maxBlocks, so the entries after the slot go, last first: the empty slot, then 'after'.
+  expect(b.fill(s, [p('s1'), p('s2')])).toBe('stopped')
   const r = b.finish({})
-  expect([r.text, r.status]).toEqual(['title\n\ns1\n\nafter', 'partial'])
+  expect([r.text, r.status]).toEqual(['title\n\ns1\n\ns2', 'partial'])
 })
 it('pptx stats always carry slides', () =>
   expect(builder().finish({}).stats).toEqual({ blocks: 0, chars: 0, slides: 0 }))
@@ -580,20 +581,160 @@ it('rollback keeps UNSUPPORTED_CONTENT and PART_SKIPPED warnings', () => {
   ])
 })
 
-it('fill into an earlier slot is charged to maxOutputChars exactly', () => {
+it('fill into an earlier slot is charged to maxOutputChars exactly; what follows the slot makes room', () => {
   // 'title' + '\n\n' + 'after' = 12 characters; the slot's 'xy' then costs 2 + 2 more, 'z' 2 + 1 more.
   const b = builder({ limits: { maxOutputChars: 16 } })
   b.add(p('title'))
   const s = b.placeholder()
   b.add(p('after'))
-  expect(b.fill(s, [p('xy'), p('z')])).toBe('stopped') // 'xy' reaches 16 exactly; 'z' would make 19
+  // 'xy' reaches 16 exactly; 'z' would make 19, so 'after' (5 + its separator) is evicted: 9 + 3 = 12.
+  expect(b.fill(s, [p('xy'), p('z')])).toBe('stopped')
   const r = b.finish({})
-  expect([r.text, r.text.length, r.stats.chars, r.status]).toEqual(['title\n\nxy\n\nafter', 16, 16, 'partial'])
+  expect([r.text, r.text.length, r.stats.chars, r.status]).toEqual(['title\n\nxy\n\nz', 12, 12, 'partial'])
   expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
   const c = builder({ limits: { maxOutputChars: 15 } })
   c.add(p('title'))
   const t = c.placeholder()
   c.add(p('after'))
-  expect(c.fill(t, [p('xy')])).toBe('stopped') // 16 > 15
-  expect(c.finish({}).text).toBe('title\n\nafter')
+  expect(c.fill(t, [p('xy')])).toBe('stopped') // 16 > 15: 'after' goes
+  expect(c.finish({}).text).toBe('title\n\nxy')
+})
+
+/** The output counters of `b`, read from a fresh mark (white box: a mark captures them). */
+function counters(b: ResultBuilder): { blocks: number; chars: number; cells: number } {
+  const { blocks, chars, cells } = b.mark() as unknown as { blocks: number; chars: number; cells: number }
+  return { blocks, chars, cells }
+}
+
+it('fill evicts the entries after its slot, last first, and refunds exactly what they were charged', () => {
+  const b = builder({ limits: { maxBlocks: 5 } })
+  b.add(p('a'))
+  const s = b.placeholder()
+  b.add(p('x'))
+  const t = b.placeholder()
+  b.addTable({ rows: [['y', 'w']], path: [], source: src }) // 2 cells
+  expect(b.fill(t, [p('t1')])).toBe('added')
+  b.add(p('z')) // a, x, t1, table, z: 5 blocks, full
+  // s1 evicts z, s2 the table: the longest prefix in output order that fits.
+  expect(b.fill(s, [p('s1'), p('s2')])).toBe('stopped')
+  const ref = builder({ limits: { maxBlocks: 5 } })
+  for (const text of ['a', 's1', 's2', 'x', 't1']) ref.add(p(text))
+  expect(counters(b)).toEqual(counters(ref))
+  expect(counters(b)).toEqual({ blocks: 5, chars: 16, cells: 0 })
+  const r = b.finish({})
+  expect([r.text, r.status, r.stats, b.stopped]).toEqual([
+    'a\n\ns1\n\ns2\n\nx\n\nt1',
+    'partial',
+    { blocks: 5, chars: 16, slides: 0 },
+    true,
+  ])
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxBlocks' }])
+
+  // maxOutputChars: the placed blocks of a filled slot go one by one, last first; the cut table refunds its cells.
+  const c = builder({ limits: { maxOutputChars: 20, maxCells: 3 } })
+  const u = c.placeholder()
+  c.add(p('aaaa')) // 4
+  const v = c.placeholder()
+  expect(c.fill(v, [p('b'), p('c')])).toBe('added') // 4 + 3 + 3 = 10
+  expect(c.addTable({ rows: [['d'], ['e'], ['f'], ['g']], path: [], source: src })).toBe('stopped') // 3 rows of 4
+  expect(counters(c)).toEqual({ blocks: 4, chars: 17, cells: 3 }) // 10 + 2 + 'd\ne\nf'
+  expect(c.fill(u, [p('xxxxxxxxx')])).toBe('stopped') // 9: the table (-7) and 'c' (-3) go: 7 + 11 = 18
+  const ref2 = builder({ limits: { maxOutputChars: 20, maxCells: 3 } })
+  for (const text of ['xxxxxxxxx', 'aaaa', 'b']) ref2.add(p(text))
+  expect(counters(c)).toEqual(counters(ref2))
+  const r2 = c.finish({})
+  expect([r2.text, r2.stats.chars]).toEqual(['xxxxxxxxx\n\naaaa\n\nb', 18])
+  expect(r2.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
+})
+
+it('a fill truncates only with nothing left after its slot; a slot evicted or reserved after the stop fills as stopped', () => {
+  const b = builder({ limits: { maxBlocks: 2 } })
+  const s = b.placeholder()
+  b.add(p('a'))
+  const t = b.placeholder()
+  b.add(p('b'))
+  // s1 evicts 'b'; s2 evicts t (an unfilled slot frees nothing) and 'a'; s3 finds nothing after the slot and truncates.
+  expect(b.fill(s, [p('s1'), p('s2'), p('s3')])).toBe('stopped')
+  expect(b.fill(t, [p('x')])).toBe('stopped') // evicted: no throw, nothing placed
+  expect(() => b.fill(t, [p('x')])).toThrow(/once/)
+  const late = b.placeholder() // past the cut
+  expect(b.fill(late, [p('y')])).toBe('stopped')
+  // Even when its block would fit the budget left.
+  const d = builder({ limits: { maxOutputChars: 5 } })
+  d.add(p('a'))
+  expect(d.add(p('long text'))).toBe('stopped')
+  expect(d.fill(d.placeholder(), [p('z')])).toBe('stopped')
+  expect(d.finish({}).text).toBe('a')
+  expect(() => b.fill(createProbe().placeholder(), [p('w')])).toThrow(/placeholder/i)
+  const r = b.finish({})
+  expect([r.text, r.stats.blocks]).toEqual(['s1\n\ns2', 2])
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxBlocks' }])
+  // A rolled-back slot still throws.
+  const c = builder()
+  const m = c.mark()
+  const gone = c.placeholder()
+  c.rollback(m)
+  expect(() => c.fill(gone, [p('x')])).toThrow(/rolled back/)
+})
+
+it('one OUTPUT_TRUNCATED warning, naming the limit of the final (earliest) cut', () => {
+  const b = builder({ limits: { maxBlocks: 3, maxOutputChars: 12 } })
+  const s = b.placeholder()
+  b.add(p('a'))
+  expect(b.add(p('b'.repeat(20)))).toBe('stopped') // cut at maxOutputChars after 'a'
+  // 'x' and 'y' fit before the cut; 'z' hits maxBlocks and evicts 'a': the cut moves before 'a'.
+  expect(b.fill(s, [p('x'), p('y'), p('z')])).toBe('stopped')
+  const r = b.finish({})
+  expect([r.text, b.stopped, r.hidden.complete]).toEqual(['x\n\ny\n\nz', true, false])
+  expect(r.warnings).toEqual([
+    { code: 'OUTPUT_TRUNCATED', message: expect.stringContaining('maxBlocks'), limit: 'maxBlocks' },
+  ])
+  // A fill whose blocks fit before the cut leaves the cut, and its limit, as they were.
+  const c = builder({ limits: { maxOutputChars: 12 } })
+  const t = c.placeholder()
+  c.add(p('a'))
+  c.add(p('b'.repeat(20)))
+  expect(c.fill(t, [p('x')])).toBe('stopped')
+  const r2 = c.finish({})
+  expect(r2.text).toBe('x\n\na')
+  expect(r2.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
+})
+
+it('in error mode a fill that does not fit throws LIMIT_EXCEEDED and evicts nothing', () => {
+  const b = builder({ limits: { maxBlocks: 2 }, onOutputLimit: 'error' })
+  const s = b.placeholder()
+  b.add(p('a'))
+  b.add(p('b'))
+  expect(() => b.fill(s, [p('x')])).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', limit: 'maxBlocks' }))
+  expect([b.stopped, b.finish({}).text]).toEqual([false, 'a\n\nb'])
+})
+
+it('after an eviction, hasBlocksSince, setPathSince and rollback still see the output as it is', () => {
+  const b = builder({ limits: { maxBlocks: 3 } })
+  b.add(p('a'))
+  const m = b.mark()
+  const s = b.placeholder()
+  b.add(p('x'))
+  const t = b.placeholder()
+  b.fill(t, [p('y')]) // a, x, y: full
+  // s1 evicts y; s2 evicts the emptied slot t, then x.
+  expect(b.fill(s, [p('s1'), p('s2')])).toBe('stopped')
+  expect(b.hasBlocksSince(m)).toBe(true)
+  b.setPathSince(m, ['T'])
+  expect(b.finish({}).blocks.map((x) => [x.text, x.path])).toEqual([
+    ['a', []],
+    ['s1', ['T']],
+    ['s2', ['T']],
+  ])
+  b.rollback(m) // the evicted filled slot no longer counts as a fill after the mark
+  expect([b.hasBlocksSince(m), b.stopped, b.add(p('z'))]).toEqual([false, true, 'stopped'])
+  expect(b.finish({})).toMatchObject({ text: 'a', stats: { blocks: 1, chars: 1 } })
+  // A mark taken after the slot is filled across: its rollback still throws.
+  const c = builder({ limits: { maxBlocks: 2 } })
+  const u = c.placeholder()
+  c.add(p('a'))
+  const n = c.mark()
+  c.add(p('b'))
+  expect(c.fill(u, [p('x')])).toBe('stopped') // evicts 'b'
+  expect(() => c.rollback(n)).toThrow(/placeholder reserved before this mark/)
 })
