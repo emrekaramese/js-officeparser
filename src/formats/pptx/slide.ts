@@ -2,6 +2,7 @@ import type { ResolvedOptions, Source } from '../../api/types'
 import {
   type AddResult,
   type BlockSink,
+  cellHasText,
   createProbe,
   type ResultBuilder,
   StopReading,
@@ -341,7 +342,7 @@ class SlideReader implements XmlHandler {
   #endTable(reader: TableReader): void {
     const rows = reader.rows()
     this.#admit(
-      () => rows.some((row) => row.some((cell) => cell !== null && normalizeText(cell) !== '')),
+      () => rows.some((row) => row.some(cellHasText)),
       () => this.#sink.addTable({ rows, path: [], source: this.#source() }),
     )
   }

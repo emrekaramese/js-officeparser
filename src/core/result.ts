@@ -198,8 +198,8 @@ export class ResultBuilder implements BlockSink {
    */
   addTable(t: TableInput): AddResult {
     if (this.#stopped) return 'stopped'
+    if (!t.rows.some(rowHasText)) return 'empty'
     const rows = t.rows.map((row) => row.map(normalizeCell))
-    if (!rows.some(hasText)) return 'empty'
     const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
     const lines = rows.map((row, i) => tableLine(t.display?.[i] ?? row.map(displayOf)))
 
@@ -220,6 +220,12 @@ export class ResultBuilder implements BlockSink {
           lineChars += length
         }
         const textLength = first < 0 ? 0 : lineChars + (last - first)
+        // The maxCells cut (the else-if below): TableReader.rows() (pptx) relies on it. When the rows it returns that
+        // this cut can let out hold no text but the table has text past them, rows() appends one internal row carrying
+        // that text, so that the table is cut (reported as truncated) instead of dropped as empty. That row must always
+        // fall at or after the first row this cut refuses (row floor(maxCells / width) when no cells are charged yet,
+        // an earlier one otherwise), so it is never output. Any change to this cut (the width it uses, the area charged
+        // per row) must keep that so; the test 'never outputs the internal row of text past maxCells' pins it.
         if (textLength > room) limit = 'maxOutputChars'
         else if (this.#cells + (k + 1) * width > this.#limits.maxCells) limit = 'maxCells'
         if (limit !== undefined) break
@@ -232,7 +238,7 @@ export class ResultBuilder implements BlockSink {
     }
     if (this.#failOnLimit) this.#fail(limit)
     const kept = rows.slice(0, fit)
-    if (kept.some(hasText)) this.#push(tableBlock(t, kept, lines, fit), width * fit)
+    if (kept.some(rowHasText)) this.#push(tableBlock(t, kept, lines, fit), width * fit)
     return this.#truncate(limit)
   }
 
@@ -477,7 +483,7 @@ class Probe implements BlockSink {
   }
 
   addTable(t: TableInput): AddResult {
-    return this.#see(() => t.rows.some((row) => row.some((cell) => isFilled(normalizeCell(cell)))))
+    return this.#see(() => t.rows.some(rowHasText))
   }
 
   placeholder(): BuilderSlot {
@@ -515,11 +521,18 @@ export function createProbe(): BlockSink & { readonly found: boolean } {
 
 const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normalizeText(cell) : cell)
 
-/** Whether a normalized cell is non-empty: a number or a boolean always is. */
-const isFilled = (cell: Cell): boolean => cell !== null && cell !== ''
+/**
+ * Whether a table cell holds text: null never does, a number or a boolean always does, a string does when its
+ * normalized text is not empty. The one test of table text: addTable, the probe and the table readers (hidden-table
+ * counts, TableReader.rows()) all use it, so they agree on which tables produce text. A normalized cell gives the same
+ * answer (normalizeText is idempotent).
+ */
+export function cellHasText(cell: Cell): boolean {
+  return cell !== null && (typeof cell !== 'string' || normalizeText(cell) !== '')
+}
 
-/** Whether a row of normalized cells holds a non-empty cell. */
-const hasText = (row: readonly Cell[]): boolean => row.some(isFilled)
+/** Whether a row holds a cell with text. */
+const rowHasText = (row: readonly Cell[]): boolean => row.some(cellHasText)
 
 /** Calls `fn` for each block of `entries` from index `from` on, in output order, the blocks placed in slots included. */
 function eachBlock(entries: readonly (Block | Slot)[], from: number, fn: (block: Block) => void): void {

@@ -1,3 +1,4 @@
+import { cellHasText } from '../../core/result'
 import { normalizeText } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
@@ -21,14 +22,10 @@ function spanOf(value: string | undefined): number {
   return Math.max(1, Number(s))
 }
 
-/** The normalized text of the first cell of `row` that has text; undefined when none has. */
+/** The normalized text of the first cell of `row` that has text (cellHasText); undefined when none has. */
 function firstText(row: readonly GridCell[]): string | undefined {
-  for (const cell of row) {
-    if (cell === null) continue
-    const text = normalizeText(cell)
-    if (text !== '') return text
-  }
-  return undefined
+  const cell = row.find(cellHasText)
+  return typeof cell === 'string' ? normalizeText(cell) : undefined
 }
 
 /**

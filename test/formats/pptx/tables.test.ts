@@ -246,6 +246,22 @@ it('a hidden slide whose only text is a table is counted', async () => {
   const r = asSuccess(await read({ slides: [{ shapes: shape.table([['gizli']]), show: '0' }] }))
   expect([r.status, r.hidden.slides, r.hidden.shapes]).toEqual(['empty', 1, 0])
 })
+it('hidden tables count once per outermost hidden owner: a hidden group, or the frame in a visible group', async () => {
+  const shapes =
+    shape.group(shape.table([['x']], { hidden: '1' }), { hidden: '1' }) +
+    shape.group(shape.textBox(['görünür']) + shape.table([['y']], { hidden: '1' }))
+  const r = asSuccess(await read({ slides: [{ shapes }] }))
+  expect([r.blocks.map((b) => b.text), r.hidden.shapes]).toEqual([['görünür'], 2])
+  const all = asSuccess(await read({ slides: [{ shapes }] }, { include: { hidden: true } }))
+  expect([all.blocks.map((b) => b.text), all.hidden.shapes]).toEqual([['x', 'görünür', 'y'], 2])
+})
+it('a hidden table whose only text lies past maxCells is counted', async () => {
+  const rows = [...Array.from({ length: 20 }, () => ['', '']), ['', 'son']]
+  const r = asSuccess(
+    await read({ slides: [{ shapes: shape.table(rows, { gridCols: 2, hidden: '1' }) }] }, { limits: { maxCells: 7 } }),
+  )
+  expect([r.status, r.blocks, r.hidden.shapes]).toEqual(['empty', [], 1])
+})
 
 const ROOT_NS =
   'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
@@ -292,4 +308,37 @@ it('a TableReader keeps at most maxCells + 1 cells of a row', async () => {
   expect(await tableRows(shape.table([row]), 10)).toEqual([row.slice(0, 11)])
   expect(await tableRows(shape.table([row], { gridCols: 1000 }), 10)).toEqual([row.slice(0, 11)])
   expect(await tableRows(shape.table([row], { gridCols: 1000 }), 2.5)).toEqual([row.slice(0, 3)])
+})
+
+// ResultBuilder.addTable's maxCells cut and TableReader.rows() are coupled: the internal row that carries text past
+// the cut must fall at or after the first row addTable refuses (see the comment at the cut in src/core/result.ts).
+
+const SENTINEL = 'nöbetçi'
+
+/** `before` empty rows of `width` cells, then one whose last cell holds SENTINEL: the table's only text. */
+const sentinelRows = (width: number, before = 20): string[][] => [
+  ...Array.from({ length: before }, () => new Array<string>(width).fill('')),
+  [...new Array<string>(width - 1).fill(''), SENTINEL],
+]
+
+it.each<[string, number, string[][], number | undefined]>([
+  ['width 1', 3, sentinelRows(1), 1],
+  ['width 1, maxCells 1', 1, sentinelRows(1), 1],
+  ['maxCells a multiple of the width', 6, sentinelRows(3), 3],
+  ['maxCells exactly one row', 4, sentinelRows(4), 4],
+  ['maxCells not a multiple of the width', 7, sentinelRows(3), 3],
+  ['maxCells smaller than one row', 3, sentinelRows(5), 5],
+  ['no grid, maxCells a multiple of the width', 4, sentinelRows(2), undefined],
+  ['no grid, maxCells smaller than one row', 3, sentinelRows(5), undefined],
+  ['no grid, the text in a late wide row', 4, [[''], [''], ['', '', SENTINEL]], undefined],
+])('never outputs the internal row of text past maxCells: %s', async (_, maxCells, rows, gridCols) => {
+  const frame = shape.table(rows, gridCols === undefined ? {} : { gridCols })
+  // The case reaches the internal row: rows() ends with it, after rows without text.
+  const got = await tableRows(frame, maxCells)
+  expect(got.at(-1)?.[0]).toBe(SENTINEL)
+  expect(got.slice(0, -1).every((row) => row.every((cell) => cell === null || cell === ''))).toBe(true)
+  // And it is never output, whatever the width and maxCells: the table is cut before it.
+  const r = asSuccess(await read({ slides: [{ shapes: frame }] }, { limits: { maxCells } }))
+  expect([r.status, r.blocks, r.text.includes(SENTINEL)]).toEqual(['partial', [], false])
+  expect(r.warnings).toEqual([expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' })])
 })
