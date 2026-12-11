@@ -9,4 +9,12 @@ export default defineConfig([
     dts: true,
     clean: true,
   },
+  {
+    entry: { cli: 'src/cli.ts' },
+    format: ['esm'],
+    platform: 'node',
+    target: 'node22',
+    dts: false,
+    fixedExtension: false,
+  },
 ])
