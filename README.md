@@ -1,16 +1,106 @@
-> **Alpha:** API may change; not yet recommended for untrusted input in production.
-
 # js-officeparser
 
-Extracts the text of Office documents in plain JavaScript, with zero dependencies. The same code is written to run in
-Node.js, Bun, Deno, browsers and edge runtimes; [Supported environments](#supported-environments) says which of them
-are tested. A result holds the plain text and a flat list of blocks (headings, paragraphs, list items and tables), each
-with its source. It also holds the document metadata, warnings and a summary of hidden content.
+Text extraction for Office documents, starting with PowerPoint, in plain JavaScript with zero dependencies.
 
-**2.0.0-alpha.0 reads PowerPoint (PPTX) files only.** DOCX support arrives in 2.0.0-alpha.1 and XLSX in 2.0.0-alpha.2.
-A LibreOffice converter for legacy and OpenDocument files (PPT, ODP, DOC, …) arrives in 2.0.0-alpha.3.
+[![npm](https://img.shields.io/npm/v/js-officeparser)](https://www.npmjs.com/package/js-officeparser)
+[![CI](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml)
+[![types](https://img.shields.io/npm/types/js-officeparser)](https://www.npmjs.com/package/js-officeparser)
+[![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
+[![node](https://img.shields.io/node/v/js-officeparser)](package.json)
+[![license](https://img.shields.io/npm/l/js-officeparser)](LICENSE)
+
+js-officeparser reads PowerPoint (PPTX) files and returns their plain text, together with a structured list of
+headings, paragraphs, list items and tables, each with its source. It is for applications that take documents from
+users, for example to index, search or summarize them. Word (DOCX) and Excel (XLSX) support is planned for 2.1.0 and
+2.2.0.
 
 Independent project; not affiliated with officeparser.
+
+## At a glance
+
+```sh
+npm install js-officeparser
+```
+
+`review.pptx` is a two-slide deck: a title slide, then a slide with a title, three bullets, a small table and a
+speaker note.
+
+```js
+import { readFile } from 'node:fs/promises'
+import { extract } from 'js-officeparser'
+
+const result = await extract(await readFile('review.pptx'))
+console.log(result.status)
+console.log(result.text)
+console.log(result.blocks.find((block) => block.kind === 'table'))
+```
+
+It prints, on Node.js 24:
+
+```text
+ok
+Quarterly review
+
+Sales team, Q3 2026
+
+Highlights
+
+Revenue up 12%
+
+Two new markets
+
+Churn below 3%
+
+Region | Revenue
+North | 4.2M
+South | 3.1M
+
+Thank the regional leads.
+{
+  kind: 'table',
+  text: 'Region | Revenue\nNorth | 4.2M\nSouth | 3.1M',
+  path: [ 'Highlights' ],
+  source: { format: 'pptx', slide: 2, hidden: false, part: 'slide' },
+  rows: [ [ 'Region', 'Revenue' ], [ 'North', '4.2M' ], [ 'South', '3.1M' ] ]
+}
+```
+
+The other seven blocks are the two slide titles as headings, the subtitle and the speaker note as paragraphs, and the
+three bullets as list items. [Result shape](#result-shape) describes the result.
+
+## Why js-officeparser
+
+- **Zero runtime dependencies.** Installing it adds one package and runs no install scripts.
+- **One codebase for many runtimes.** The same code is written for Node.js 22.12+, Bun, Deno, browsers and edge
+  runtimes, and its core imports no Node.js modules. [Supported environments](#supported-environments) says which of
+  them are tested.
+- **Structured output.** Each block records where it came from (slide, speaker notes or footer), and the result also
+  holds the document metadata, warnings and a summary of hidden content.
+- **Document problems are results, not exceptions.** With `extract`, a broken, encrypted, unsupported or oversized file
+  resolves to `status: 'error'` with an error code; it rejects only for a wrong argument, an input stream or Blob that
+  fails to read, or an abort.
+- **Limits on every call.** By default, every call caps the input size, the number of ZIP entries, the decompressed
+  bytes per part and in total, the XML nesting depth and the size of the output. For untrusted files, pass the lower
+  `EDGE_LIMITS` and an `AbortSignal` timeout; see [Limits and untrusted input](#limits-and-untrusted-input).
+- **Small and typed.** About 28 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
+  TypeScript types.
+- **A command-line tool.** `npx js-officeparser deck.pptx` prints the text; `--json` prints the whole result.
+
+## Supported formats
+
+| Format   | Status                                                                                                                                               |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PPTX     | Supported                                                                                                                                            |
+| PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0. |
+| DOCX     | Planned for 2.1.0                                                                                                                                    |
+| XLSX     | Planned for 2.2.0                                                                                                                                    |
+
+From a PPTX file, js-officeparser reads the slides in presentation order, with their titles, text, lists, tables
+(merged cells included), SmartArt text and equations (as linear text). It also reads the speaker notes, the slide
+footers and the document properties. [Known limitations](#known-limitations) lists what it leaves out. Other formats,
+such as PDF, resolve to an `UNSUPPORTED_FORMAT` error.
+
+## Contents
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -24,6 +114,8 @@ Independent project; not affiliated with officeparser.
 - [Supported environments](#supported-environments)
 - [Known limitations](#known-limitations)
 - [CLI](#cli)
+- [Versioning and changelog](#versioning-and-changelog)
+- [Security](#security)
 - [License](#license)
 
 ## Install
@@ -32,19 +124,21 @@ Independent project; not affiliated with officeparser.
 npm install js-officeparser
 ```
 
-Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`.
+Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`. On Node.js, version 22.12
+or later is required.
 
-The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed,
-2.0.0-alpha.0 takes 546.8 kB unpacked, in 17 files (a 162.2 kB download), as `npm pack` reports: both builds,
-unminified and with their types, the command-line tool, this README and the changelog. What an import adds to a
-bundle, measured with size-limit (ESM, minified and gzipped):
+The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
+package takes 559.0 kB unpacked, in 17 files (a 165.5 kB download), as `npm pack` reports: both builds, unminified and
+with their types, the command-line tool, this README and the changelog.
+
+What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 28.13 kB |
-| `js-officeparser/pptx` | 27.91 kB |
+| `js-officeparser`      | 28.14 kB |
+| `js-officeparser/pptx` | 27.92 kB |
 
-The command-line tool adds 2.15 kB on top of the root entry. On Node.js, version 22.12 or later is required.
+The command-line tool adds 2.15 kB on top of the root entry.
 
 ## Quick start
 
@@ -70,6 +164,11 @@ const text = await extractText(await openAsBlob('deck.pptx'))
 status, the truncation warning and the hidden-content summary. A truncated or partly unreadable file therefore looks
 complete. Use `extract` when completeness matters.
 
+`js-officeparser/pptx` exports the same `extract` and `extractText`, limited to PPTX. `detectFormat`, the constants
+and `ExtractError` are exported by `js-officeparser` only.
+
+### Input
+
 The input is the file's content, never a file path:
 
 - **`Uint8Array` or `ArrayBuffer`.** Node.js `Buffer`s are `Uint8Array`s, so `await fs.promises.readFile(path)` works.
@@ -80,12 +179,30 @@ The input is the file's content, never a file path:
 - **`ReadableStream<Uint8Array>`**, such as `response.body` of a `fetch`. It is buffered in memory, up to
   `maxInputBytes`, because a ZIP file is read from its end.
 
-`js-officeparser/pptx` exports the same `extract` and `extractText`, limited to PPTX. `detectFormat`, the constants
-and `ExtractError` are exported by `js-officeparser` only.
+### Options
+
+All options are optional.
+
+| Option                                  | Default          | Effect                                                                                                 |
+| --------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `include.notes`                         | `true`           | Speaker notes.                                                                                         |
+| `include.headersFooters`                | `true`           | Slide footers, once for each distinct text (DOCX headers and footers too, planned for 2.1.0).          |
+| `include.hidden`                        | `false`          | Hidden slides and shapes; see [Hidden content](#hidden-content).                                       |
+| `include.footnotes`, `include.comments` | `true`, `false`  | DOCX only; DOCX support is planned for 2.1.0.                                                          |
+| `limits`                                | `DEFAULT_LIMITS` | Overrides for some of the limits; see [Limits and untrusted input](#limits-and-untrusted-input).       |
+| `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                 |
+| `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](#limits-and-untrusted-input). |
+| `convert`                               | none             | A converter for PPT and ODP files; see [Convert hook](#convert-hook).                                  |
+| `inflateRaw`                            | none             | A raw DEFLATE decoder; see [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw).           |
 
 ## Result shape
 
-The result of `extract` for a two-slide deck whose second slide is hidden:
+A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden`, `metadata`, `warnings` and
+`version`, and `conversion` when a converter was used. A failed result holds an `error` instead of `stats` and
+`hidden`; see [Errors](#errors).
+
+<details>
+<summary>The full result of <code>extract</code> for a two-slide deck whose second slide is hidden</summary>
 
 ```json
 {
@@ -141,12 +258,15 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
 }
 ```
 
+</details>
+
 - **`status`**
   - `'ok'`: the whole document was read.
   - `'partial'`: content is missing, because a part could not be read (`PART_SKIPPED`) or an output limit cut the
     output (`OUTPUT_TRUNCATED`).
   - `'empty'`: nothing was lost, but the document has no text.
   - `'error'`: see [Errors](#errors).
+- **`format`**: the format that was read; on a failed result, the format that was found.
 - **`text`**: the texts of the blocks, joined with a blank line (`'\n\n'`).
 - **`blocks`**: a flat list in document order: slide by slide, and on each slide in the order of its shape tree
   (z-order, back to front), which is not always the visual reading order (see
@@ -154,10 +274,13 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
   - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
-  - A slide's title placeholder becomes one `heading`.
+  - A slide's title placeholder becomes one `heading`, with `level: 1`.
+  - A `list-item` also has `level`, its indent level from 0, and `ordered`, true for a numbered item.
+  - `source` names the `format`, the `slide` (from 1), whether that slide is `hidden`, and the `part`.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line and the cells are joined with `' | '`.
-- **`stats.slides`**: how many slides made it into the output.
+- **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; `slides`, how many slides made it into
+  the output.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).
 - **`metadata`**: the title, author, dates and other properties stored in the file. `application` and the counts are
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
@@ -170,10 +293,10 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
     `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
   - The list may grow in minor releases.
-- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. It stays 1 through the 2.0.0 prereleases.
-  From 2.0.0 on, a release that changes the output for a document is at least a minor release: it raises
-  `EXTRACTOR_VERSION` and lists the change under "Output changes" in the [changelog](CHANGELOG.md). Patch releases
-  never change the output.
+- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules: 1 in 2.0. See
+  [Versioning and changelog](#versioning-and-changelog).
+- **`conversion`**: `{ from, to }` whenever the converter was called and did not return `null`, on a failed result
+  too; see [Convert hook](#convert-hook).
 
 The result never contains the options or hooks you passed, so it can be logged or returned from an API without
 exposing them.
@@ -215,7 +338,9 @@ if (result.status !== 'error' && result.hidden.found) {
 
 ## Limits and untrusted input
 
-Every extraction runs under limits. Pass some of them in `options.limits` to change them. `Infinity` turns a limit off.
+Every extraction runs under limits: five security limits (input size, ZIP entries, decompressed bytes per part and in
+total, XML depth) and three output limits (characters, blocks, table cells). Any of them can be changed: pass the ones
+to change in `options.limits`, and the rest keep their defaults. `Infinity` turns a limit off.
 
 | Limit                                                                          | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
 | ------------------------------------------------------------------------------ | -------- | ---------------- | ------------- |
@@ -235,6 +360,19 @@ Every extraction runs under limits. Pass some of them in `options.limits` to cha
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 
+For files you trust, for example your own documents, every limit can be turned off:
+
+```js
+import { DEFAULT_LIMITS, extract } from 'js-officeparser'
+
+const unlimited = Object.fromEntries(Object.keys(DEFAULT_LIMITS).map((key) => [key, Infinity]))
+const result = await extract(file, { limits: unlimited })
+```
+
+What remains is the memory of the machine, the runtime's own limits (such as the longest string it allows) and a few
+fixed checks no real document reaches: an XML element with more than 4,096 attributes, for example, makes its part
+count as corrupt (Office writes a few dozen at most).
+
 For untrusted files, pass lower limits and a time limit:
 
 ```js
@@ -250,7 +388,10 @@ const result = await extract(file, { limits: EDGE_LIMITS, signal: AbortSignal.ti
   never yield, and an `AbortSignal.timeout` may not fire in the middle of a parse. On Workers, the platform's CPU time
   limit and the byte and output limits (`EDGE_LIMITS`) bound the work instead.
 - **Node.js servers.** The most robust setup runs each extraction in a worker thread with a memory cap and a deadline.
-  The thread is terminated when the deadline passes, even in the middle of CPU-bound work:
+  The thread is terminated when the deadline passes, even in the middle of CPU-bound work.
+
+<details>
+<summary>Recipe: each extraction in a worker thread, with a memory cap and a deadline</summary>
 
 ```js
 // extract-worker.mjs
@@ -292,9 +433,14 @@ export function extractInWorker(bytes, timeoutMs = 10_000) {
 
 A promise settles only once: after a result or a timeout, the `reject` in the `exit` handler does nothing.
 
-The library never uses the network and never follows links to external files, templates or images. It never
-evaluates code and does not touch global objects. An XML part that contains `<!DOCTYPE` is treated as corrupt, so no
-entity is ever expanded. A ZIP file with data in front of its first entry (a polyglot) is rejected as corrupt.
+</details>
+
+What the library does and does not do with a file:
+
+- It never uses the network and never follows links to external files, templates or images.
+- It never evaluates code and does not touch global objects.
+- An XML part that contains `<!DOCTYPE` is treated as corrupt, so no entity is ever expanded.
+- A ZIP file with data in front of its first entry (a polyglot) is rejected as corrupt.
 
 **`detectFormat` is not a malware scanner.** It names a format from the file's content (never from its name) and reads
 only enough of the file to do so:
@@ -319,18 +465,19 @@ read it. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Every document problem resolves to a result with `status: 'error'` and an `error.code`:
 
-| `error.code`         | Meaning                                                                                                                                                        |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'docx'` (in 2.0.0-alpha.0), `'pdf'`, `'odp'` without a converter, or `'unknown'`. |
-| `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                    |
-| `ENCRYPTED`          | The document is password-protected.                                                                                                                            |
-| `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                       |
-| `CONVERSION_FAILED`  | The convert hook threw, or returned a file of the wrong format.                                                                                                |
-| `INTERNAL`           | A bug in js-officeparser, or an error thrown by your `inflateRaw`. Please report bugs.                                                                         |
+| `error.code`         | Meaning                                                                                                                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'docx'` (in 2.0), `'pdf'`, `'odp'` without a converter, or `'unknown'`.                                                                             |
+| `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                      |
+| `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                              |
+| `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                         |
+| `CONVERSION_FAILED`  | The convert hook threw, or returned a file of the wrong format.                                                                                                                                                                  |
+| `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs. |
 
-The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
-it stays out of JSON and logs. A failed result still has `text: ''` and `blocks: []`, so reading them needs no check.
-New codes may be added in minor releases.
+- The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
+  it stays out of JSON and logs.
+- A failed result still has `text: ''` and `blocks: []`, so reading them needs no check.
+- New codes may be added in minor releases.
 
 `extractText` rejects with an `ExtractError`, which has the same `code`, `format`, `part` and `limit`. **Check its
 `code` rather than using `instanceof ExtractError`.** An application can load the package more than once, for example
@@ -427,15 +574,16 @@ import { readFile } from 'node:fs/promises'
 import { extract } from 'js-officeparser'
 
 // A fake converter for illustration: a real one would convert `bytes` from `from` to `to`.
-const convert = async ({ bytes, from, to, maxBytes, signal }) => (from === 'odp' ? readFile('converted.pptx') : null)
-
-const result = await extract(await readFile('slides.odp'), { convert })
+const result = await extract(await readFile('slides.odp'), {
+  convert: async ({ bytes, from, to, maxBytes, signal }) => (from === 'odp' ? readFile('converted.pptx') : null),
+})
 if (result.conversion) console.log(`read as ${result.conversion.to}, converted from ${result.conversion.from}`)
 ```
 
 - **When it is called.** The detected format must be convertible (`doc`, `rtf`, `odt`, `xls`, `xlsb`, `ods`, `ppt`
   or `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx.
-  In 2.0.0-alpha.0 that means PPT and ODP files only.
+  In 2.0 that means PPT and ODP files only; DOC, RTF and ODT are planned to follow with DOCX in 2.1.0, and XLS, XLSB
+  and ODS with XLSX in 2.2.0.
 - **At most once per call.** It is never called for encrypted files, PDF, plain ZIP, unknown CFB files or unknown
   files.
 - **What it returns.** `null` gives `UNSUPPORTED_FORMAT`. A thrown error, or a file that is not the target format,
@@ -446,7 +594,7 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   success and on failure.
 - **Cancellation.** The `signal` passed to `extract` is passed on to the converter.
 
-An official LibreOffice converter, `js-officeparser/libreoffice`, arrives in 2.0.0-alpha.3.
+An official LibreOffice converter, `js-officeparser/libreoffice`, is planned for 2.3.0.
 
 **A converter that calls a remote service sends the whole document to that service.** Whether the files of your users
 may leave your system is your decision; make it deliberately.
@@ -459,16 +607,16 @@ may leave your system is your decision; make it deliberately.
 | Bun, Deno 2                                                                 | Tested in CI: the packed package, imported as an ES module.                                                                                                      |
 | CommonJS with Jest                                                          | Tested in CI: a CommonJS project with Jest uses the packed package.                                                                                              |
 | TypeScript 5.9                                                              | Tested in CI: the published types with the DOM lib, with `@types/node` only and with `@cloudflare/workers-types`; `moduleResolution` node10, node16 and bundler. |
-| Chromium, Cloudflare Workers                                                | Expected to work; tests are planned before 2.0.0-beta.0.                                                                                                         |
+| Chromium, Cloudflare Workers                                                | Expected to work; tests are planned.                                                                                                                             |
 | Firefox 113+, Safari 16.4+                                                  | Expected to work; not tested.                                                                                                                                    |
 | Runtimes without `DecompressionStream('deflate-raw')`, such as React Native | Through the [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) option.                                                                             |
 
 ## Known limitations
 
-In 2.0.0-alpha.0:
+In this release:
 
-- **PPTX only.** A DOCX or XLSX file gives `UNSUPPORTED_FORMAT` until 2.0.0-alpha.1 and 2.0.0-alpha.2. PPT and ODP
-  files need a [converter](#convert-hook).
+- **PPTX only.** A DOCX or XLSX file gives `UNSUPPORTED_FORMAT`; DOCX support is planned for 2.1.0 and XLSX for
+  2.2.0. PPT and ODP files need a [converter](#convert-hook).
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
   reading order. A text box drawn last comes last, even when it sits at the top of the slide.
 - **No list numbers.** List items carry `ordered` and `level`, but no number or bullet appears in the text. List
@@ -490,7 +638,7 @@ npx js-officeparser deck.pptx --json > result.json
 cat deck.pptx | npx js-officeparser -
 ```
 
-```
+```text
 js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
 js-officeparser --help | --version
 ```
@@ -500,7 +648,7 @@ js-officeparser --help | --version
 | `-`                       | Read the file from stdin.                                    |
 | `--json`                  | Print the whole result as JSON, for a failed extraction too. |
 | `--hidden`                | Include hidden slides and shapes.                            |
-| `--comments`              | DOCX only (from 2.0.0-alpha.1): include comments.            |
+| `--comments`              | DOCX only (planned for 2.1.0): include comments.             |
 | `--no-notes`              | Leave out speaker notes.                                     |
 | `--no-headers-footers`    | Leave out slide footers.                                     |
 | `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.  |
@@ -510,12 +658,35 @@ js-officeparser --help | --version
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the
   `hidden` summary are part of the JSON on stdout instead.
-- **Exit codes.** `0` when the file was read (status `ok`, `partial` or `empty`), `1` for a document error, and `2`
-  for a usage error, a file that cannot be read or output that cannot be written. A failed write stops the output and
-  is reported in one error line (in text mode the warnings and the note still follow on stderr); it gives `2` even
-  for a document error. When a pipe's reader stops early (`| head`), the rest is dropped quietly and the exit code
-  stays as it would have been.
 - **Limits.** The default limits apply.
+
+| Exit code | When                                                                         |
+| --------- | ---------------------------------------------------------------------------- |
+| `0`       | The file was read (status `ok`, `partial` or `empty`).                       |
+| `1`       | A document error.                                                            |
+| `2`       | A usage error, a file that cannot be read, or output that cannot be written. |
+
+A failed write stops the output and is reported in one error line (in text mode the warnings and the note still
+follow on stderr); it gives `2` even for a document error. When a pipe's reader stops early (`| head`), the rest is
+dropped quietly and the exit code stays as it would have been.
+
+## Versioning and changelog
+
+js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes are listed in the
+[changelog](CHANGELOG.md), which also ships in the package.
+
+- **The output has its own version.** `EXTRACTOR_VERSION`, the result's `version` field, is the version of the output
+  rules; it is 1 in 2.0. A release that changes the output for a document is at least a minor release: it raises
+  `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases never change the
+  output.
+- **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
+- **Planned:** DOCX in 2.1.0, XLSX in 2.2.0 and the LibreOffice converter in 2.3.0.
+
+## Security
+
+To report a vulnerability, use GitHub's private vulnerability reporting as described in [SECURITY.md](SECURITY.md),
+not a public issue. How the library handles untrusted files is described in
+[Limits and untrusted input](#limits-and-untrusted-input).
 
 ## License
 
