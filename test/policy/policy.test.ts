@@ -10,6 +10,31 @@ it('has no runtime dependencies and no install scripts (Ek A O2)', () => {
   for (const k of ['preinstall', 'install', 'postinstall']) expect(pkg.scripts?.[k]).toBeUndefined()
 })
 
+it('has a one-line description and the keywords of spec §13', () => {
+  // Without a description npm takes the README's first paragraph, the alpha banner, as the package description.
+  expect(typeof pkg.description).toBe('string')
+  expect(pkg.description).toMatch(/^[A-Z][^\n]{30,200}[.]$/)
+  expect(pkg.description).not.toMatch(/alpha|[>*`#[\]]/i)
+  expect(pkg.keywords).toEqual([
+    'docx',
+    'xlsx',
+    'pptx',
+    'ooxml',
+    'office',
+    'word',
+    'excel',
+    'powerpoint',
+    'text-extraction',
+    'parser',
+    'zero-dependency',
+    'browser',
+    'edge',
+    'cloudflare-workers',
+    'deno',
+    'bun',
+  ])
+})
+
 it('core never imports node:* or touches Node globals', () => {
   const core = walk('src').filter((f) => f.endsWith('.ts') && !f.startsWith(join('src', 'cli')))
   for (const f of core) {
