@@ -25,15 +25,30 @@ export function retainedBytes(): number {
  * not count, so the measure does not depend on when they happen to run.
  */
 export function peakBytes(fn: () => void): number {
+  const stop = startPeak()
+  fn()
+  return stop()
+}
+
+/** As peakBytes, for an `fn` that runs until the promise it returns settles: the measure, and what it resolved to. */
+export async function peakBytesAsync<T>(fn: () => Promise<T>): Promise<{ peak: number; value: T }> {
+  const stop = startPeak()
+  const value = await fn()
+  return { peak: stop(), value }
+}
+
+/** Starts the measure of peakBytes; the function it returns ends it and gives it. */
+function startPeak(): () => number {
   retainedBytes()
   const base = process.memoryUsage().heapUsed
   const profiler = new GCProfiler()
   profiler.start()
-  fn()
-  retainedBytes()
-  let peak = base
-  for (const { afterGC } of profiler.stop().statistics) peak = Math.max(peak, afterGC.heapStatistics.usedHeapSize)
-  return peak - base
+  return () => {
+    retainedBytes()
+    let peak = base
+    for (const { afterGC } of profiler.stop().statistics) peak = Math.max(peak, afterGC.heapStatistics.usedHeapSize)
+    return peak - base
+  }
 }
 
 /** A new, flat string of `length` copies of one ASCII letter picked by `i`. */

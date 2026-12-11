@@ -1,3 +1,4 @@
+import { DEFAULT_LIMITS } from '../../src/api/limits.ts'
 import { OmmlLinearizer } from '../../src/formats/omml.ts'
 import { NS } from '../../src/xml/namespaces.ts'
 import { parseXml, type XmlAttrs, type XmlHandler } from '../../src/xml/parse.ts'
@@ -8,9 +9,12 @@ const ROOT_NS =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
   'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 
-/** Parses `<m:oMath>` around `xml`, routes the events inside it to an OmmlLinearizer and returns its text. */
-const linear = async (xml: string): Promise<string> => {
-  const math = new OmmlLinearizer(Infinity, 'block')
+/**
+ * Parses `<m:oMath>` around `xml`, routes the events inside it to an OmmlLinearizer of the output limit `maxChars` and
+ * returns its text.
+ */
+const linear = async (xml: string, maxChars = Infinity): Promise<string> => {
+  const math = new OmmlLinearizer(maxChars, 'block')
   let depth = 0
   const router: XmlHandler = {
     start: (name, attrs) => {
@@ -57,6 +61,21 @@ it('uses the delimiter characters of m:dPr; an empty value means no character', 
     ),
   ).toBe('[a;b]')
   expect(await linear(`<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="}"/></m:dPr>${e(r('x'))}</m:d>`)).toBe('x}')
+})
+
+it('applies an m:dPr that comes after items from where it appears', async () => {
+  // Ruling: CT_D puts m:dPr before the items, so one after them is schema-invalid; it applies from where it appears,
+  // to the separators after it. Writing the last one for every separator held the text around them raw and uncounted
+  // (5ce1a5c, reverted: see the m:d heap test in test/e2e/pptx-regressions.test.ts).
+  const xml = `<m:d>${e(r('a'))}${e(r('b'))}<m:dPr><m:sepChr m:val=";"/></m:dPr>${e(r('c'))}</m:d>`
+  expect(await linear(xml, DEFAULT_LIMITS.maxOutputChars)).toBe('(a|b;c)')
+})
+
+it('builds a structure from its arguments in schema order, also when they come in another order', async () => {
+  // Ruling: the order of a structure's arguments follows its schema template (CT_F: m:num, then m:den); arguments in
+  // a schema-invalid order are accepted as they are and placed by that template.
+  const xml = `<m:f><m:den>${r('b')}</m:den><m:num>${r('a')}</m:num></m:f>`
+  expect(await linear(xml, DEFAULT_LIMITS.maxOutputChars)).toBe('(a)/(b)')
 })
 
 it('keeps only the first character of a structure character, so a long m:sepChr cannot multiply the output', async () => {

@@ -11,7 +11,7 @@ import { extract as extractPptx, extractText as extractPptxText } from '../../sr
 import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
 import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
-import { MiB, retainedBytes } from '../helpers/heap.ts'
+import { MiB, peakBytesAsync, retainedBytes } from '../helpers/heap.ts'
 import { buildPptx, CORE, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
 const read = async (spec: PptxSpec) => asSuccess(await extract(buildPptx(spec)))
@@ -158,12 +158,14 @@ describe('A3: a text is held only as far as an output could show it', () => {
   /**
    * Extracts the deck `spec` with a signal that is never aborted but, at every 64th check of it (the parser checks it
    * per chunk), measures the memory retained after a full garbage collection: the most the reading held at once
-   * (`held`). `kept` is what is still retained once the result is returned: about what the result holds.
+   * (`held`). `peak` is the most heap in use after any garbage collection while it reads (peakBytesAsync), which also
+   * sees what is held only between two checks. `kept` is what is still retained once the result is returned: about
+   * what the result holds.
    */
   const heldWhileReading = async (
     spec: PptxSpec,
     options: ExtractOptions = {},
-  ): Promise<{ held: number; kept: number; checks: number; r: ExtractSuccess }> => {
+  ): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> => {
     const bytes = buildPptx(spec)
     let checks = 0
     let held = 0
@@ -177,11 +179,13 @@ describe('A3: a text is held only as far as an output could show it', () => {
         return false
       },
     }
-    const r = asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal }))
+    const { peak, value: r } = await peakBytesAsync(async () =>
+      asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal })),
+    )
     const kept = retainedBytes() - base
     // The deck's text stays reachable to the end, so that freeing it while reading does not hide what reading held.
     expect(spec.slides.length).toBeGreaterThan(0)
-    return { held, kept, checks, r }
+    return { held, peak, kept, checks, r }
   }
   /** A deck of one slide with one text box whose only paragraph is `p`, written as given. */
   const deckWith = (p: string): PptxSpec => ({
@@ -238,6 +242,17 @@ describe('A3: a text is held only as far as an output could show it', () => {
     })
     expect(held).toBeLessThan(8 * MiB)
     expect(r.text === 'q'.repeat(5e5)).toBe(true)
+  })
+  it('an m:d of 1,500 items of 60k line breaks each, under the default limits', async () => {
+    // Held raw between an m:d's separator markers and counted for nothing (5ce1a5c, reverted), its line breaks held
+    // about 60 MiB, for a deck of 116 KB whose output is ''.
+    const item = `<m:e><m:r><m:t>${'\n'.repeat(6e4)}</m:t></m:r></m:e>`
+    const { held, peak, r } = await heldWhileReading(
+      equation(`<m:d><m:e><m:r><m:t>q</m:t></m:r></m:e>${item.repeat(1500)}</m:d>`),
+    )
+    expect(peak).toBeLessThan(8 * MiB)
+    expect(held).toBeLessThan(8 * MiB)
+    expect([r.text, r.warnings]).toMatchObject(['', [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }]])
   })
   it('a slide with 200 hidden footers of 100k characters, with maxOutputChars 1M', async () => {
     // Every footer of hidden content was held until the slide was read: about 19 MiB.
