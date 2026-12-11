@@ -6,10 +6,11 @@ const CR = /\r\n?/g
 /**
  * Deleted characters: NUL, soft hyphen (U+00AD), zero-width space (U+200B), word joiner (U+2060) and the zero-width
  * no-break space / BOM (U+FEFF). ZWNJ (U+200C) and ZWJ (U+200D) are kept: deleting them breaks emoji sequences
- * (a family emoji would become three separate people) and Persian or Indic words.
+ * (a family emoji would become three separate people) and Persian or Indic words. Every character is written as a
+ * `\u` escape (the formatter keeps them): a literal invisible character could be lost by an editor unnoticed.
  */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: NUL is deleted on purpose (spec §8.1)
-const DELETED = /[\u0000­​⁠﻿]/g
+const DELETED = /[\u0000\u00AD\u200B\u2060\uFEFF]/g
 
 /**
  * A run of blanks (tab, vertical tab, form feed and every Unicode space separator, U+0020 and NBSP included), except

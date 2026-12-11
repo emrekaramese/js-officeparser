@@ -124,11 +124,23 @@ class Slot {
 type HiddenCounts = Record<HiddenKind, number>
 
 interface MarkState {
+  /** The builder that took the mark. */
+  readonly owner: ResultBuilder
+  /** The mark's number: marks are numbered 1, 2, … in the order they are taken. */
+  readonly id: number
   readonly entries: number
+  /** Filled placeholders among those entries. */
+  readonly filled: number
   readonly blocks: number
   readonly chars: number
   readonly cells: number
   readonly hidden: Readonly<HiddenCounts>
+}
+
+/** Mark ids `from + 1` to `to`, voided by a rollback to mark `from` while `to` was the last id taken. */
+interface VoidedMarks {
+  readonly from: number
+  readonly to: number
 }
 
 /** Builds the successful result of one extraction and enforces the output budget (spec §9). */
@@ -141,6 +153,12 @@ export class ResultBuilder implements BlockSink {
   readonly #failOnLimit: boolean
   /** Blocks and placeholders in output order. */
   readonly #entries: (Block | Slot)[] = []
+  /** Filled placeholders among the entries. */
+  #filled = 0
+  /** Marks taken so far, which is the id of the last one. */
+  #marks = 0
+  /** The marks that rollbacks voided (stale marks): disjoint ranges sorted by `from`. */
+  readonly #voided: VoidedMarks[] = []
   #blocks = 0
   #chars = 0
   #cells = 0
@@ -231,6 +249,7 @@ export class ResultBuilder implements BlockSink {
     if (s.blocks !== undefined) throw new Error('A placeholder can be filled only once')
     const placed: Block[] = []
     s.blocks = placed
+    this.#filled++
     if (this.#stopped) return 'stopped'
     for (const block of blocks) {
       const made = this.#admit(block)
@@ -260,7 +279,10 @@ export class ResultBuilder implements BlockSink {
   /** Captures the entries (placeholders included), the output counters and the hidden counts. */
   mark(): BuilderMark {
     const state: MarkState = {
+      owner: this,
+      id: ++this.#marks,
       entries: this.#entries.length,
+      filled: this.#filled,
       blocks: this.#blocks,
       chars: this.#chars,
       cells: this.#cells,
@@ -271,11 +293,35 @@ export class ResultBuilder implements BlockSink {
 
   /**
    * Returns to `m`: the blocks and placeholders added since are removed and the counters restored; warnings stay
-   * (and so does a stop). Between a mark and its rollback, no placeholder reserved before the mark may be filled.
+   * (and so does a stop). `m` stays valid; the marks taken after it become stale.
+   *
+   * Misuse throws a plain Error (an internal error, never a document error):
+   * - `m` is stale (marks roll back in LIFO order: a rollback to an earlier mark voided it) or from another builder;
+   * - a placeholder reserved before `m` was filled after it. That is forbidden between a mark and its rollback, as the
+   *   rollback cannot remove those blocks. A mark has no end, so the breach is known only here: filling such a
+   *   placeholder is allowed while `m` is never rolled back.
    */
   rollback(m: BuilderMark): void {
     const state = m as unknown as MarkState
-    this.#entries.length = Math.min(this.#entries.length, state.entries)
+    if (state.owner !== this) throw new Error('This mark belongs to another builder')
+    const voided = this.#voided
+    let kept = voided.length
+    while (kept > 0 && (voided[kept - 1] as VoidedMarks).from >= state.id) kept--
+    const below = voided[kept - 1]
+    if ((below !== undefined && state.id <= below.to) || state.entries > this.#entries.length)
+      throw new Error('This mark is stale: a rollback to an earlier mark voided it (marks roll back in LIFO order)')
+    let removedFills = 0
+    for (let i = state.entries; i < this.#entries.length; i++) {
+      const entry = this.#entries[i]
+      if (entry instanceof Slot && entry.blocks !== undefined) removedFills++
+    }
+    if (this.#filled - removedFills !== state.filled)
+      throw new Error('A placeholder reserved before this mark was filled after it; rollback cannot undo that')
+    // The ranges from this mark on are covered by the new one.
+    voided.length = kept
+    if (this.#marks > state.id) voided.push({ from: state.id, to: this.#marks })
+    this.#entries.length = state.entries
+    this.#filled = state.filled
     this.#blocks = state.blocks
     this.#chars = state.chars
     this.#cells = state.cells
@@ -318,11 +364,20 @@ export class ResultBuilder implements BlockSink {
     this.#units++
   }
 
-  /** The successful result: blocks in output order (placeholders resolved), their text, stats and warnings. */
+  /**
+   * The successful result: blocks in output order (placeholders resolved), their text, stats and warnings. The result
+   * shares no mutable object with the builder, so later calls do not change it. Throws a plain Error (internal) when
+   * the output counters are out of step with the blocks, which would void the output limits.
+   */
   finish(metadata: Metadata, conversion?: Conversion): ExtractSuccess {
     const blocks: Block[] = []
-    eachBlock(this.#entries, 0, (block) => blocks.push(block))
+    // Copies: setPathSince sets the path of a stored block. Their arrays are never changed in place.
+    eachBlock(this.#entries, 0, (block) => blocks.push({ ...block }))
     const text = blocks.map((block) => block.text).join('\n\n')
+    if (blocks.length !== this.#blocks || text.length !== this.#chars)
+      throw new Error(
+        `The output counters are out of step: ${blocks.length} blocks and ${text.length} characters, counted ${this.#blocks} and ${this.#chars}`,
+      )
     const stats: ExtractSuccess['stats'] = { blocks: blocks.length, chars: text.length }
     if (this.#format === 'pptx') stats.slides = this.#units
     else if (this.#format === 'xlsx') stats.sheets = this.#units
@@ -346,7 +401,8 @@ export class ResultBuilder implements BlockSink {
       stats,
       hidden,
       metadata,
-      warnings: this.#warnings,
+      // Copies: warnUnsupported sums into its warning in place.
+      warnings: this.#warnings.map((warning) => ({ ...warning })),
       version: EXTRACTOR_VERSION,
     }
     if (conversion !== undefined) result.conversion = conversion

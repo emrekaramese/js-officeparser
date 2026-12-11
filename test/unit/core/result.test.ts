@@ -450,3 +450,150 @@ it('the probe sees tables and filled slots, says includeHidden, and ignores warn
   const n = createProbe()
   expect(n.addTable({ rows: [[0]], path: [], source: src })).toBe('stopped') // a number is content
 })
+
+// ── Controller rulings: invariant checks, copies in finish, rollback with warnings and stops ──
+
+it('rollback throws on a stale mark (LIFO order) or a mark of another builder', () => {
+  const b = builder()
+  const m1 = b.mark()
+  b.add(p('a'))
+  const m2 = b.mark()
+  b.add(p('b'))
+  b.rollback(m1)
+  expect(() => b.rollback(m2)).toThrow(/stale/) // the entries are shorter than m2 saw
+  b.add(p('ccc'))
+  b.add(p('d'))
+  expect(() => b.rollback(m2)).toThrow(/stale/) // as long again, but not the entries m2 saw
+  b.rollback(m1) // m1 stays valid, and can be rolled back to again
+  b.rollback(m1)
+  const m3 = b.mark()
+  b.add(p('e'))
+  b.rollback(m3) // a mark taken after the rollback is valid
+  expect(() => builder().rollback(m3)).toThrow(/another builder/)
+  const h = builder()
+  const n1 = h.mark()
+  h.countHidden('shapes')
+  const n2 = h.mark() // the same entries as n1: only the order shows it is stale
+  h.rollback(n1)
+  expect(() => h.rollback(n2)).toThrow(/stale/)
+  expect([b.finish({}).text, h.finish({}).hidden.shapes]).toEqual(['', 0])
+})
+
+it('filling a placeholder reserved before a mark, then rolling back to it, throws at the latest in finish', () => {
+  const b = builder({ limits: { maxOutputChars: 8 } })
+  b.add(p('head'))
+  const s = b.placeholder()
+  const m = b.mark()
+  expect(b.fill(s, [p('xy')])).toBe('added') // 4 + 2 + 2 = 8: the budget is full
+  let err: unknown
+  try {
+    b.rollback(m) // would give back the budget of 'xy' while the slot keeps it
+    b.finish({})
+  } catch (e) {
+    err = e
+  }
+  expect(err).toBeInstanceOf(Error)
+  expect(err).not.toBeInstanceOf(DocError)
+  expect((err as Error).message).toMatch(/placeholder reserved before this mark|out of step/)
+})
+
+it('a placeholder reserved before a mark may be filled when that mark is not rolled back', () => {
+  const b = builder()
+  const s = b.placeholder()
+  const u = b.placeholder()
+  b.fill(u, [p('u')]) // filled before the mark: the mark's rollback keeps it
+  const m = b.mark() // like readSecondary's mark around a part that was read without error
+  b.add(p('y'))
+  expect(b.fill(s, [p('x')])).toBe('added')
+  expect(b.hasBlocksSince(m)).toBe(true)
+  const k = b.mark()
+  b.add(p('z'))
+  b.rollback(k)
+  expect(b.finish({}).text).toBe('x\n\nu\n\ny')
+})
+
+it('finish returns a result that later calls on the builder do not change', () => {
+  const b = builder()
+  b.add(p('a'))
+  const m = b.mark()
+  b.add(p('b'))
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+  const r = b.finish({})
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart', 5) // sums into the builder's own warning
+  b.warnUnsupported('ppt/slides/slide1.xml', 'ole')
+  b.skipPart('ppt/slides/slide2.xml', 'Malformed XML')
+  b.setPathSince(m, ['T'])
+  b.countHidden('shapes')
+  b.add(p('c'))
+  expect(r.warnings).toEqual([
+    {
+      code: 'UNSUPPORTED_CONTENT',
+      message: expect.any(String),
+      part: 'ppt/slides/slide1.xml',
+      kind: 'chart',
+      count: 1,
+    },
+  ])
+  expect(r.blocks.map((x) => [x.text, x.path])).toEqual([
+    ['a', []],
+    ['b', []],
+  ])
+  expect([r.text, r.status, r.stats.blocks, r.hidden.shapes]).toEqual(['a\n\nb', 'ok', 2, 0])
+  const again = b.finish({}) // the builder itself moved on
+  expect(again.warnings.map((w) => w.count)).toEqual([6, 1, undefined])
+  expect(again.blocks.map((x) => x.path)).toEqual([[], ['T'], []])
+})
+
+it('rollback after a stop keeps the stop, its OUTPUT_TRUNCATED warning and partial', () => {
+  const b = builder({ limits: { maxBlocks: 1 } })
+  const m = b.mark()
+  b.add(p('a'))
+  expect(b.add(p('b'))).toBe('stopped')
+  b.rollback(m)
+  expect(b.stopped).toBe(true)
+  expect(b.add(p('c'))).toBe('stopped')
+  const r = b.finish({})
+  expect(r).toMatchObject({ status: 'partial', text: '', blocks: [], hidden: { complete: false } })
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxBlocks' }])
+})
+
+it('rollback keeps UNSUPPORTED_CONTENT and PART_SKIPPED warnings', () => {
+  const b = builder()
+  b.add(p('a'))
+  const m = b.mark()
+  b.add(p('b'))
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart', 2)
+  b.skipPart('ppt/slides/slide2.xml', 'Malformed XML')
+  b.rollback(m)
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart') // still one warning, whose count keeps summing
+  const r = b.finish({})
+  expect(r).toMatchObject({ status: 'partial', text: 'a' })
+  expect(r.warnings).toEqual([
+    {
+      code: 'UNSUPPORTED_CONTENT',
+      message: expect.any(String),
+      part: 'ppt/slides/slide1.xml',
+      kind: 'chart',
+      count: 3,
+    },
+    { code: 'PART_SKIPPED', message: expect.stringContaining('Malformed XML'), part: 'ppt/slides/slide2.xml' },
+  ])
+})
+
+it('fill into an earlier slot is charged to maxOutputChars exactly', () => {
+  // 'title' + '\n\n' + 'after' = 12 characters; the slot's 'xy' then costs 2 + 2 more, 'z' 2 + 1 more.
+  const b = builder({ limits: { maxOutputChars: 16 } })
+  b.add(p('title'))
+  const s = b.placeholder()
+  b.add(p('after'))
+  expect(b.fill(s, [p('xy'), p('z')])).toBe('stopped') // 'xy' reaches 16 exactly; 'z' would make 19
+  const r = b.finish({})
+  expect([r.text, r.text.length, r.stats.chars, r.status]).toEqual(['title\n\nxy\n\nafter', 16, 16, 'partial'])
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
+  const c = builder({ limits: { maxOutputChars: 15 } })
+  c.add(p('title'))
+  const t = c.placeholder()
+  c.add(p('after'))
+  expect(c.fill(t, [p('xy')])).toBe('stopped') // 16 > 15
+  expect(c.finish({}).text).toBe('title\n\nafter')
+})
