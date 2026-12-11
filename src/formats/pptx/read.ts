@@ -1,3 +1,4 @@
+import { DocError } from '../../api/errors'
 import type { Limits, Source } from '../../api/types'
 import { readRelsOrSkip, readSecondary, shownPart } from '../../core/part-policy'
 import { createProbe, type ResultBuilder } from '../../core/result'
@@ -11,9 +12,10 @@ import { type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState 
 
 /**
  * Reads a presentation (spec §8.2): the slides in `p:sldIdLst` order, each numbered by its 1-based position in that
- * list. The presentation part `mainPart` and its rels part are the main part: when either cannot be read, or the
- * presentation's root element is not `p:presentation`, the document is CORRUPT. A slide that cannot be read, or whose
- * root element is not `p:sld`, is skipped with PART_SKIPPED (spec §5.3).
+ * list. The presentation part `mainPart` and its rels part are the main part: when either cannot be read (the rels
+ * part is missing while slides are listed, say), or the presentation's root element is not `p:presentation`, the
+ * document is CORRUPT. A slide that cannot be read, or whose root element is not `p:sld`, is skipped with
+ * PART_SKIPPED (spec §5.3).
  *
  * A `p:sldId` is followed only through an internal relationship of kind `slide`; any other is skipped with a
  * PART_SKIPPED warning on the presentation's rels part. A slide part referenced again is not read again (spec §9).
@@ -27,6 +29,10 @@ import { type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState 
  */
 export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   const ids = await readSlideIds(pkg, mainPart)
+  const relsPart = relsPartFor(mainPart)
+  // Without it no slide can be found: nothing of the deck can be read (spec §5.3).
+  if (ids.length > 0 && !pkg.has(relsPart))
+    throw new DocError('CORRUPT', 'The presentation has no relationships part', { part: relsPart })
   const { opts, scheduler, limits } = pkg.ctx
   const { include } = opts
   const seen = new Set<string>()
@@ -41,7 +47,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     if (rel === undefined || rel.external || rel.kind !== 'slide') {
       const reason =
         id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
-      out.skipPart(relsPartFor(mainPart), reason)
+      out.skipPart(relsPart, reason)
       continue
     }
     const part = rel.target

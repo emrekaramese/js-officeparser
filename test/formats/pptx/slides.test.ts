@@ -372,6 +372,18 @@ it('a corrupt presentation rels part is CORRUPT: it belongs to the main part', a
     error: { code: 'CORRUPT', part: 'ppt/_rels/presentation.xml.rels' },
   })
 })
+it('a missing presentation rels part is CORRUPT when slides are listed: nothing could be read', async () => {
+  const rels = 'ppt/_rels/presentation.xml.rels'
+  const r = await read({ slides: [{ shapes: shape.title('A') }], omit: [rels] })
+  expect(r).toMatchObject({
+    status: 'error',
+    format: 'pptx',
+    error: { code: 'CORRUPT', part: rels, message: 'The presentation has no relationships part' },
+  })
+  // A presentation that lists no slide needs none.
+  const none = asSuccess(await read({ slides: [], omit: [rels] }))
+  expect([none.status, none.warnings]).toEqual(['empty', []])
+})
 it('checks the signal between slides, even when no slide part is read', async () => {
   const controller = new AbortController()
   const reason = new Error('stop')
