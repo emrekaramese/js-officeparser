@@ -2,7 +2,7 @@
 import { resolveOptions } from '../../../src/api/options.ts'
 import { ResultBuilder } from '../../../src/core/result.ts'
 import { normalizeText, tableLine } from '../../../src/text/normalize.ts'
-import { MiB, retainedBytes } from '../../helpers/heap.ts'
+import { MiB, peakBytes, retainedBytes } from '../../helpers/heap.ts'
 
 const src = { format: 'pptx' as const, slide: 1, hidden: false, part: 'slide' as const }
 const SHY = String.fromCharCode(0xad) // soft hyphen, named as the formatter would write its escape literally
@@ -81,4 +81,16 @@ it('the builder holds memory proportional to its output: texts, capped paths and
       return b
     }),
   ).toBeLessThan(16 * MiB)
+})
+
+it('normalizeText and tableLine use about the size of their input and output while they run', () => {
+  // 4 Mi characters with a tab every other one, and a cell with a line break every other one: one pass over the text,
+  // joined from pieces, costs about the 4 MiB result twice; whole-text global replaces kept over 100 MiB live here.
+  const tabs = 'a\tb\t'.repeat(MiB)
+  const lines = 'a\nb\n'.repeat(MiB)
+  let text = ''
+  expect(peakBytes(() => (text = normalizeText(tabs)))).toBeLessThan(24 * MiB)
+  expect(text === `${'a b '.repeat(MiB - 1)}a b`).toBe(true)
+  expect(peakBytes(() => (text = tableLine([lines, 'x'])))).toBeLessThan(24 * MiB)
+  expect(text === `${'a b '.repeat(MiB - 1)}a b | x`).toBe(true)
 })
