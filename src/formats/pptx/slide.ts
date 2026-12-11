@@ -26,6 +26,8 @@ export interface SlideCtx {
   readonly include: ResolvedOptions['include']
   /** Per extraction: the keys (see partKey) of the parts read so far: slides, notes, SmartArt data and drawings. */
   readonly seen: Set<string>
+  /** Per extraction: the keys (see partKey) of the notes slides read into a probe for an excluded hidden slide. */
+  readonly probed: Set<string>
 }
 
 /** What readSlide learns while it reads; filled even when reading fails or stops, so the caller can read it. */

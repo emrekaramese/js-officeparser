@@ -348,7 +348,13 @@ describe('readSlide', () => {
     const state: SlideState = { hidden: false, title: undefined, footers: [], probeFound: false }
     let stopped = false
     try {
-      await readSlide(pkg, 'ppt/slides/slide1.xml', { slide: 1, include: c.opts.include, seen: new Set() }, out, state)
+      await readSlide(
+        pkg,
+        'ppt/slides/slide1.xml',
+        { slide: 1, include: c.opts.include, seen: new Set(), probed: new Set() },
+        out,
+        state,
+      )
     } catch (err) {
       if (!(err instanceof StopReading)) throw err
       stopped = true

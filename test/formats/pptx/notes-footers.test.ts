@@ -1,6 +1,7 @@
+import { readPptx } from '../../../src/formats/pptx/read.ts'
 import { asSuccess } from '../../helpers/common.ts'
-import { type PptxSpec, REL, shape } from '../../helpers/pptx.ts'
-import { readDeck } from '../../helpers/read.ts'
+import { buildPptx, type PptxSpec, REL, shape } from '../../helpers/pptx.ts'
+import { extractWith, readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
 
@@ -308,6 +309,55 @@ it('notes probed for an excluded hidden slide are left to a later slide that sha
   // Included, the hidden slide reads them for real and claims them: the visible slide does not read them again.
   const all = asSuccess(await read(spec, { include: { hidden: true } }))
   expect([all.status, all.text, all.stats.slides, all.hidden.slides]).toEqual(['ok', 'ortak\n\nB', 2, 1])
+})
+it('text-free excluded hidden slides that share notes count once, as when included', async () => {
+  const notesPart = 'ppt/notesSlides/notesSlide1.xml'
+  const spec: PptxSpec = {
+    slides: [
+      { shapes: '', notes: shape.ph('body', 'ortak'), notesPart, show: '0' },
+      { shapes: '', notesPart, show: '0' },
+    ],
+  }
+  // The first probe finds the notes' text; the second does not probe the same part again.
+  const off = asSuccess(await read(spec))
+  expect([off.status, off.text, off.hidden.slides]).toEqual(['empty', '', 1])
+  // Included, the first slide reads them and claims them; the second has nothing (spec §8.6: same count).
+  const on = asSuccess(await read(spec, { include: { hidden: true } }))
+  expect([on.status, on.text, on.hidden.slides]).toEqual(['ok', 'ortak', 1])
+})
+it('a notes part shared by excluded hidden slides is parsed once', async () => {
+  const notesPart = 'ppt/notesSlides/notesSlide1.xml'
+  const spec: PptxSpec = {
+    slides: [
+      { shapes: '', notes: shape.ph('body', 'ortak'), notesPart, show: '0' },
+      { shapes: '', notesPart, show: '0' },
+      { shapes: '', notesPart, show: '0' },
+    ],
+  }
+  const parsed: string[] = []
+  const r = asSuccess(
+    await extractWith(
+      {
+        pptx: (pkg, mainPart, out) => {
+          const parse = pkg.parse.bind(pkg)
+          vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
+            parsed.push(part)
+            return parse(part, handler)
+          })
+          return readPptx(pkg, mainPart, out)
+        },
+      },
+      buildPptx(spec),
+    ),
+  )
+  expect(parsed).toEqual([
+    'ppt/presentation.xml',
+    'ppt/slides/slide1.xml',
+    notesPart,
+    'ppt/slides/slide2.xml',
+    'ppt/slides/slide3.xml',
+  ])
+  expect([r.status, r.hidden.slides]).toEqual(['empty', 1])
 })
 it('include.notes false opens neither the notes part nor the slide rels', async () => {
   const off = { include: { notes: false } }
