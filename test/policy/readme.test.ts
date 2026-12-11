@@ -87,6 +87,20 @@ describe('README and types: the order of the blocks', () => {
   })
 })
 
+describe('README: Install', () => {
+  // Spec §13: the README gives the install size. npm pack reports it (unpacked size and file count); size-limit gives
+  // what a bundle adds. The changelog the README points to ships in the package.
+  it('states the install size, the bundle sizes and links the changelog, which the package ships', () => {
+    const install = README.split(/^## /m).find((s) => s.startsWith('Install\n'))
+    expect(install).toMatch(/\b\d+(\.\d+)? kB unpacked, in \d+ files\b/)
+    expect(install).toMatch(/\| `js-officeparser` +\| \d+\.\d\d kB \|/)
+    expect(install).toMatch(/\| `js-officeparser\/pptx` +\| \d+\.\d\d kB \|/)
+    expect(README).toMatch(/\[changelog\]\(CHANGELOG\.md\)/)
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+    expect(pkg.files).toEqual(['dist', 'CHANGELOG.md'])
+  })
+})
+
 describe('CHANGELOG', () => {
   it('claims the convert hook only for the formats whose converted file the root entry reads', async () => {
     const targets: Array<[string, Uint8Array]> = [

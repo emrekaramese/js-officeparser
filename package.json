@@ -73,7 +73,8 @@
   },
   "packageManager": "pnpm@12.26.0",
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "node scripts/require-node24.mjs && tsdown",

@@ -34,15 +34,17 @@ npm install js-officeparser
 
 Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`.
 
-The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Measured with
-size-limit for 2.0.0-alpha.0 (ESM, minified and gzipped):
+The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed,
+2.0.0-alpha.0 takes 528.4 kB unpacked, in 17 files (a 156.9 kB download), as `npm pack` reports: both builds,
+unminified and with their types, the command-line tool, this README and the changelog. What an import adds to a
+bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 25.56 kB |
-| `js-officeparser/pptx` | 25.36 kB |
+| `js-officeparser`      | 27.18 kB |
+| `js-officeparser/pptx` | 26.97 kB |
 
-The command-line tool adds 1.81 kB on top of the root entry. On Node.js, version 22.12 or later is required.
+The command-line tool adds 2.08 kB on top of the root entry. On Node.js, version 22.12 or later is required.
 
 ## Quick start
 
@@ -151,7 +153,7 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   [Known limitations](#known-limitations)). Each block has a `kind` (`'heading'`, `'paragraph'`, `'list-item'` or
   `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
-  - Slide footers come after the last slide, once for each distinct text, with `part: 'footer'`.
+  - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line and the cells are joined with `' | '`.
@@ -168,8 +170,8 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   - The list may grow in minor releases.
 - **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. It stays 1 through the 2.0.0 prereleases.
   From 2.0.0 on, a release that changes the output for a document is at least a minor release: it raises
-  `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases never change the
-  output.
+  `EXTRACTOR_VERSION` and lists the change under "Output changes" in the [changelog](CHANGELOG.md). Patch releases
+  never change the output.
 
 The result never contains the options or hooks you passed, so it can be logged or returned from an API without
 exposing them.
