@@ -1,5 +1,5 @@
 import type { ExtractOptions, ExtractResult, HiddenKind, HiddenSummary, Warning } from '../api/types'
-import { EXTRACTOR_VERSION, extract } from '../index'
+import { extract } from '../index'
 
 // The js-officeparser command (spec §6, CLI). It reads the file itself and hands its bytes to the root extract; the
 // file name never decides the format. stdout carries only the text or the JSON result, so it can be piped; warnings,
@@ -11,6 +11,8 @@ export interface CliIo {
   stderr(s: string): void
   readFile(path: string): Promise<Uint8Array>
   readStdin(): Promise<Uint8Array>
+  /** The npm package version (package.json `version`), for --version; not the result's `version` field. */
+  readVersion(): Promise<string>
 }
 
 /** Exit codes (spec §6, CLI): success (ok, partial or empty), a document error, a usage error, a read error. */
@@ -32,7 +34,7 @@ DOCX and XLSX arrive in later 2.0 pre-releases; the options for them are already
   --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)
   --on-output-limit=error  fail instead of truncating when an output limit is reached
   -h, --help               print this help
-  --version                print the version (the result's version field)
+  --version                print the package version
 
 Exit codes: 0 success, 1 document error, 2 usage or I/O error.
 `
@@ -69,7 +71,14 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
     return EXIT_OK
   }
   if (command.action === 'version') {
-    io.stdout(`${EXTRACTOR_VERSION}\n`)
+    let version: string
+    try {
+      version = await io.readVersion()
+    } catch (err) {
+      io.stderr(`error: cannot read the version: ${oneLine(messageOf(err))}\n`)
+      return EXIT_IO
+    }
+    io.stdout(`${version}\n`)
     return EXIT_OK
   }
   let bytes: Uint8Array

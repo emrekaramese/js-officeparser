@@ -30,6 +30,7 @@ async function cli(maxInputBytes: number, sizes: readonly number[]) {
     },
     readFile: () => readBounded(split(deck, sizes), maxInputBytes),
     readStdin: () => readBounded(split(deck, sizes), maxInputBytes),
+    readVersion: async () => '0.0.0',
   }
   const code = await runCli(['a.pptx'], io, { limits: { maxInputBytes } })
   return { code, out }

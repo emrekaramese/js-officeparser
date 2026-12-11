@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createReadStream } from 'node:fs'
+import { packageVersion } from './cli/package-version'
 import { readBounded } from './cli/read-bounded'
 import { type CliIo, runCli } from './cli/run'
 
@@ -15,6 +16,8 @@ const io: CliIo = {
   },
   readFile: (path) => readBounded(createReadStream(path)),
   readStdin: () => readBounded(process.stdin),
+  // This file is dist/cli.js once built: package.json is one level up, in the repository and in the packed tarball.
+  readVersion: () => packageVersion(import.meta.url),
 }
 
 // A pipe's reader may stop early (`| head`): the rest of the output is dropped quietly rather than crashing with a

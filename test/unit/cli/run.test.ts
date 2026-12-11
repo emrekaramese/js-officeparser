@@ -1,7 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { packageVersion } from '../../../src/cli/package-version.ts'
 import { runCli } from '../../../src/cli/run.ts'
 import { EXTRACTOR_VERSION } from '../../../src/index.ts'
 import { enc } from '../../helpers/common.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
+
+/** The bin's URL here, as src/cli.ts passes import.meta.url; once built it is dist/cli.js, one level below package.json too. */
+const CLI_ENTRY = new URL('../../../src/cli.ts', import.meta.url)
+/** The `version` of this repository's package.json, read independently of the code under test. */
+const PACKAGE_VERSION: string = JSON.parse(
+  readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
+).version
 
 const io = (files: Record<string, Uint8Array> = {}) => {
   const out = { stdout: '', stderr: '' }
@@ -22,6 +31,7 @@ const io = (files: Record<string, Uint8Array> = {}) => {
         if (!files['-']) throw new Error('no stdin in this test')
         return files['-']
       },
+      readVersion: () => packageVersion(CLI_ENTRY),
     },
   }
 }
@@ -123,7 +133,7 @@ it('the usage claims only PPTX and says which format each DOCX or XLSX option ap
   expect(text).toContain('\n  --no-notes               leave out PPTX speaker notes\n')
   expect(text).toContain('\n  --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)\n')
   expect(text).toContain('\n  -h, --help               print this help\n')
-  expect(text).toContain("\n  --version                print the version (the result's version field)\n")
+  expect(text).toContain('\n  --version                print the package version\n')
 })
 it('--help and -h print the usage on stdout and exit 0, with or without a file', async () => {
   const text = await usage()
@@ -136,15 +146,36 @@ it('--help and -h print the usage on stdout and exit 0, with or without a file',
     expect(x.out).toEqual({ stdout: text, stderr: '' })
   }
 })
-it('--version prints the version of the result (EXTRACTOR_VERSION) and exits 0, with or without a file', async () => {
+it('--version prints the package.json version, not EXTRACTOR_VERSION, and exits 0, with or without a file', async () => {
+  expect(PACKAGE_VERSION).toMatch(/^\d+\.\d+\.\d+/)
   const json = io({ 'a.pptx': deck })
   expect(await runCli(['a.pptx', '--json'], json.io)).toBe(0)
   expect(JSON.parse(json.out.stdout).version).toBe(EXTRACTOR_VERSION)
+  expect(PACKAGE_VERSION).not.toBe(String(EXTRACTOR_VERSION))
   for (const argv of [['--version'], ['a.pptx', '--version'], ['--json', '--version']]) {
     const x = io({ 'a.pptx': deck })
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(0)
-    expect(x.out).toEqual({ stdout: `${EXTRACTOR_VERSION}\n`, stderr: '' })
+    expect(x.out).toEqual({ stdout: `${PACKAGE_VERSION}\n`, stderr: '' })
   }
+})
+it('packageVersion reads the package.json one level above the bin: dist/cli.js in the tarball, src/cli.ts here', async () => {
+  expect(await packageVersion(new URL('../../../dist/cli.js', import.meta.url))).toBe(PACKAGE_VERSION)
+  expect(await packageVersion(CLI_ENTRY)).toBe(PACKAGE_VERSION)
+  expect(await packageVersion(CLI_ENTRY.href)).toBe(PACKAGE_VERSION)
+  // Relative to the bin, not to the working directory: another package's dist/ gives that package's version.
+  const vitest = new URL('../../../node_modules/vitest/', import.meta.url)
+  const vitestVersion = JSON.parse(readFileSync(new URL('package.json', vitest), 'utf8')).version
+  expect(vitestVersion).not.toBe(PACKAGE_VERSION)
+  expect(await packageVersion(new URL('dist/cli.js', vitest))).toBe(vitestVersion)
+})
+it('--version exits 2 with one error line when package.json cannot be read', async () => {
+  const x = io()
+  x.io.readVersion = () => packageVersion(new URL('no-such-package/dist/cli.js', import.meta.url))
+  expect(await runCli(['--version'], x.io)).toBe(2)
+  expect(x.out.stdout).toBe('')
+  expect(x.out.stderr).toMatch(
+    /^error: cannot read the version: ENOENT[^\n]*no-such-package[^\n]*package\.json[^\n]*\n$/,
+  )
 })
 it('an invalid argument wins over --help and --version', async () => {
   const text = await usage()
