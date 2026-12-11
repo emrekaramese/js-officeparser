@@ -35,7 +35,7 @@ npm install js-officeparser
 Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed,
-2.0.0-alpha.0 takes 559.6 kB unpacked, in 17 files (a 166.2 kB download), as `npm pack` reports: both builds,
+2.0.0-alpha.0 takes 560.4 kB unpacked, in 17 files (a 166.5 kB download), as `npm pack` reports: both builds,
 unminified and with their types, the command-line tool, this README and the changelog. What an import adds to a
 bundle, measured with size-limit (ESM, minified and gzipped):
 
@@ -44,7 +44,7 @@ bundle, measured with size-limit (ESM, minified and gzipped):
 | `js-officeparser`      | 28.69 kB |
 | `js-officeparser/pptx` | 28.46 kB |
 
-The command-line tool adds 2.08 kB on top of the root entry. On Node.js, version 22.12 or later is required.
+The command-line tool adds 2.15 kB on top of the root entry. On Node.js, version 22.12 or later is required.
 
 ## Quick start
 
@@ -507,7 +507,8 @@ js-officeparser --help | --version
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr.
 - **Exit codes.** `0` when the file was read (status `ok`, `partial` or `empty`), `1` for a document error, and `2`
-  for a usage error or a file that cannot be read.
+  for a usage error, a file that cannot be read or output that cannot be written. A failed write ends the output
+  with one error line. When a pipe's reader stops early (`| head`), the rest is dropped quietly.
 - **Limits.** The default limits apply.
 
 ## License
