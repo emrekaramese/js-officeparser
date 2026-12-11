@@ -13,3 +13,51 @@ export function detach(s: string): string {
   // Slicing the concatenation flattens it into a new string of s.length + 1 characters; the result is a view of that.
   return s.length < MIN_VIEW_LENGTH ? s : ` ${s}`.slice(1)
 }
+
+/** The number of pieces a StringJoiner joins into one string at a time. */
+const JOIN_BATCH = 1024
+
+/**
+ * Builds one string from many appended pieces without the rope that `+=` makes: V8 allocates a 32-byte node for each
+ * concatenation of 13 or more characters, so a text joined from many tiny pieces (a reference or a run of text between
+ * comments each) would hold several times its length (spec §5.2 memory model). The pieces are kept in an array and
+ * joined into one flat string every 1,024 pieces; `take` joins those once. The memory held is about the text's length,
+ * however small the pieces are.
+ */
+export class StringJoiner {
+  /** The pieces appended since the last batch was joined. */
+  private pieces: string[] = []
+  /** The earlier pieces, joined 1,024 at a time, in order. */
+  private batches: string[] = []
+  private size = 0
+
+  /** The number of UTF-16 code units appended since the last `take`. */
+  get length(): number {
+    return this.size
+  }
+
+  append(s: string): void {
+    if (s === '') return
+    this.size += s.length
+    const pieces = this.pieces
+    pieces.push(s)
+    if (pieces.length === JOIN_BATCH) {
+      this.batches.push(pieces.join(''))
+      this.pieces = []
+    }
+  }
+
+  /**
+   * Returns the text appended since the last `take` and starts again empty. The text is a new flat string, except
+   * when there was a single piece: that piece is returned as it was given.
+   */
+  take(): string {
+    const { pieces, batches } = this
+    this.pieces = []
+    this.batches = []
+    this.size = 0
+    if (batches.length === 0) return pieces.join('')
+    if (pieces.length > 0) batches.push(pieces.join(''))
+    return batches.join('')
+  }
+}

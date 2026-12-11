@@ -1,4 +1,4 @@
-import { setFlagsFromString } from 'node:v8'
+import { GCProfiler, setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 
 // Node only: makes the garbage collector callable in-process (a new context gets `gc` once the flag is set).
@@ -16,6 +16,24 @@ export function retainedBytes(): number {
   gc()
   const { heapUsed, external } = process.memoryUsage()
   return heapUsed + external
+}
+
+/**
+ * The most JS heap still in use after a garbage collection while `fn` runs, or after the full one right after it,
+ * above what was in use after a full collection before it: about what a heap limit must hold for `fn` (memory that a
+ * collection could not free). Garbage that the collections free, such as the many small strings a parser drops, does
+ * not count, so the measure does not depend on when they happen to run.
+ */
+export function peakBytes(fn: () => void): number {
+  retainedBytes()
+  const base = process.memoryUsage().heapUsed
+  const profiler = new GCProfiler()
+  profiler.start()
+  fn()
+  retainedBytes()
+  let peak = base
+  for (const { afterGC } of profiler.stop().statistics) peak = Math.max(peak, afterGC.heapStatistics.usedHeapSize)
+  return peak - base
 }
 
 /** A new, flat string of `length` copies of one ASCII letter picked by `i`. */

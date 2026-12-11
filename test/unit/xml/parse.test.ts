@@ -3,8 +3,8 @@ import { resolveOptions } from '../../../src/api/options.ts'
 import { createCtx } from '../../../src/core/context.ts'
 import { canonicalNs, isKnownNs, NS } from '../../../src/xml/namespaces.ts'
 import { parseXml, unexpectedRoot, type XmlHandler } from '../../../src/xml/parse.ts'
-import { XmlSyntaxError } from '../../../src/xml/tokenizer.ts'
-import { MiB, retainedBytes } from '../../helpers/heap.ts'
+import { XmlSyntaxError, XmlTokenizer } from '../../../src/xml/tokenizer.ts'
+import { MiB, peakBytes, retainedBytes } from '../../helpers/heap.ts'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
@@ -100,6 +100,17 @@ it('merges adjacent text and maps syntax errors to CORRUPT with part', async () 
   expect(await run(`<p:a ${P}>x<![CDATA[y]]>z</p:a>`)).toBe('+p:a "xyz" -a')
   await expect(run('<a:b/>')).rejects.toMatchObject({ code: 'CORRUPT', part: 'x.xml' })
 })
+it('sends text joined from many pieces in consecutive pieces of 16 Ki characters, never holding it whole', async () => {
+  const pieces: string[] = []
+  const handler: XmlHandler = { start: () => {}, end: () => {}, text: (t) => pieces.push(t) }
+  async function* one() {
+    // One text piece per reference and per run of text between them.
+    yield enc(`<p:a ${P}><p:t>${'a&lt;'.repeat(50_000)}</p:t><p:t>b</p:t></p:a>`)
+  }
+  await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+  expect(pieces.map((p) => p.length)).toEqual([...Array(6).fill(16_384), 1_696, 1])
+  expect(pieces.join('')).toBe(`${'a<'.repeat(50_000)}b`)
+})
 
 describe('namespace table', () => {
   it('maps Transitional and Strict URIs to one key and leaves unknown URIs as they are', () => {
@@ -174,6 +185,18 @@ describe('namespace resolution', () => {
     })
     expect(err).not.toHaveProperty('format')
   })
+  it('accepts 4,096 attributes in a start tag, namespace declarations included, and rejects one more', async () => {
+    const attrs = (n: number) => Array.from({ length: n }, (_, i) => ` a${i}=""`).join('')
+    // P and MC are two declarations.
+    expect(await run(`<p:a ${P} ${MC}${attrs(4_094)}/>`)).toBe('+p:a -a')
+    const err = await caught(run(`<p:a ${P} ${MC}${attrs(4_095)}/>`))
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({
+      code: 'CORRUPT',
+      part: 'x.xml',
+      message: 'Malformed XML in x.xml: <p:a> has more than 4096 attributes',
+    })
+  })
   it('checks attribute collisions after resolution in a tag with many attributes', async () => {
     const many = Array.from({ length: 20 }, (_, i) => `p:a${i}="${i}"`).join(' ')
     const Q = 'xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main"'
@@ -213,6 +236,16 @@ describe('markup compatibility', () => {
         `<p:a ${P} ${MC}><p:b xmlns:z="urn:zz" mc:Ignorable="z"><z:c>gone</z:c></p:b><p:d xmlns:z="urn:zz"><z:c>kept</z:c></p:d></p:a>`,
       ),
     ).toBe('+p:a +p:b -b +p:d +urn:zz:c "kept" -c -d -a')
+  })
+  it('counts a namespace once per element however often its Ignorable names it', async () => {
+    // Two prefixes for one namespace, repeated: closing the inner element leaves the outer one's Ignorable in force,
+    // and closing that ends it.
+    const Z = 'xmlns:z="urn:zz" xmlns:y="urn:zz"'
+    expect(
+      await run(
+        `<p:a ${P} ${MC}><p:b ${Z} mc:Ignorable=" z\ty\r\nz "><p:c mc:Ignorable="z y z y"><z:x>gone</z:x></p:c><y:x>gone</y:x></p:b><p:d ${Z}><z:x>kept</z:x></p:d></p:a>`,
+      ),
+    ).toBe('+p:a +p:b +p:c -c -b +p:d +urn:zz:x "kept" -x -d -a')
   })
   it('never ignores known namespaces, whatever prefix they use', async () => {
     expect(await run(`<p:a ${P} ${MC} ${PS} mc:Ignorable="q p mc"><q:b>kept</q:b></p:a>`)).toBe(
@@ -526,6 +559,128 @@ describe('string ownership (Node)', () => {
       ...['-', 'sld'],
     ])
     expect(open).toBeLessThan(16 * MiB)
+  })
+})
+
+describe('memory (Node)', () => {
+  const CHUNK = 64 * 1024
+  /**
+   * Parses `head`, then `unit` repeated over 8 MiB in chunks of 64 KiB, then `tail`, with a handler that keeps only
+   * what it is told of the text: its length, the characters in it and the longest piece. Returns that, the events and
+   * the memory retained before `tail` is read, or when the element named `at` starts.
+   */
+  const parseRepeated = async (head: string, unit: string, tail: string, at?: string) => {
+    const chunk = enc(unit.repeat(CHUNK / unit.length))
+    const ev: string[] = []
+    const chars = new Set<string>()
+    let length = 0
+    let longest = 0
+    const handler: XmlHandler = {
+      start: (n) => {
+        ev.push(`+${n.local}`)
+        if (n.local === at) open = retainedBytes() - base
+      },
+      end: (n) => ev.push(`-${n.local}`),
+      text: (t) => {
+        length += t.length
+        longest = Math.max(longest, t.length)
+        for (const c of new Set(t)) chars.add(c)
+      },
+    }
+    const base = retainedBytes()
+    let open = 0
+    async function* gen() {
+      yield enc(head)
+      for (let i = 0; i < (8 * MiB) / CHUNK; i++) yield chunk
+      if (at === undefined) open = retainedBytes() - base
+      yield enc(tail)
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    return { events: ev.join(' '), chars: [...chars].join(''), length, longest, open }
+  }
+
+  it('holds text joined from many references or split by comments at about its length', async () => {
+    // Joined with `+=`, each piece would cost a 32-byte string node until the end tag: 64 MiB and 32 MiB here.
+    const refs = await parseRepeated(`<p:t ${P}>`, '&lt;', '</p:t>')
+    expect(refs.open).toBeLessThan(8 * MiB)
+    expect(refs).toMatchObject({ events: '+t -t', chars: '<', length: 2 * MiB, longest: 16 * 1024 })
+    const comments = await parseRepeated(`<p:t ${P}>`, 'x<!---->', '</p:t>')
+    expect(comments.open).toBeLessThan(8 * MiB)
+    expect(comments).toMatchObject({ events: '+t -t', chars: 'x', length: MiB })
+  })
+  it('holds an attribute value joined from many references at about its length', async () => {
+    let value = ''
+    let held = 0
+    const base = retainedBytes()
+    const chunk = enc('&lt;'.repeat(CHUNK / 4))
+    async function* gen() {
+      yield enc(`<p:sld ${P}><p:x v="`)
+      for (let i = 0; i < (8 * MiB) / CHUNK; i++) yield chunk
+      yield enc('"/></p:sld>')
+    }
+    const handler: XmlHandler = {
+      start: (n, a) => {
+        if (n.local !== 'x') return
+        // The tag (8 MiB) and the value are alive here; joined with `+=`, the value would add 32 bytes a reference.
+        held = retainedBytes() - base
+        value = a.get('v') ?? ''
+      },
+      end: () => {},
+      text: () => {},
+    }
+    await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(value === '<'.repeat(2 * MiB)).toBe(true)
+    expect(held).toBeLessThan(24 * MiB)
+  })
+  it('expands an attribute value full of characters to replace within a few times its size', () => {
+    // A global replace over the whole value kept a record per match until it ended: about 25 bytes a tab or control
+    // character, 200 MiB here.
+    for (const unit of ['\t', '\x01', 'a&amp;\r\n']) {
+      const tag = `<a v="${unit.repeat((8 * MiB) / unit.length)}"/>`
+      let length = 0
+      const tokenizer = new XmlTokenizer(
+        { open: (_, a) => (length = a[0]?.value.length ?? 0), close() {}, text() {} },
+        8,
+      )
+      expect(
+        peakBytes(() => {
+          tokenizer.write(tag)
+          tokenizer.end()
+        }),
+        JSON.stringify(unit),
+      ).toBeLessThan(40 * MiB)
+      expect(length).toBeGreaterThan(0)
+    }
+  })
+  it('holds an mc:Ignorable value that repeats one prefix at about nothing while its element is open', async () => {
+    // One array slot per listed prefix, kept until the element ends, would hold about 32 MiB here.
+    const { events, open } = await parseRepeated(
+      `<p:sld ${P} ${MC} xmlns:z="urn:zz"><p:g mc:Ignorable="`,
+      'z ',
+      '"><p:x/><z:y>gone</z:y></p:g></p:sld>',
+      'x',
+    )
+    expect(open).toBeLessThan(8 * MiB)
+    expect(events).toBe('+sld +g +x -x -g -sld')
+  })
+  it('keeps no input alive through the message of an error, however long the tag it quotes', async () => {
+    // An element with an undeclared prefix, quoted in the message, and a 32 MiB attribute value in chunks of 1 MiB.
+    const filler = new Uint8Array(MiB).fill(0x78)
+    async function* gen() {
+      yield enc('<undeclaredprefix:element v="')
+      for (let i = 0; i < 32; i++) yield filler
+      yield enc('"/>')
+    }
+    const base = retainedBytes()
+    const err = await caught(
+      parseXml(gen(), { start() {}, end() {}, text() {} }, createCtx(resolveOptions({})), 'x.xml'),
+    )
+    const held = retainedBytes() - base
+    expect(err).toMatchObject({
+      code: 'CORRUPT',
+      message: 'Malformed XML in x.xml: Undeclared namespace prefix in "undeclaredprefix:element"',
+    })
+    expect(held).toBeLessThan(4 * MiB)
   })
 })
 

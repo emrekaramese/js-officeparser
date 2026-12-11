@@ -1,5 +1,5 @@
 import { DocError } from '../api/errors'
-import { detach } from '../core/strings'
+import { detach, StringJoiner } from '../core/strings'
 
 /** An attribute as written in a start tag: its qualified name and its value with references expanded. */
 export interface RawAttr {
@@ -44,6 +44,7 @@ const SPACE = 0x20
 const BANG = 0x21
 const QUOT = 0x22
 const HASH = 0x23
+const AMPERSAND = 0x26
 const APOS = 0x27
 const SLASH = 0x2f
 const SEMICOLON = 0x3b
@@ -65,6 +66,12 @@ const PROGRESS_INTERVAL = 65_536
 const MAX_REFERENCE_LENGTH = 12
 /** A start tag with this many attributes checks duplicates with a Set rather than a scan, to stay linear. */
 const DUPLICATE_SET_THRESHOLD = 8
+/**
+ * The most attributes a start tag may have, namespace declarations included. All of a tag's attributes are read at
+ * once and each costs several objects, so a tag of many tiny attributes would hold many times its size (spec §5.2
+ * memory model, Annex A3); Office writes a few dozen at most.
+ */
+const MAX_ATTRIBUTES = 4096
 const MAX_CODE_POINT = 0x10ffff
 const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd)
 /** The longest piece of the document quoted in an error message. */
@@ -73,9 +80,6 @@ const MAX_QUOTED = 40
 // Characters XML 1.0 forbids (§2.2) plus NUL. With the u flag the surrogate range matches lone surrogates only.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
 const INVALID_CHARS = /[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
-// The same set plus the tab, line feed and carriage return that attribute value normalization turns into spaces.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
-const ATTRIBUTE_CHARS = /[\0-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
 const DECIMAL_DIGITS = /^[0-9]{1,8}$/
 const HEX_DIGITS = /^[0-9A-Fa-f]{1,8}$/
 
@@ -98,7 +102,8 @@ const ASCII_NAME = asciiNameTable()
  * - Only the entities `amp`, `lt`, `gt`, `quot`, `apos` and character references are expanded. DOCTYPE (and any
  *   other markup declaration), an unknown entity, or a malformed or out-of-range character reference throws.
  * - Attribute values may use either quote, with whitespace around `=`; a literal tab, line feed or carriage return
- *   in a value becomes a space. A duplicate attribute or a `<` in a value throws.
+ *   in a value becomes a space. A duplicate attribute, a `<` in a value or more than 4,096 attributes in a start tag
+ *   (namespace declarations included) throws.
  * - Characters XML 1.0 forbids and lone surrogates become U+FFFD; NUL is dropped, also outside the root element.
  * - Mismatched or unclosed elements, a missing or second root element, and non-whitespace text or references outside
  *   the root element throw.
@@ -302,6 +307,8 @@ export class XmlTokenizer {
         break
       }
       if (p === afterPrevious) throw new XmlSyntaxError(`Missing whitespace before an attribute in <${clip(qname)}>`)
+      if (attrs.length === MAX_ATTRIBUTES)
+        throw new XmlSyntaxError(`<${clip(qname)}> has more than ${MAX_ATTRIBUTES} attributes`)
       const attrNameEnd = scanName(t, p, end)
       const name = t.slice(p, attrNameEnd)
       p = skipSpace(t, attrNameEnd, end)
@@ -394,22 +401,46 @@ export class XmlTokenizer {
   }
 }
 
-/** Expands the references in an attribute value and normalizes its literal whitespace (XML 1.0 §3.3.3). */
+/**
+ * Expands the references in an attribute value and normalizes its literal whitespace (XML 1.0 §3.3.3): a literal tab,
+ * line feed or carriage return becomes a space, a character XML 1.0 forbids or a lone surrogate becomes U+FFFD, and
+ * NUL is dropped. A character reference adds its character as is: `&#10;` stays a line feed.
+ *
+ * One pass over the value: the runs between the characters it changes are joined with a StringJoiner, so neither a
+ * reference nor a replaced character costs memory of its own (spec §5.2 memory model); a value it does not change is
+ * returned as it is.
+ */
 function attributeValue(raw: string): string {
-  let amp = raw.indexOf('&')
-  if (amp === -1) return raw.replace(ATTRIBUTE_CHARS, replaceAttributeChar)
-  let out = ''
+  let out: StringJoiner | undefined
+  /** Where the run not appended yet starts. */
   let from = 0
-  while (amp !== -1) {
-    out += raw.slice(from, amp).replace(ATTRIBUTE_CHARS, replaceAttributeChar)
-    const semicolon = findSemicolon(raw, amp)
-    if (semicolon === -1) throw malformedReference(raw, amp)
-    // A character reference adds its character as is: `&#10;` stays a line feed.
-    out += decodeReference(raw.slice(amp + 1, semicolon))
-    from = semicolon + 1
-    amp = raw.indexOf('&', from)
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i)
+    if ((c >= SPACE && c < 0xd800 && c !== AMPERSAND) || (c >= 0xe000 && c <= 0xfffd)) continue
+    let replacement = REPLACEMENT_CHARACTER
+    let next = i + 1
+    if (c === AMPERSAND) {
+      const semicolon = findSemicolon(raw, i)
+      if (semicolon === -1) throw malformedReference(raw, i)
+      replacement = decodeReference(raw.slice(i + 1, semicolon))
+      next = semicolon + 1
+    } else if (c === TAB || c === LF || c === CR) {
+      replacement = ' '
+    } else if (c === 0) {
+      replacement = ''
+    } else if (isHighSurrogate(c) && isLowSurrogate(raw.charCodeAt(i + 1))) {
+      i++ // a surrogate pair is kept
+      continue
+    }
+    out ??= new StringJoiner()
+    out.append(raw.slice(from, i))
+    out.append(replacement)
+    from = next
+    i = next - 1
   }
-  return out + raw.slice(from).replace(ATTRIBUTE_CHARS, replaceAttributeChar)
+  if (out === undefined) return raw
+  out.append(raw.slice(from))
+  return out.take()
 }
 
 /** The text of the reference `&name;`: '' for NUL, U+FFFD for a character XML 1.0 forbids. */
@@ -490,6 +521,10 @@ function isHighSurrogate(c: number): boolean {
   return c >= 0xd800 && c <= 0xdbff
 }
 
+function isLowSurrogate(c: number): boolean {
+  return c >= 0xdc00 && c <= 0xdfff
+}
+
 /** XML 1.0 §2.2 Char, for a code point at most U+10FFFF. */
 function isXmlChar(c: number): boolean {
   return (
@@ -501,14 +536,13 @@ function replaceInvalid(c: string): string {
   return c === '\0' ? '' : REPLACEMENT_CHARACTER
 }
 
-function replaceAttributeChar(c: string): string {
-  if (c === '\t' || c === '\n' || c === '\r') return ' '
-  return replaceInvalid(c)
-}
-
-/** `s`, shortened for quoting in an error message. */
+/**
+ * `s`, shortened for quoting in an error message. The result owns its memory (`detach`): a message can live as long as
+ * the caller keeps the result it ends up in, and a name cut from the input would keep the whole decoded chunk or the
+ * whole tag alive.
+ */
 export function clip(s: string): string {
-  return s.length > MAX_QUOTED ? `${s.slice(0, MAX_QUOTED)}…` : s
+  return detach(s.length > MAX_QUOTED ? `${s.slice(0, MAX_QUOTED)}…` : s)
 }
 
 function asciiNameTable(): Uint8Array {

@@ -75,6 +75,38 @@ it('A3: the output budget stops the reading: the rest of a 7 MB part is never in
   expect(r.warnings).toEqual([expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxBlocks' })])
 })
 
+it('A3: a long text, which the parser sends in pieces of 16 Ki characters, reads whole in every reader', async () => {
+  // Written as 'a&lt;' 50,000 times: a piece per letter and per reference, which the parser joins and sends on in
+  // pieces of 16 Ki characters, so that it never holds a long text whole. Each reader joins the pieces again.
+  const long = 'a<'.repeat(50_000)
+  const written = 'a&lt;'.repeat(50_000)
+  const M = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+  const equation = shape
+    .textBox([''])
+    .replace(
+      /<a:p>.*<\/a:p>/,
+      () => `<a:p><m:oMathPara xmlns:m="${M}"><m:oMath><m:r><m:t>${written}</m:t></m:r></m:oMath></m:oMathPara></a:p>`,
+    )
+  const shown = (text: string) => (text === long ? 'long' : `${text.length} other characters`)
+  const texts = (r: Awaited<ReturnType<typeof read>>) =>
+    r.blocks.map((b) => (b.kind === 'table' ? b.rows.map((row) => row.map((c) => shown(String(c)))) : shown(b.text)))
+
+  const dataModel = smartArtDeck({
+    data: [{ type: 'doc' }, { text: long }],
+    cxn: [{ src: 0, dest: 1 }],
+    before: shape.title(long) + shape.table([[long, 'x']]) + equation,
+  })
+  ;(dataModel.slides[0] as { notes?: string }).notes = shape.body([long])
+  dataModel.core = CORE(written, 'Tester')
+  const r = await read(dataModel)
+  expect(r.status).toBe('ok')
+  expect(texts(r)).toEqual(['long', [['long', '1 other characters']], 'long', 'long', 'long'])
+  expect(shown(r.metadata.title ?? '')).toBe('long')
+
+  const drawing = await read(smartArtDeck({ data: [{ type: 'doc' }, { text: 'model' }], drawing: [long] }))
+  expect(texts(drawing)).toEqual(['long'])
+})
+
 describe('A7: namespaces are resolved by URI', () => {
   const CHART = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
   /** A deck that touches every namespace the PPTX reader resolves: shapes, a table, a chart, notes and SmartArt. */

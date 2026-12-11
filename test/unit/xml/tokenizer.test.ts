@@ -148,6 +148,19 @@ describe('tags', () => {
     expect(collect(`<a ${attrs}/>`)).toContain('a49=49')
     expect(() => collect(`<a ${attrs} a7="x"/>`)).toThrow(/a7/)
   })
+  it('accepts 4,096 attributes in a start tag, namespace declarations included, and refuses one more', () => {
+    // Each attribute costs several objects while its tag is read, so a tag of many tiny ones would hold many times its
+    // size (spec §5.2 memory model); Office writes a few dozen at most.
+    const attrs = (n: number) =>
+      Array.from({ length: n }, (_, i) => (i % 2 === 0 ? ` xmlns:n${i}="urn:${i}"` : ` a${i}=''`)).join('')
+    let count = 0
+    const t = new XmlTokenizer({ ...ignore, open: (_, a) => (count = a.length) }, 8)
+    t.write(`<a${attrs(4_096)}/>`)
+    t.end()
+    expect(count).toBe(4_096)
+    expect(() => collect(`<a${attrs(4_097)}/>`)).toThrow(new XmlSyntaxError('<a> has more than 4096 attributes'))
+    expect(() => collect(`<a${attrs(4_097)}>`)).toThrow(XmlSyntaxError)
+  })
 })
 
 describe('references and characters', () => {
@@ -186,6 +199,68 @@ describe('references and characters', () => {
     t.write('<a v="1\r\n2&#10;3&#9;\x01\0&#0;\uD800&#xD800;" w=""/>')
     t.end()
     expect(values).toEqual(['1  2\n3\t\uFFFD\uFFFD\uFFFD', ''])
+  })
+  it('expands attribute values as the former piece-by-piece replace did, on random values', () => {
+    // The former attributeValue, kept as the reference oracle: each literal run between references is normalized
+    // with a global replace (lone surrogates are found within the run), and each reference is decoded as it is.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
+    const ATTRIBUTE_CHARS = /[\0-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
+    const literal = (s: string) =>
+      s.replace(ATTRIBUTE_CHARS, (c) => (c === '\t' || c === '\n' || c === '\r' ? ' ' : c === '\0' ? '' : '\uFFFD'))
+    const REFERENCES: Record<string, string> = {
+      '&lt;': '<',
+      '&amp;': '&',
+      '&quot;': '"',
+      '&#10;': '\n',
+      '&#x9;': '\t',
+      '&#0;': '',
+      '&#xD800;': '\uFFFD',
+      '&#x1F44D;': '👍',
+      '&#65;': 'A',
+    }
+    const oracle = (raw: string) => {
+      let out = ''
+      let from = 0
+      for (let amp = raw.indexOf('&'); amp !== -1; amp = raw.indexOf('&', from)) {
+        const semicolon = raw.indexOf(';', amp)
+        out += literal(raw.slice(from, amp)) + REFERENCES[raw.slice(amp, semicolon + 1)]
+        from = semicolon + 1
+      }
+      return out + literal(raw.slice(from))
+    }
+    const piece = fc.oneof(
+      fc.constantFrom(...Object.keys(REFERENCES)),
+      fc.constantFrom(
+        'a',
+        'xyz',
+        ' ',
+        '\t',
+        '\n',
+        '\r',
+        '\r\n',
+        '\0',
+        '\x01',
+        '\x1F',
+        "'",
+        '>',
+        '\uFFFE',
+        '\uFFFF',
+        '😀',
+      ),
+      fc.constantFrom('\uD800', '\uDBFF', '\uDC00', '\uDFFF'), // lone surrogates, or halves of a pair
+      fc.integer({ min: 0, max: 0xffff }).map((c) => String.fromCharCode(c).replace(/[&<"]/, '')),
+    )
+    fc.assert(
+      fc.property(fc.array(piece, { maxLength: 30 }), (pieces) => {
+        const raw = pieces.join('')
+        const values: string[] = []
+        const t = new XmlTokenizer({ ...ignore, open: (_, a) => values.push(...a.map((x) => x.value)) }, 8)
+        t.write(`<a v="${raw}"/>`)
+        t.end()
+        expect(values).toEqual([oracle(raw)])
+      }),
+      { numRuns: 5_000 },
+    )
   })
   it('ends CDATA at the first "]]>"', () => {
     expect(collect('<a><![CDATA[]]><![CDATA[x]]]]><![CDATA[>]]></a>')).toBe('<a>"x]]>"</a>')
@@ -295,7 +370,8 @@ describe('linear time on adversarial input', () => {
     ['an attribute value', `<a v="${'>'.repeat(big)}"/>`],
     ['text', `<a>${'x'.repeat(big)}</a>`],
     ['references', `<a>${'&amp;'.repeat(big / 4)}</a>`],
-    ['attributes', `<a ${Array.from({ length: big / 16 }, (_, i) => `a${i}=''`).join(' ')}/>`],
+    // As many attributes as a tag may have, with names long enough to make about 2M characters.
+    ['attributes', `<a ${Array.from({ length: 4_096 }, (_, i) => `a${i}${'n'.repeat(500)}=''`).join(' ')}/>`],
   ])('stays linear for %s of about 2M characters fed 7 at a time', (_, xml) => {
     expect(() => feed(xml, 7)).not.toThrow()
   })

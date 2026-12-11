@@ -1,6 +1,6 @@
 import { DocError } from '../api/errors'
 import type { Ctx } from '../core/context'
-import { detach } from '../core/strings'
+import { detach, StringJoiner } from '../core/strings'
 import { createXmlDecoder } from './decoder'
 import { canonicalNs, isKnownNs, NS, XML_NAMESPACE, XMLNS_NAMESPACE } from './namespaces'
 import { clip, type RawAttr, type TokenSink, XmlSyntaxError, XmlTokenizer } from './tokenizer'
@@ -20,7 +20,10 @@ export interface XmlAttrs {
 export interface XmlHandler {
   start(name: XmlName, attrs: XmlAttrs): void
   end(name: XmlName): void
-  /** The text between two element events, in one piece. */
+  /**
+   * Text between two element events. A text of more than MAX_PENDING_TEXT (16 Ki) UTF-16 code units may come as
+   * consecutive calls, split between code points; the handler joins them.
+   */
   text(text: string): void
 }
 
@@ -38,7 +41,7 @@ const EMPTY_CHUNK = new Uint8Array(0)
  * their attributes dropped; of an `mc:AlternateContent`, the first `mc:Choice` is sent when it has non-whitespace
  * text or an `a:graphicData` element, when it outgrows the bound on what may be held, or when there is no
  * `mc:Fallback`; the `mc:Fallback` is sent otherwise. The mc elements themselves are not sent. Adjacent text is sent
- * as one event.
+ * as one event, or as consecutive events of about 16 Ki code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
  * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. Errors from `handler`, `chunks` and the scheduler
@@ -129,8 +132,8 @@ interface Frame {
   readonly role: Role
   /** The prefix bindings this element's declarations replaced, to restore when it ends. */
   readonly saved: readonly Binding[] | undefined
-  /** The namespaces this element's mc:Ignorable counted as ignorable, to count down when it ends. */
-  readonly ignored: readonly string[] | undefined
+  /** The namespaces this element's mc:Ignorable counted as ignorable, each once, to count down when it ends. */
+  readonly ignored: ReadonlySet<string> | undefined
   /** ALTERNATES: its state. CHOICE: the state of its mc:AlternateContent. */
   readonly alternates: Alternates | undefined
   /** CHOICE: its branch. */
@@ -158,9 +161,16 @@ type HeldEvent =
 /** A start tag with more attributes than this checks collisions with a Set rather than a scan, to stay linear. */
 const COLLISION_SET_THRESHOLD = 8
 const COLON = 0x3a
-const IGNORABLE_SEPARATOR = /[\t\n\r ]+/
 const NON_WHITESPACE = /\S/
 const NO_ATTRS: XmlAttrs = { get: () => undefined }
+/**
+ * Text waiting to be sent is sent once it reaches this many UTF-16 code units, so the parser never holds a long text
+ * whole (spec §5.2 memory model); the handler receives it in consecutive pieces of about this size and joins them.
+ * Node's DecompressionStream gives chunks of this size, so long plain text from it passes on as it is decoded,
+ * without another copy. Larger joined pieces measured worse on V8: with 64 Ki, one text of 100M characters needed
+ * about 16 MB more heap.
+ */
+const MAX_PENDING_TEXT = 16 * 1024
 
 /**
  * The bound on what undecided mc:Choice branches may hold (spec §5.2 memory model, Annex A3): the estimated heap size,
@@ -447,29 +457,43 @@ class PartReader implements TokenSink {
   }
 
   /**
-   * Counts as ignorable the namespaces an mc:Ignorable `value` names, resolving its prefixes in the current scope.
-   * Prefixes that are unbound or name a known namespace are left out; they never make the part corrupt.
+   * Counts as ignorable the namespaces an mc:Ignorable `value` names, resolving its prefixes in the current scope; each
+   * namespace is counted once, however many times the value names it. Prefixes that are unbound or name a known
+   * namespace are left out; they never make the part corrupt.
+   *
+   * The value is read prefix by prefix, so the memory used is bounded by the namespaces in scope, not by the number of
+   * prefixes listed: a long value repeating one prefix compresses very well (spec §5.2 memory model, Annex A3).
    */
-  private addIgnorable(value: string): string[] | undefined {
-    let added: string[] | undefined
-    for (const prefix of value.split(IGNORABLE_SEPARATOR)) {
-      const uri = prefix === '' ? undefined : this.bindings.get(prefix)
+  private addIgnorable(value: string): Set<string> | undefined {
+    let added: Set<string> | undefined
+    const end = value.length
+    let i = 0
+    for (;;) {
+      while (i < end && isXmlSpace(value.charCodeAt(i))) i++
+      if (i === end) break
+      const start = i
+      while (i < end && !isXmlSpace(value.charCodeAt(i))) i++
+      const uri = this.bindings.get(value.slice(start, i))
       if (uri === undefined) continue
       const key = canonicalNs(uri)
-      if (isKnownNs(key)) continue
+      if (isKnownNs(key) || added?.has(key)) continue
       this.ignorable.set(key, (this.ignorable.get(key) ?? 0) + 1)
-      added ??= []
-      added.push(key)
+      added ??= new Set()
+      added.add(key)
     }
     return added
   }
 }
 
-/** Sends events to the handler, joining consecutive text into one event. */
+/**
+ * Sends events to the handler, joining consecutive text pieces into flat strings (`StringJoiner`): into one text event,
+ * or, once the text waiting to be sent reaches MAX_PENDING_TEXT, into consecutive events of about that size, so a long
+ * text is never held whole (spec §5.2 memory model).
+ */
 class HandlerOutput implements XmlHandler {
   private readonly handler: XmlHandler
-  /** The text joined so far, from pieces that own their memory, so it keeps no input chunk alive. */
-  private pending = ''
+  /** The text not sent yet, from pieces that own their memory, so it keeps no input chunk alive. */
+  private readonly pending = new StringJoiner()
   /** Set while code outside the parser runs; still set after it throws. */
   inExternal = false
 
@@ -492,7 +516,8 @@ class HandlerOutput implements XmlHandler {
   }
 
   text(text: string): void {
-    this.pending += text
+    this.pending.append(text)
+    if (this.pending.length >= MAX_PENDING_TEXT) this.flush()
   }
 
   external(fn: () => void): void {
@@ -502,9 +527,8 @@ class HandlerOutput implements XmlHandler {
   }
 
   private flush(): void {
-    if (this.pending === '') return
-    const text = this.pending
-    this.pending = ''
+    if (this.pending.length === 0) return
+    const text = this.pending.take()
     this.inExternal = true
     this.handler.text(text)
     this.inExternal = false
@@ -527,6 +551,11 @@ class Attrs implements XmlAttrs {
 
 function isMc(name: XmlName, local: string): boolean {
   return name.ns === NS.mc && name.local === local
+}
+
+/** XML 1.0 §2.3 white space: the separator of the prefixes in mc:Ignorable (an xsd:list). */
+function isXmlSpace(c: number): boolean {
+  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d
 }
 
 function isDeclaration(qname: string): boolean {
