@@ -107,6 +107,14 @@ it('keeps its place between other shapes and takes the slide path', async () => 
     ['Son', ['Başlık']],
   ])
 })
+it('gives each block its own source: changing one changes no other', async () => {
+  const r = asSuccess(
+    await read(smartArtDeck({ ...tree(['a', 'b', 'c']), before: shape.title('T'), after: shape.textBox(['d']) })),
+  )
+  expect(r.blocks.map((b) => b.text)).toEqual(['T', 'a', 'b', 'c', 'd'])
+  for (const b of r.blocks) if ('slide' in b.source) b.source.slide += 10
+  expect(r.blocks.map((b) => ('slide' in b.source ? b.source.slide : 0))).toEqual([11, 11, 11, 11, 11])
+})
 it('a corrupt data part is skipped; the rest of the slide stays', async () => {
   const r = asSuccess(await read(smartArtDeck({ rawData: '<dgm:dataModel', before: shape.title('Kalır') })))
   expect([r.status, r.text]).toEqual(['partial', 'Kalır'])

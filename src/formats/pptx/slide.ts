@@ -440,7 +440,6 @@ class SlideReader implements XmlHandler {
    * text.
    */
   async resolveSmartArt(pkg: OpcPackage, out: ResultBuilder): Promise<void> {
-    const source = this.#source()
     const { seen, probed } = this.#ctx
     for (const frame of this.#smartArt) {
       const { slot } = frame
@@ -451,7 +450,8 @@ class SlideReader implements XmlHandler {
         ? await readSmartArt(pkg, this.#part, frame.dataRelId, out, seen, probe ? probed : undefined)
         : []
       if (slot !== undefined) {
-        const blocks = texts.map((text): TextBlock => ({ kind: 'paragraph', text, path: [], source }))
+        // Each block its own source: a result's blocks share no object a consumer could change.
+        const blocks = texts.map((text): TextBlock => ({ kind: 'paragraph', text, path: [], source: this.#source() }))
         // The output's 'stopped' may leave later places before the cut: they are still filled.
         if (this.#sink.fill(slot, blocks) === 'stopped' && this.#probing) this.#stop()
       }
