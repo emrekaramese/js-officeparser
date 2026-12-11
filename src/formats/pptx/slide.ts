@@ -11,7 +11,9 @@ import type { OpcPackage } from '../../opc/package'
 import { normalizeText } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import { isTrue } from '../../xml/xsd'
 import { type DmlParagraph, TextBodyReader } from '../drawingml/text-body'
+import { TableReader } from './table'
 
 // One slide part (spec §8.2, §8.6): its shapes in shape-tree order become blocks as soon as they are read.
 
@@ -49,7 +51,7 @@ export async function readSlide(
   out: ResultBuilder,
   state: SlideState,
 ): Promise<void> {
-  await pkg.parse(part, new SlideReader(part, ctx, out, state))
+  await pkg.parse(part, new SlideReader(part, ctx, out, state, pkg.ctx.limits.maxCells))
 }
 
 /** How the paragraphs of a shape become blocks or slide state. */
@@ -82,10 +84,10 @@ function roleOf(placeholder: string | undefined): TextRole {
   }
 }
 
-/** An xsd:boolean attribute that is true. */
-const isTrue = (value: string | undefined): boolean => {
-  const v = value?.trim()
-  return v === '1' || v === 'true'
+/** The last path segment of a URI: what follows its last '/'. */
+function lastSegment(uri: string | undefined): string | undefined {
+  const s = uri?.trim()
+  return s?.slice(s.lastIndexOf('/') + 1)
 }
 
 /** The open `p:sp`. */
@@ -100,20 +102,23 @@ interface OpenShape {
 
 /**
  * Walks `p:sld/p:cSld/p:spTree` in document order (z-order), into `p:grpSp` groups, and reads the text body of each
- * `p:sp`. Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws CORRUPT. A
- * state machine over the element depth: it keeps the open shape and the depths of the open groups, never recurses
- * over nesting.
+ * `p:sp` and the table of each `p:graphicFrame` whose `a:graphicData@uri` ends in the path segment `table` (a `table`
+ * block, spec §7.1). Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws
+ * CORRUPT. A state machine over the element depth: it keeps the open shape or frame and the depths of the open
+ * groups, never recurses over nesting.
  *
- * Hidden shapes (`p:cNvPr@hidden`): what is added depends on the sink's includeHidden, not on the options, so a probe
- * sees them. A hidden shape or group that produces text is counted once, when the outermost hidden one ends, except
- * on a hidden slide, where the slide is what is counted (spec §8.6). Date and slide-number placeholders are never
- * read, hidden or not, and a hidden footer is never counted.
+ * Hidden shapes (`p:cNvPr@hidden`; graphic frames too): what is added depends on the sink's includeHidden, not on the
+ * options, so a probe sees them. A hidden shape, frame or group that produces text is counted once, when the
+ * outermost hidden one ends, except on a hidden slide, where the slide is what is counted (spec §8.6). Date and
+ * slide-number placeholders are never read, hidden or not, and a hidden footer is never counted.
  */
 class SlideReader implements XmlHandler {
   readonly #part: string
   readonly #ctx: SlideCtx
   readonly #out: ResultBuilder
   readonly #state: SlideState
+  /** limits.maxCells, which bounds what a TableReader keeps. */
+  readonly #maxCells: number
   /** `out`, or a probe once the root shows the slide is hidden and not included. */
   #sink: BlockSink
   /** The number of open elements. */
@@ -125,30 +130,33 @@ class SlideReader implements XmlHandler {
   #treeDepth = 0
   /** The depths of the open groups, innermost last. */
   readonly #groups: number[] = []
-  /** The open `p:nvSpPr` or `p:nvGrpSpPr` of the open shape or group; 0 when none is open. */
+  /** The open `p:nvSpPr`, `p:nvGraphicFramePr` or `p:nvGrpSpPr` of the open shape, frame or group; 0 when none is. */
   #nvDepth = 0
   #shape: OpenShape | undefined = undefined
-  /** The text body being read and its depth. */
-  #body: TextBodyReader | undefined = undefined
-  #bodyDepth = 0
-  /** The depth of the outermost open hidden shape or group; 0 when there is none. */
+  /** The depth of the open `p:graphicFrame`; 0 when none is open. */
+  #frameDepth = 0
+  /** The reader of the text body or table being read, which gets the events inside its element, and its depth. */
+  #inner: TextBodyReader | TableReader | undefined = undefined
+  #innerDepth = 0
+  /** The depth of the outermost open hidden shape, frame or group; 0 when there is none. */
   #hiddenDepth = 0
-  /** Whether that hidden shape or group has produced text. */
+  /** Whether that hidden shape, frame or group has produced text. */
   #hiddenText = false
 
-  constructor(part: string, ctx: SlideCtx, out: ResultBuilder, state: SlideState) {
+  constructor(part: string, ctx: SlideCtx, out: ResultBuilder, state: SlideState, maxCells: number) {
     this.#part = part
     this.#ctx = ctx
     this.#out = out
     this.#state = state
+    this.#maxCells = maxCells
     this.#sink = out
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
     const depth = ++this.#depth
     if (this.#skipDepth !== 0) return
-    if (this.#body !== undefined) {
-      this.#body.start(name, attrs)
+    if (this.#inner !== undefined) {
+      this.#inner.start(name, attrs)
       return
     }
     const p = name.ns === NS.p
@@ -164,6 +172,8 @@ class SlideReader implements XmlHandler {
       this.#startInNv(name, attrs, depth)
     } else if (this.#shape !== undefined) {
       this.#startInShape(name, depth)
+    } else if (this.#frameDepth !== 0) {
+      this.#startInFrame(name, attrs, depth)
     } else {
       this.#startInGroup(name, depth)
     }
@@ -175,13 +185,18 @@ class SlideReader implements XmlHandler {
       if (depth === this.#skipDepth) this.#skipDepth = 0
       return
     }
-    if (this.#body !== undefined) {
-      if (depth === this.#bodyDepth) this.#body = undefined
-      else this.#body.end(name)
+    if (this.#inner !== undefined) {
+      if (depth !== this.#innerDepth) this.#inner.end(name)
+      else {
+        const inner = this.#inner
+        this.#inner = undefined
+        if (inner instanceof TableReader) this.#endTable(inner)
+      }
       return
     }
     if (depth === this.#nvDepth) this.#nvDepth = 0
     else if (depth === this.#shape?.depth) this.#endShape(this.#shape)
+    else if (depth === this.#frameDepth) this.#frameDepth = 0
     else if (depth === this.#groups.at(-1)) this.#groups.pop()
     else if (depth === this.#treeDepth) this.#treeDepth = 0
     else if (depth === this.#cSldDepth) this.#cSldDepth = 0
@@ -189,7 +204,7 @@ class SlideReader implements XmlHandler {
   }
 
   text(text: string): void {
-    if (this.#skipDepth === 0) this.#body?.text(text)
+    if (this.#skipDepth === 0) this.#inner?.text(text)
   }
 
   #startSlide(attrs: XmlAttrs): void {
@@ -207,6 +222,9 @@ class SlideReader implements XmlHandler {
         case 'sp':
           this.#shape = { depth, placeholder: undefined, role: 'textBox', texts: [] }
           return
+        case 'graphicFrame':
+          this.#frameDepth = depth
+          return
         case 'grpSp':
           this.#groups.push(depth)
           return
@@ -222,7 +240,7 @@ class SlideReader implements XmlHandler {
     this.#skipDepth = depth
   }
 
-  /** Inside the `p:nvSpPr` or `p:nvGrpSpPr` of the open shape or group. */
+  /** Inside the `p:nvSpPr`, `p:nvGraphicFramePr` or `p:nvGrpSpPr` of the open shape, frame or group. */
   #startInNv(name: XmlName, attrs: XmlAttrs, depth: number): void {
     if (name.ns !== NS.p) return
     if (name.local === 'cNvPr' && depth === this.#nvDepth + 1) {
@@ -248,8 +266,31 @@ class SlideReader implements XmlHandler {
       // The placeholder is known: p:nvSpPr comes first.
       shape.role = roleOf(shape.placeholder)
       if (shape.role !== 'none') {
-        this.#body = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph))
-        this.#bodyDepth = depth
+        this.#inner = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph))
+        this.#innerDepth = depth
+        return
+      }
+    }
+    this.#skipDepth = depth
+  }
+
+  /**
+   * Inside the open `p:graphicFrame`: its `p:nvGraphicFramePr`, and `a:graphic/a:graphicData/a:tbl` when the
+   * graphicData holds a table. Every other element is skipped, so the parent of each element seen here is known from
+   * its depth.
+   */
+  #startInFrame(name: XmlName, attrs: XmlAttrs, depth: number): void {
+    const frame = this.#frameDepth
+    if (name.ns === NS.p && name.local === 'nvGraphicFramePr' && depth === frame + 1) {
+      this.#nvDepth = depth
+      return
+    }
+    if (name.ns === NS.a) {
+      if (name.local === 'graphic' && depth === frame + 1) return
+      if (name.local === 'graphicData' && depth === frame + 2 && lastSegment(attrs.get('uri')) === 'table') return
+      if (name.local === 'tbl' && depth === frame + 3) {
+        this.#inner = new TableReader(this.#maxCells)
+        this.#innerDepth = depth
         return
       }
     }
@@ -288,16 +329,34 @@ class SlideReader implements XmlHandler {
     }
   }
 
-  /**
-   * Adds `block` unless it is hidden and the sink does not include hidden content; notes whether hidden content
-   * produced text. Returns the add result, undefined when the block was left out. Throws StopReading on 'stopped'.
-   */
+  /** See #admit. */
   #emit(block: TextBlock): AddResult | undefined {
+    return this.#admit(
+      () => normalizeText(block.text) !== '',
+      () => this.#sink.add(block),
+    )
+  }
+
+  /** The table ends: its rows become a `table` block (see #admit). */
+  #endTable(reader: TableReader): void {
+    const rows = reader.rows()
+    this.#admit(
+      () => rows.some((row) => row.some((cell) => cell !== null && normalizeText(cell) !== '')),
+      () => this.#sink.addTable({ rows, path: [], source: this.#source() }),
+    )
+  }
+
+  /**
+   * Adds a block with `add` unless it is hidden and the sink does not include hidden content; notes whether hidden
+   * content produced text (`producesText`). Returns the add result, undefined when the block was left out. Throws
+   * StopReading on 'stopped'.
+   */
+  #admit(producesText: () => boolean, add: () => AddResult): AddResult | undefined {
     if (this.#hiddenDepth !== 0) {
-      if (!this.#hiddenText && normalizeText(block.text) !== '') this.#hiddenText = true
+      if (!this.#hiddenText && producesText()) this.#hiddenText = true
       if (!this.#sink.includeHidden) return undefined
     }
-    const result = this.#sink.add(block)
+    const result = add()
     if (result === 'stopped') {
       if (this.#sink !== this.#out) this.#state.probeFound = true
       throw new StopReading()
@@ -305,7 +364,7 @@ class SlideReader implements XmlHandler {
     return result
   }
 
-  /** The outermost hidden shape or group ends. */
+  /** The outermost hidden shape, frame or group ends. */
   #endHidden(): void {
     if (this.#hiddenText && !this.#state.hidden) this.#sink.countHidden('shapes')
     this.#hiddenDepth = 0

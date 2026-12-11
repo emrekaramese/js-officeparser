@@ -213,6 +213,52 @@ function spXml(o: SpOptions, paras: Array<string | Para>): string {
   )
 }
 
+/** One cell of shape.table; a string is the cell's text. */
+export interface CellSpec {
+  /** The cell's text: each '\n' starts a new `a:p` (paragraph). */
+  text?: string
+  /** Written as the paragraphs of the cell's `a:txBody` as given; overrides `text`. */
+  xml?: string
+  /** A number is written in decimal, a string as given (malformed values for tests). */
+  gridSpan?: number | string
+  rowSpan?: number | string
+  /** true is written as '1', false leaves the attribute out, a string is written as given. */
+  hMerge?: boolean | string
+  vMerge?: boolean | string
+}
+
+/** The `uri` of `a:graphicData` that holds a table. */
+const TABLE_URI = 'http://schemas.openxmlformats.org/drawingml/2006/table'
+
+/** A `p:graphicFrame` whose `a:graphicData` has `uri` and holds `inner`. Its `cNvPr@id` is 0 (see spXml). */
+function graphicFrameXml(uri: string, inner: string, hidden: '1' | 'true' | undefined): string {
+  const h = hidden === undefined ? '' : ` hidden="${hidden}"`
+  return (
+    `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="0" name="Graphic"${h}/>` +
+    '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>' +
+    '<p:xfrm><a:off x="838200" y="1825625"/><a:ext cx="10515600" cy="1483360"/></p:xfrm>' +
+    `<a:graphic><a:graphicData uri="${esc(uri)}">${inner}</a:graphicData></a:graphic></p:graphicFrame>`
+  )
+}
+
+/** A cell attribute: a number in decimal, true as '1', false and undefined left out, a string as given. */
+function cellAttr(name: string, value: number | boolean | string | undefined): string {
+  if (value === undefined || value === false) return ''
+  return ` ${name}="${value === true ? '1' : esc(String(value))}"`
+}
+
+/** One `a:tc`: its attributes, a text body (one empty paragraph when the cell has no text) and `a:tcPr`. */
+function cellXml(cell: string | CellSpec): string {
+  const c = typeof cell === 'string' ? { text: cell } : cell
+  const attrs =
+    cellAttr('gridSpan', c.gridSpan) +
+    cellAttr('rowSpan', c.rowSpan) +
+    cellAttr('hMerge', c.hMerge) +
+    cellAttr('vMerge', c.vMerge)
+  const paras = c.xml ?? (c.text ?? '').split('\n').map(paraXml).join('')
+  return `<a:tc${attrs}><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr/></a:tc>`
+}
+
 /** The `idx` PowerPoint gives the footer-area placeholders; other non-title placeholders get 1. */
 const PH_IDX: Readonly<Record<string, number>> = { dt: 10, ftr: 11, sldNum: 12 }
 
@@ -235,6 +281,11 @@ export const shape: {
   ph(type: string, text: string, o?: { hidden?: '1' | 'true' }): string
   /** A group shape around `inner`. */
   group(inner: string, o?: { hidden?: '1' | 'true' }): string
+  /**
+   * A table frame: one `a:tr` per row, one `a:tc` per cell. `gridCols` is the number of `a:gridCol` in its
+   * `a:tblGrid`; without it the grid is empty (no `a:gridCol`).
+   */
+  table(rows: Array<Array<string | CellSpec>>, o?: { gridCols?: number; hidden?: '1' | 'true' }): string
 } = {
   title(text, o = {}) {
     const type = o.type ?? 'title'
@@ -260,6 +311,14 @@ export const shape: {
       '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/></a:xfrm></p:grpSpPr>' +
       `${inner}</p:grpSp>`
     )
+  },
+  table(rows, o = {}) {
+    const grid = '<a:gridCol w="3048000"/>'.repeat(o.gridCols ?? 0)
+    const trs = rows.map((row) => `<a:tr h="370840">${row.map(cellXml).join('')}</a:tr>`).join('')
+    const tbl =
+      '<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>' +
+      `<a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl>`
+    return graphicFrameXml(TABLE_URI, tbl, o.hidden)
   },
 }
 
