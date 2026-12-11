@@ -71,7 +71,8 @@ complete. Use `extract` when completeness matters.
 The input is the file's content, never a file path:
 
 - **`Uint8Array` or `ArrayBuffer`.** Node.js `Buffer`s are `Uint8Array`s, so `await fs.promises.readFile(path)` works.
-  The input is never modified.
+  The input is read in place and never modified. A `Uint8Array` over a `SharedArrayBuffer` is copied once first. A
+  buffer that was transferred (detached), for example with `postMessage`, is rejected with a `TypeError`.
 - **`Blob` or `File`.** Only the byte ranges that are needed are read. In Node.js, `fs.openAsBlob(path)` gives a Blob
   backed by the file (stable since Node.js 22.17). In a browser, pass the `File` from an `<input type="file">`.
 - **`ReadableStream<Uint8Array>`**, such as `response.body` of a `fetch`. It is buffered in memory, up to
@@ -298,7 +299,8 @@ read it. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 `extract` rejects only in three cases:
 
-- a `TypeError` for a wrong input or option, or a `RangeError` for a negative or `NaN` limit;
+- a `TypeError` for a wrong input or option (a detached buffer included), or a `RangeError` for a negative or `NaN`
+  limit;
 - your own read error, when reading the input fails (a stream or Blob that errors);
 - `signal.reason`, when the signal is aborted.
 

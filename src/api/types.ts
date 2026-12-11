@@ -40,6 +40,8 @@ export type ConvertibleFormat = 'doc' | 'xls' | 'ppt' | 'xlsb' | 'odt' | 'ods' |
 /**
  * The document bytes:
  * - Uint8Array or ArrayBuffer: Node buffers are Uint8Array instances too. The input is never modified or detached.
+ *   A Uint8Array over a SharedArrayBuffer is copied once first; a detached (transferred) buffer is rejected with a
+ *   TypeError.
  * - Blob (a File too): only the byte ranges that are needed are read, with slice.
  * - ReadableStream: buffered in memory up to maxInputBytes (reading a ZIP needs its end).
  */

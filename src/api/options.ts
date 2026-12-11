@@ -135,12 +135,34 @@ export function typeName(x: unknown): string {
 }
 
 /**
- * Checks that the input is one of the accepted kinds: Uint8Array or ArrayBuffer (from any realm), or an object
- * that behaves like a Blob or a ReadableStream (checked by shape, so Blob and stream objects from any runtime work).
+ * True for a detached ArrayBuffer: one that was transferred, so it holds no bytes any more. A SharedArrayBuffer cannot
+ * be detached. Creating a view of a detached buffer throws a TypeError in every engine, while the ES2024 getter
+ * `ArrayBuffer.prototype.detached` is not available everywhere.
+ */
+function isDetached(buffer: ArrayBufferLike): boolean {
+  if (!isArrayBuffer(buffer)) return false
+  try {
+    new Uint8Array(buffer, 0, 0)
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Checks that the input is one of the accepted kinds: Uint8Array or ArrayBuffer (from any realm) that is not detached,
+ * or an object that behaves like a Blob or a ReadableStream (checked by shape, so Blob and stream objects from any
+ * runtime work).
  */
 export function assertInput(input: unknown): asserts input is Input {
   // toSource classifies with the same predicates, in the same order.
-  if (isUint8Array(input) || isArrayBuffer(input) || isBlobLike(input)) return
+  if (isUint8Array(input) || isArrayBuffer(input)) {
+    // Checked here, before reading starts, so that it rejects as a wrong input rather than failing the reading.
+    if (isDetached(isArrayBuffer(input) ? input : input.buffer))
+      throw new TypeError('The input buffer is detached (it was transferred)')
+    return
+  }
+  if (isBlobLike(input)) return
   if (typeof input === 'object' && input !== null && typeof (input as { getReader?: unknown }).getReader === 'function')
     return
   if (typeof input === 'string')

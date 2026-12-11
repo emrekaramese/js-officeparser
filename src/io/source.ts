@@ -15,7 +15,9 @@ export interface ByteSource {
 
 /**
  * Gives random access to any accepted input kind.
- * - Uint8Array and ArrayBuffer are read in place: never copied, changed or detached.
+ * - Uint8Array and ArrayBuffer are read in place: never copied, changed or detached. The exception is a Uint8Array
+ *   over a SharedArrayBuffer, which is copied once: DecompressionStream and TextDecoder reject views of shared memory,
+ *   and another thread could change it during the read.
  * - A Blob is read lazily; each read slices only the requested range.
  * - A ReadableStream is buffered in memory, because reading a ZIP starts at its end.
  *
@@ -27,8 +29,11 @@ export async function toSource(input: Input, maxInputBytes: number, signal?: Abo
   if (signal?.aborted) throw signal.reason
   if (isUint8Array(input)) {
     checkSize(input.byteLength, maxInputBytes)
+    const buffer = input.buffer
+    // Shared memory (anything but an ArrayBuffer) is copied into memory of its own.
+    if (!isArrayBuffer(buffer)) return bytesSource(new Uint8Array(input))
     // A plain view of the same memory: a Buffer or a Uint8Array from another realm becomes an ordinary Uint8Array.
-    return bytesSource(new Uint8Array(input.buffer, input.byteOffset, input.byteLength))
+    return bytesSource(new Uint8Array(buffer, input.byteOffset, input.byteLength))
   }
   if (isArrayBuffer(input)) {
     checkSize(input.byteLength, maxInputBytes)

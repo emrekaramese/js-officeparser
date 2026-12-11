@@ -136,6 +136,19 @@ it('needs the Blob members that reading uses', () => {
   expect(() => assertInput({ getReader: () => null })).not.toThrow()
 })
 
+it('rejects a detached (transferred) buffer, or a view of one, with a TypeError', () => {
+  const buffer = new ArrayBuffer(8)
+  const foreign = runInNewContext('new ArrayBuffer(8)')
+  const inputs = [new Uint8Array(8).subarray(2), buffer, Buffer.from(buffer), foreign, new Uint8Array(foreign)]
+  const views = inputs.filter((x) => ArrayBuffer.isView(x)).map((x) => x.buffer)
+  structuredClone(null, { transfer: [...new Set([buffer, foreign, ...views])] })
+  for (const x of inputs)
+    expect(() => assertInput(x)).toThrow(new TypeError('The input buffer is detached (it was transferred)'))
+  // Empty inputs and shared memory, which cannot be detached, are still accepted.
+  for (const x of [new Uint8Array(0), new ArrayBuffer(0), new Uint8Array(new SharedArrayBuffer(4))])
+    expect(() => assertInput(x)).not.toThrow()
+})
+
 it('explains that file paths are not accepted', () => {
   expect(() => assertInput('report.pptx')).toThrow(/file path/)
 })

@@ -75,6 +75,21 @@ it('reads an ArrayBuffer in place', async () => {
   expect([...part]).toEqual([6, 7])
 })
 
+it('copies a Uint8Array over a SharedArrayBuffer once, after the size check', async () => {
+  const shared = new Uint8Array(new SharedArrayBuffer(20))
+  shared.set(bytes(20))
+  const view = shared.subarray(5, 15)
+  const s = await toSource(view, 10)
+  const part = await s.read(0, 10)
+  // Memory of its own, not shared: DecompressionStream and TextDecoder reject views of shared memory.
+  expect(Object.prototype.toString.call(part.buffer)).toBe('[object ArrayBuffer]')
+  expect([...part]).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+  shared[5] = 99 // a later change of the shared memory is not seen
+  expect([...(await s.read(0, 1))]).toEqual([5])
+  expect((await s.read(0, 1)).buffer).toBe(part.buffer) // copied once, not per read
+  await expect(toSource(view, 9)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' })
+})
+
 const kinds: [string, (n: number) => Parameters<typeof toSource>[0]][] = [
   ['Uint8Array', (n) => bytes(n)],
   ['ArrayBuffer', (n) => bytes(n).buffer],
