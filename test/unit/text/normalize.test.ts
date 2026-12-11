@@ -1,5 +1,5 @@
 import fc from 'fast-check'
-import { normalizeText, tableLine } from '../../../src/text/normalize.ts'
+import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../../src/text/normalize.ts'
 
 // Invisible characters are named, as the formatter would write their escapes literally.
 const char = (code: number): string => String.fromCharCode(code)
@@ -133,5 +133,102 @@ describe('the one-pass implementation equals the former regular-expression one',
       expect(normalizeText(raw), `U+${code.toString(16)}`).toBe(oracle(raw))
       expect(tableLine([raw, c]), `U+${code.toString(16)}`).toBe(oracleLine([raw, c]))
     }
+  })
+})
+
+describe('TextBuffer holds a text as far as an output could show it', () => {
+  /** Characters of every class the rules know, line breaks weighted up: they are what joins and edges are made of. */
+  const PIECES = ['a', 'bc', 'wxyz0123456789', ' ', '\t', NBSP, SHY, ZWSP, '\n', '\r', '\r\n', '\n\r', '😀', '𝄞']
+  const piece = fc.constantFrom(...PIECES)
+  const raw = fc.array(piece, { maxLength: 30 }).map((p) => p.join(''))
+  /** A text cut into pieces as it is appended, so that runs, CRLFs and surrogate pairs straddle two appends. */
+  const appended = fc.tuple(raw, fc.array(fc.nat(), { maxLength: 4 })).map(([text, cuts]) => {
+    const at = [...new Set(cuts.map((c) => c % (text.length + 1)))].sort((x, y) => x - y)
+    return [0, ...at].map((start, i) => text.slice(start, at[i] ?? text.length))
+  })
+  const max = fc.oneof(fc.integer({ min: 0, max: 24 }), fc.constant(Infinity))
+
+  const hold = (pieces: readonly string[], limit: number, kind: TextKind): { held: string; full: boolean } => {
+    const buffer = new TextBuffer(limit, kind)
+    for (const p of pieces) buffer.append(p)
+    const full = buffer.full
+    return { held: buffer.take(), full }
+  }
+
+  it('a block: normalizeText gives the same result, alone or joined with any text, until it is full', () => {
+    fc.assert(
+      fc.property(appended, max, raw, raw, (pieces, limit, before, after) => {
+        const text = pieces.join('')
+        const { held, full } = hold(pieces, limit, 'block')
+        const given = normalizeText(before + text + after)
+        const got = normalizeText(before + held + after)
+        if (full) {
+          // No output can show it: nor any text it is joined into.
+          expect(normalizeText(text).length).toBeGreaterThan(limit)
+          expect(got.length).toBeGreaterThan(limit)
+          expect(given.length).toBeGreaterThan(limit)
+        } else if (got !== given) {
+          // A run of more than limit + 1 line breaks, held as limit + 1: only where it is between two kept characters.
+          expect([got.length, given.length].every((n) => n > limit)).toBe(true)
+        }
+        if (!full) expect(normalizeText(held)).toBe(normalizeText(text))
+        // About three times the limit at most, and never more than the text and one space.
+        expect(held.length).toBeLessThanOrEqual(Math.min(3 * limit + 5, text.length + 1))
+      }),
+      { numRuns: 20_000 },
+    )
+  })
+  it('a cell: normalizeText and tableLine give the same results, alone or joined with any text, until it is full', () => {
+    fc.assert(
+      fc.property(appended, max, raw, raw, (pieces, limit, before, after) => {
+        const text = pieces.join('')
+        const { held, full } = hold(pieces, limit, 'cell')
+        if (full) {
+          expect(tableLine([text]).length).toBeGreaterThan(limit)
+          expect(tableLine([before + held + after]).length).toBeGreaterThan(limit)
+          expect(tableLine([before + text + after]).length).toBeGreaterThan(limit)
+        } else {
+          // Line breaks are kept: `rows` shows them all.
+          expect(normalizeText(before + held + after)).toBe(normalizeText(before + text + after))
+          expect(tableLine([before + held + after])).toBe(tableLine([before + text + after]))
+        }
+        expect(held.length).toBeLessThanOrEqual(text.length + 1)
+      }),
+      { numRuns: 20_000 },
+    )
+  })
+  it('texts joined from held texts are held the same way (a title of paragraphs, a cell of paragraphs)', () => {
+    fc.assert(
+      fc.property(fc.array(raw, { maxLength: 4 }), fc.constantFrom(' ', '\n', ''), (paragraphs, join) => {
+        const outer = new TextBuffer(Infinity, 'block')
+        paragraphs.forEach((p, i) => {
+          if (i > 0) outer.append(join)
+          outer.append(hold([p], Infinity, 'block').held)
+        })
+        expect(normalizeText(outer.take())).toBe(normalizeText(paragraphs.join(join)))
+      }),
+      { numRuns: 5_000 },
+    )
+  })
+  it('keeps a CR last and a LF first at its edges, so a CRLF across two texts stays one line break', () => {
+    const held = (text: string) => hold([text], 3, 'block').held
+    expect(normalizeText(`x${held('a\r')}${held('\nb')}`)).toBe('xa\nb')
+    expect(normalizeText(`x${held('a\r')}${held(' \nb')}`)).toBe('xa\n\nb')
+    expect(normalizeText(`a${held('\r')}${held(SHY)}${held('\n')}b`)).toBe('a\n\nb')
+    // Too many line breaks to show are held as limit + 1, a CR still last.
+    expect(held(`a${'\n'.repeat(50)}\r`)).toBe(`a${'\n'.repeat(3)}\r`)
+    expect(held(`${'\r'.repeat(50)}b`)).toBe(` ${'\n'.repeat(4)}b`)
+  })
+  it('stops at the first character past the limit, keeping a surrogate pair whole, and ignores what follows', () => {
+    const buffer = new TextBuffer(5, 'block')
+    buffer.append('ab cd')
+    expect(buffer.full).toBe(false)
+    buffer.append('😀 tail')
+    expect(buffer.full).toBe(true)
+    buffer.append('more')
+    expect(buffer.take()).toBe('ab cd😀')
+    // take() starts again empty.
+    buffer.append(' x ')
+    expect([buffer.full, buffer.take()]).toEqual([false, ' x '])
   })
 })

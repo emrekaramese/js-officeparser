@@ -1,4 +1,4 @@
-import type { ResolvedOptions, Source, WarningKind } from '../../api/types'
+import type { Limits, ResolvedOptions, Source, WarningKind } from '../../api/types'
 import {
   type AddResult,
   type BlockSink,
@@ -10,7 +10,7 @@ import {
   type TextBlock,
 } from '../../core/result'
 import type { OpcPackage } from '../../opc/package'
-import { normalizeText } from '../../text/normalize'
+import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
@@ -63,7 +63,7 @@ export async function readSlide(
   out: ResultBuilder,
   state: SlideState,
 ): Promise<void> {
-  const reader = new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits.maxCells)
+  const reader = new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits)
   try {
     await pkg.parse(part, reader)
   } catch (err) {
@@ -90,7 +90,7 @@ export async function readNotes(
   sink: BlockSink,
 ): Promise<void> {
   const state: SlideState = { hidden, title: undefined, footers: [], probeFound: false }
-  await pkg.parse(part, new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits.maxCells))
+  await pkg.parse(part, new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits))
 }
 
 /** The kind of part a SlideReader reads, which is also the `part` of the blocks it adds. */
@@ -175,8 +175,11 @@ interface OpenShape {
   /** Its `p:ph@type`; undefined when it is no placeholder. */
   placeholder: string | undefined
   role: TextRole
-  /** The paragraph texts of a title or a footer, kept until the shape ends. */
-  readonly texts: string[]
+  /**
+   * The paragraph texts of a title or a footer, joined (with ' ' or '\n') until the shape ends; held like a paragraph's
+   * own text (see TextBuffer), so a title or footer no output can show is not held whole either.
+   */
+  joined: TextBuffer | undefined
 }
 
 /**
@@ -204,8 +207,9 @@ class SlideReader implements XmlHandler {
   readonly #kind: PartKind
   readonly #ctx: SlideCtx
   readonly #state: SlideState
-  /** limits.maxCells, which bounds what a TableReader keeps. */
+  /** limits.maxCells, which bounds what a TableReader keeps, and limits.maxOutputChars, which bounds the text held. */
   readonly #maxCells: number
+  readonly #maxChars: number
   /** The sink given, or a probe once the root shows the slide is hidden and not included. */
   #sink: BlockSink
   /** Whether #sink is the probe of an excluded hidden slide (see SlideState.probeFound). */
@@ -234,12 +238,13 @@ class SlideReader implements XmlHandler {
   /** The SmartArt frames of the slide, in document order. */
   readonly #smartArt: SmartArtFrame[] = []
 
-  constructor(part: string, kind: PartKind, ctx: SlideCtx, sink: BlockSink, state: SlideState, maxCells: number) {
+  constructor(part: string, kind: PartKind, ctx: SlideCtx, sink: BlockSink, state: SlideState, limits: Limits) {
     this.#part = part
     this.#kind = kind
     this.#ctx = ctx
     this.#state = state
-    this.#maxCells = maxCells
+    this.#maxCells = limits.maxCells
+    this.#maxChars = limits.maxOutputChars
     this.#sink = sink
   }
 
@@ -314,7 +319,7 @@ class SlideReader implements XmlHandler {
     if (name.ns === NS.p) {
       switch (name.local) {
         case 'sp':
-          this.#shape = { depth, placeholder: undefined, role: 'textBox', texts: [] }
+          this.#shape = { depth, placeholder: undefined, role: 'textBox', joined: undefined }
           return
         case 'graphicFrame':
           if (this.#kind === 'notes') break
@@ -360,7 +365,7 @@ class SlideReader implements XmlHandler {
       // The placeholder is known: p:nvSpPr comes first.
       shape.role = roleOf(this.#kind, shape.placeholder, this.#ctx.include.headersFooters)
       if (shape.role !== 'none') {
-        this.#inner = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph))
+        this.#inner = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph), this.#maxChars, 'block')
         this.#innerDepth = depth
         return
       }
@@ -391,7 +396,7 @@ class SlideReader implements XmlHandler {
         const kind = unsupportedKind(segment)
         if (kind !== undefined) this.#warnUnsupported(kind)
       } else if (name.local === 'tbl' && depth === frame + 3 && this.#frameContent === 'table') {
-        this.#inner = new TableReader(this.#maxCells)
+        this.#inner = new TableReader(this.#maxCells, this.#maxChars)
         this.#innerDepth = depth
         return
       }
@@ -454,7 +459,9 @@ class SlideReader implements XmlHandler {
     switch (shape.role) {
       case 'title':
       case 'footer':
-        shape.texts.push(p.text)
+        if (shape.joined === undefined) shape.joined = new TextBuffer(this.#maxChars, 'block')
+        else shape.joined.append(shape.role === 'title' ? ' ' : '\n')
+        shape.joined.append(p.text)
         return
       case 'paragraphs':
         this.#emit(paragraph(p, this.#source()))
@@ -472,13 +479,13 @@ class SlideReader implements XmlHandler {
 
   #endShape(shape: OpenShape): void {
     this.#shape = undefined
+    const text = shape.joined?.take() ?? ''
     if (shape.role === 'title') {
-      const text = shape.texts.join(' ')
       const result = this.#emit({ kind: 'heading', level: 1, text, path: [], source: this.#source() })
       if (result === 'added' && this.#state.title === undefined) this.#state.title = normalizeText(text)
     } else if (shape.role === 'footer' && (this.#hidden === undefined || this.#sink.includeHidden)) {
-      const text = normalizeText(shape.texts.join('\n'))
-      if (text !== '') this.#state.footers.push(text)
+      const footer = normalizeText(text)
+      if (footer !== '') this.#state.footers.push(footer)
     }
   }
 

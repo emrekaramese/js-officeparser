@@ -1,5 +1,5 @@
 import { cellHasText } from '../../core/result'
-import { normalizeText } from '../../text/normalize'
+import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
@@ -56,11 +56,15 @@ function firstText(row: readonly GridCell[]): string | undefined {
  * table is then cut (reported as truncated) rather than dropped as empty, as the whole table would be. The columns a
  * `rowSpan` covers are tracked up to the first max(floor(maxCells) + 1, TRACKED_COLUMNS) columns, whether their cells
  * are stored or not, so that maxCells does not change which cells have text; past them a covered cell's text counts.
+ * A cell's text is held in a TextBuffer bounded by `maxChars` (limits.maxOutputChars): a cell whose line no output can
+ * show is cut where that is known, which changes no output (its row is never output).
  *
  * A state machine over the element depth; the work per cell is constant.
  */
 export class TableReader implements XmlHandler {
   readonly #maxCells: number
+  /** limits.maxOutputChars, which bounds the text held for a cell or a paragraph. */
+  readonly #maxChars: number
   /** The most cells a stored row keeps: the narrowest width whose first row already exceeds maxCells. */
   readonly #cap: number
   /** The number of columns whose rowSpan coverage is tracked: at least #cap. */
@@ -94,13 +98,16 @@ export class TableReader implements XmlHandler {
   #spanRows = 1
   /** The open cell whose text is read: stored, or only checked for text; undefined when none is. */
   #cell: 'store' | 'check' | undefined = undefined
-  /** The stored cell's paragraphs so far, joined with '\n'; undefined before the first. */
-  #cellText: string | undefined = undefined
+  /** The stored cell's paragraphs so far, joined with '\n', and whether it has had one. */
+  readonly #cellText: TextBuffer
+  #cellParagraphs = false
   /** The text body being read. */
   #body: TextBodyReader | undefined = undefined
 
-  constructor(maxCells: number) {
+  constructor(maxCells: number, maxChars: number) {
     this.#maxCells = maxCells
+    this.#maxChars = maxChars
+    this.#cellText = new TextBuffer(maxChars, 'cell')
     this.#cap = Math.floor(maxCells) + 1
     this.#trackedColumns = Math.max(this.#cap, TRACKED_COLUMNS)
   }
@@ -131,7 +138,7 @@ export class TableReader implements XmlHandler {
       }
     } else if (depth === BODY && a && name.local === 'txBody') {
       // Inside a cell whose text is read: the others are skipped.
-      this.#body = new TextBodyReader((p) => this.#paragraph(p))
+      this.#body = new TextBodyReader((p) => this.#paragraph(p), this.#maxChars, 'cell')
       return
     }
     this.#skipDepth = depth
@@ -240,7 +247,9 @@ export class TableReader implements XmlHandler {
 
   #paragraph(p: DmlParagraph): void {
     if (this.#cell === 'store') {
-      this.#cellText = this.#cellText === undefined ? p.text : `${this.#cellText}\n${p.text}`
+      if (this.#cellParagraphs) this.#cellText.append('\n')
+      this.#cellParagraphs = true
+      this.#cellText.append(p.text)
     } else if (this.#unstoredText === undefined) {
       const text = normalizeText(p.text)
       if (text !== '') this.#unstoredText = text
@@ -248,8 +257,8 @@ export class TableReader implements XmlHandler {
   }
 
   #endCell(): void {
-    if (this.#cell === 'store') this.#row?.push(this.#cellText ?? '')
+    if (this.#cell === 'store') this.#row?.push(this.#cellText.take())
     this.#cell = undefined
-    this.#cellText = undefined
+    this.#cellParagraphs = false
   }
 }

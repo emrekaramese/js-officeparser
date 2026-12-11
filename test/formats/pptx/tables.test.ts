@@ -288,7 +288,7 @@ const ROOT_NS =
 
 /** Parses `frame` and routes the events inside its `a:tbl` to a TableReader, as the slide reader does. */
 async function tableRows(frame: string, maxCells: number): Promise<(string | null)[][]> {
-  const reader = new TableReader(maxCells)
+  const reader = new TableReader(maxCells, Infinity)
   let depth = 0
   let tblDepth = 0
   const router: XmlHandler = {

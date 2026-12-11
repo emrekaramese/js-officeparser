@@ -130,3 +130,176 @@ function normalize(raw: string, oneLine: boolean): string {
   // A lone piece is a slice of `raw`, which may be a view of it or `raw` itself; anything joined is a new flat string.
   return pieces === 1 ? detach(text) : text
 }
+
+const SOFT_HYPHEN = String.fromCharCode(0xad)
+
+/**
+ * What a TextBuffer holds, which sets how its line breaks count towards the output: 'block', the text of a block,
+ * where normalizeText keeps each line break between two characters; 'cell', the text of a table cell, whose line in
+ * the table text makes those line breaks one space (tableLine) while its value in `rows` keeps them all.
+ */
+export type TextKind = 'block' | 'cell'
+
+/**
+ * Joins the raw text of a block or a table cell as it is read, holding no more of it than an output could show (spec
+ * §5.2 memory model, §9): at most about three times the output limit `max`, however long the text is in the document
+ * (a cell's line breaks excepted: `rows` keeps them). normalizeText and tableLine give the same result for the text it
+ * holds as for the text appended, also when it is joined with other text before or after it, so texts joined from
+ * paragraphs (a title, a cell) are held the same way, unless no output could show the result:
+ *
+ * - Characters normalizeText keeps (isKept) are held as they are.
+ * - The other characters between two kept ones are held as normalizeText writes them: their line breaks (a CRLF
+ *   counting as one) as '\n', else one space when there is a blank among them, else nothing.
+ * - Those before the first kept character and after the last are held as as many line breaks, else one space, else
+ *   (deleted characters only) one soft hyphen; a LF stays first and a CR last, so that joined after a CR or before a
+ *   LF they make one line break with it exactly when they did.
+ * - The text is full once its output length (normalizeText's result for a block, its line for a cell, both counted
+ *   from the first kept character to the last) is over `max`. No output can show it, nor a text it is joined into,
+ *   so nothing more is held. For the same reason a block's run of more than `max + 1` line breaks is held as
+ *   `max + 1` of them: between two kept characters they are already too many.
+ *
+ * Its text is joined from pieces that own their memory into one flat string (StringJoiner), so text appended in many
+ * small pieces (runs, line breaks) costs no more than its length.
+ */
+export class TextBuffer {
+  readonly #max: number
+  readonly #cell: boolean
+  readonly #out = new StringJoiner()
+  /** The output length (see the class) of the text held, up to its last kept character. */
+  #length = 0
+  #full = false
+  /** Whether a kept character is held. */
+  #started = false
+  // The characters appended since the last kept character, or since the start, which are not held yet:
+  /** Whether there are any. */
+  #pending = false
+  /** Whether the first of them is a LF, which ends one line break with a CR just before it. */
+  #firstLf = false
+  /** The line breaks among them, a CRLF counting as one. */
+  #breaks = 0
+  /** Whether there is a blank among them. */
+  #blank = false
+  /** Whether the last of them is a CR, which ends one line break with a LF just after it. */
+  #cr = false
+
+  constructor(max: number, kind: TextKind) {
+    this.#max = max
+    this.#cell = kind === 'cell'
+  }
+
+  /** Whether no output can show the text any more, so nothing more is held (see the class). */
+  get full(): boolean {
+    return this.#full
+  }
+
+  append(raw: string): void {
+    if (this.#full) return
+    const length = raw.length
+    /** Where the current run of kept characters starts in `raw`, or -1 outside one. */
+    let run = -1
+    for (let i = 0; i < length; i++) {
+      const c = raw.charCodeAt(i)
+      if (!isKept(c)) {
+        if (run !== -1) {
+          this.#hold(raw, run, i)
+          run = -1
+        }
+        this.#skip(c)
+        continue
+      }
+      if (run === -1) {
+        this.#separate()
+        run = i
+      }
+      if (++this.#length > this.#max) {
+        // No output can show the text: it is held up to this character (a whole surrogate pair), and no further.
+        const end = c >= 0xd800 && c <= 0xdbff && isLowSurrogate(raw.charCodeAt(i + 1)) ? i + 2 : i + 1
+        this.#hold(raw, run, end)
+        this.#full = true
+        return
+      }
+    }
+    if (run !== -1) this.#hold(raw, run, length)
+  }
+
+  /** Returns the text held (see the class) and starts again empty. */
+  take(): string {
+    if (!this.#full) this.#out.append(this.#edge())
+    const text = this.#out.take()
+    this.#length = 0
+    this.#full = false
+    this.#started = false
+    this.#clear()
+    return text
+  }
+
+  /** Holds `raw` from `start` to `end`, a run of kept characters, as a string that owns its memory. */
+  #hold(raw: string, start: number, end: number): void {
+    this.#out.append(start === 0 && end === raw.length ? raw : detach(raw.slice(start, end)))
+  }
+
+  /** `c`, which is not kept, joins the characters not held yet. */
+  #skip(c: number): void {
+    if (!this.#pending) {
+      this.#pending = true
+      this.#firstLf = c === LF
+    }
+    if (c === LF) {
+      // After a CR, the LF of a CRLF: the CR counted the line break.
+      if (this.#cr) this.#cr = false
+      else this.#breaks++
+    } else if (c === CR) {
+      this.#breaks++
+      this.#cr = true
+    } else {
+      if (isBlank(c)) this.#blank = true
+      this.#cr = false
+    }
+  }
+
+  /** A kept character comes: the characters not held yet are held before it (see the class). */
+  #separate(): void {
+    if (this.#pending) {
+      const breaks = this.#heldBreaks()
+      if (!this.#started) {
+        // The edge before the first kept character, which is not counted: an edge is trimmed. A LF stays first.
+        if (breaks > 0) this.#out.append(`${this.#firstLf ? '' : ' '}${'\n'.repeat(breaks)}`)
+        else if (this.#blank) this.#out.append(' ')
+      } else if (breaks > 0) {
+        this.#out.append('\n'.repeat(breaks))
+        this.#length += this.#cell ? 1 : breaks
+      } else if (this.#blank) {
+        this.#out.append(' ')
+        this.#length++
+      }
+      this.#clear()
+    }
+    this.#started = true
+  }
+
+  /** The characters not held yet, once nothing follows them (see the class): a CR stays last, a LF first. */
+  #edge(): string {
+    if (!this.#pending) return ''
+    const breaks = this.#heldBreaks()
+    if (breaks === 0) return this.#blank ? ' ' : SOFT_HYPHEN
+    const first = this.#started || this.#firstLf ? '' : ' '
+    return `${first}${'\n'.repeat(breaks - 1)}${this.#cr ? '\r' : '\n'}`
+  }
+
+  /** The line breaks not held yet, as many as are held for them (see the class). */
+  #heldBreaks(): number {
+    return this.#cell ? this.#breaks : Math.min(this.#breaks, this.#max + 1)
+  }
+
+  #clear(): void {
+    this.#pending = false
+    this.#firstLf = false
+    this.#breaks = 0
+    this.#blank = false
+    this.#cr = false
+  }
+}
+
+function isLowSurrogate(c: number): boolean {
+  return c >= 0xdc00 && c <= 0xdfff
+}

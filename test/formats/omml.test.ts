@@ -10,7 +10,7 @@ const ROOT_NS =
 
 /** Parses `<m:oMath>` around `xml`, routes the events inside it to an OmmlLinearizer and returns its text. */
 const linear = async (xml: string): Promise<string> => {
-  const math = new OmmlLinearizer()
+  const math = new OmmlLinearizer(Infinity, 'block')
   let depth = 0
   const router: XmlHandler = {
     start: (name, attrs) => {
@@ -145,7 +145,7 @@ const nestDelimiters = (math: OmmlLinearizer, levels: number, inner: string): vo
 }
 
 it('nests delimiters without copying their inner text once per level', () => {
-  const small = new OmmlLinearizer()
+  const small = new OmmlLinearizer(Infinity, 'block')
   nestDelimiters(small, 3, 'x')
   expect(small.text()).toBe('(((x|0)|1)|2)')
 
@@ -153,7 +153,7 @@ it('nests delimiters without copying their inner text once per level', () => {
   // Built as a rope it takes well under a millisecond.
   const levels = 250
   const inner = 'x'.repeat(64 * 1024 * 1024)
-  const math = new OmmlLinearizer()
+  const math = new OmmlLinearizer(Infinity, 'block')
   const started = performance.now()
   nestDelimiters(math, levels, inner)
   const text = math.text()
@@ -165,7 +165,7 @@ it('nests delimiters without copying their inner text once per level', () => {
 })
 
 it('handles deep nesting without recursion', () => {
-  const math = new OmmlLinearizer()
+  const math = new OmmlLinearizer(Infinity, 'block')
   const box = { ns: NS.m, local: 'box' }
   const arg = { ns: NS.m, local: 'e' }
   const t = { ns: NS.m, local: 't' }

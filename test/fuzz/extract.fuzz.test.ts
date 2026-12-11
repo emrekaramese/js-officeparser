@@ -88,8 +88,14 @@ it('A4: never throws on mutated slide XML', async () => {
 // it is; SmartArt text is 'vS<n>' / 'hS<n>'. Footers are 'vF<k>' / 'hF<k>' with k in 0–1, so that they repeat. Date and slide-number placeholders and the
 // text boxes of notes slides say 'dropped': they are never read.
 
-/** A paragraph or cell text: a token, or text that normalizes to nothing. */
-type Fill = 'word' | 'empty' | 'blank'
+/**
+ * A paragraph or cell text: a token, a token and LONG (so that an output limit can fall inside one text), or text that
+ * normalizes to nothing.
+ */
+type Fill = 'word' | 'long' | 'empty' | 'blank'
+
+/** Words that are neither visible nor hidden tokens, joined by every kind of character normalization skips. */
+const LONG = ' w\u00adx\u00a0\tyz\n'.repeat(24)
 
 interface ParaGen {
   fill: Fill
@@ -127,7 +133,7 @@ interface SlideGen {
   notes: Array<{ hidden: boolean; paras: Fill[] }> | undefined
 }
 
-const fill = fc.constantFrom<Fill>('word', 'word', 'word', 'empty', 'blank')
+const fill = fc.constantFrom<Fill>('word', 'word', 'word', 'long', 'empty', 'blank')
 const hidden = fc.constantFrom(false, false, true)
 const rare = fc.constantFrom(false, false, false, false, true)
 
@@ -219,7 +225,7 @@ class Renderer {
   #text(f: Fill, hide: boolean, infix = ''): string {
     if (f === 'empty') return ''
     if (f === 'blank') return ' \t '
-    return `${hide ? 'h' : 'v'}${infix}${this.#tokens++}`
+    return `${hide ? 'h' : 'v'}${infix}${this.#tokens++}${f === 'long' ? LONG : ''}`
   }
 
   #slide(s: SlideGen, n: number, extra: Record<string, string>): SlideSpec {
@@ -272,9 +278,10 @@ class Renderer {
           o,
         )
       case 'ph': {
-        const word = it.fill === 'word'
+        const word = it.fill === 'word' || it.fill === 'long'
+        const long = it.fill === 'long' ? LONG : ''
         if (it.type === 'dt' || it.type === 'sldNum') return shape.ph(it.type, word ? 'dropped' : '', o)
-        if (it.type === 'ftr') return shape.ph(it.type, word ? `${hide ? 'h' : 'v'}F${it.variant}` : '', o)
+        if (it.type === 'ftr') return shape.ph(it.type, word ? `${hide ? 'h' : 'v'}F${it.variant}${long}` : '', o)
         return shape.ph(it.type, this.#text(it.fill, hide), o)
       }
       case 'table': {

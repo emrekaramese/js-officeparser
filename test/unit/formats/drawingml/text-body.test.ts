@@ -1,5 +1,6 @@
 import { StopReading } from '../../../../src/core/result.ts'
 import { type DmlParagraph, TextBodyReader } from '../../../../src/formats/drawingml/text-body.ts'
+import { normalizeText, type TextKind, tableLine } from '../../../../src/text/normalize.ts'
 import { parseXml, type XmlHandler } from '../../../../src/xml/parse.ts'
 import { ctx, enc } from '../../../helpers/common.ts'
 
@@ -8,13 +9,24 @@ const ROOT_NS =
   'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ' +
   'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
 
-/** Parses `<root>` around `xml` and routes the events inside it to a TextBodyReader, as a slide reader would. */
-const feed = async (xml: string, onParagraph?: (p: DmlParagraph) => void): Promise<DmlParagraph[]> => {
+/**
+ * Parses `<root>` around `xml` and routes the events inside it to a TextBodyReader, as a slide reader would; the
+ * reader holds texts of `kind` bounded by `maxChars` (default: unbounded block text).
+ */
+const feed = async (
+  xml: string,
+  onParagraph?: (p: DmlParagraph) => void,
+  { maxChars = Infinity, kind = 'block' }: { maxChars?: number; kind?: TextKind } = {},
+): Promise<DmlParagraph[]> => {
   const list: DmlParagraph[] = []
-  const reader = new TextBodyReader((p) => {
-    list.push(p)
-    onParagraph?.(p)
-  })
+  const reader = new TextBodyReader(
+    (p) => {
+      list.push(p)
+      onParagraph?.(p)
+    },
+    maxChars,
+    kind,
+  )
   let depth = 0
   const router: XmlHandler = {
     start: (name, attrs) => {
@@ -101,4 +113,44 @@ it('reports each paragraph as soon as it ends', async () => {
   })
   await expect(stop).rejects.toBeInstanceOf(StopReading)
   expect(seen).toEqual(['bir'])
+})
+
+describe('holds a paragraph only as far as an output of maxChars characters could show it', () => {
+  const M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+  const run = (t: string) => `<a:r><a:t>${t}</a:t></a:r>`
+
+  it('cuts a text no output can show where that is known, in runs and in equations', async () => {
+    const [plain, math] = await feed(
+      `<a:p>${run('a'.repeat(100))}${run(' tail')}</a:p>` +
+        `<a:p>${run('x ')}<m:oMath ${M}><m:r><m:t>${'b'.repeat(100)}</m:t></m:r></m:oMath>${run(' tail')}</a:p>`,
+      undefined,
+      { maxChars: 10 },
+    )
+    expect(plain?.text).toBe('a'.repeat(11))
+    // The equation's m:t holds 11 b's; the paragraph, 11 characters in all.
+    expect(math?.text).toBe(`x ${'b'.repeat(9)}`)
+  })
+  it('keeps every text an output could show as it normalizes', async () => {
+    const texts = (
+      await feed(
+        `<a:p>${run(` a${' \t'.repeat(500)}b `)}</a:p><a:p>${run('x')}${'<a:br/>'.repeat(9)}${run('y')}</a:p>` +
+          `<a:p>${'<a:br/>'.repeat(500)}${run('z')}${'<a:br/>'.repeat(500)}</a:p>`,
+        undefined,
+        { maxChars: 10 },
+      )
+    ).map((p) => p.text)
+    expect(texts.map(normalizeText)).toEqual(['a b', `x${'\n'.repeat(9)}y`, 'z'])
+    // The edges of the last one are held as 11 line breaks: enough, when joined, to be too many to show.
+    expect(texts[2]).toBe(`${'\n'.repeat(11)}z${'\n'.repeat(11)}`)
+  })
+  it('in a table cell, keeps every line break (rows shows them) but cuts a line no output can show', async () => {
+    const [breaks, long] = await feed(
+      `<a:p>${run('x')}${'<a:br/>'.repeat(50)}${run('y')}</a:p><a:p>${run('c '.repeat(50))}</a:p>`,
+      undefined,
+      { maxChars: 10, kind: 'cell' },
+    )
+    expect(breaks?.text).toBe(`x${'\n'.repeat(50)}y`)
+    expect(tableLine([breaks?.text ?? ''])).toBe('x y')
+    expect(long?.text).toBe(`${'c '.repeat(5)}c`)
+  })
 })

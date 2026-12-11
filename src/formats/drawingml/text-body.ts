@@ -1,9 +1,14 @@
+import { TextBuffer, type TextKind } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
 import { OmmlLinearizer } from '../omml'
 
-/** One DrawingML paragraph (`a:p`) as read: raw text (normalized later by the result builder), level and bullet. */
+/** One DrawingML paragraph (`a:p`) as read: its text, level and bullet. */
 export interface DmlParagraph {
+  /**
+   * Its raw text as a TextBuffer holds it (normalized later by the result builder): normalizeText and tableLine give
+   * the same result for it as for the text as written, alone or joined with other text, unless no output can show it.
+   */
   text: string
   /** `a:pPr@lvl`, clamped to 0–8; 0 when absent or not an integer. */
   level: number
@@ -32,11 +37,16 @@ const BULLETS: ReadonlyMap<string, DmlParagraph['bullet']> = new Map([
  *   space. Text inside `a:rPr`, `a:endParaRPr` and `a:extLst` is not read.
  * - Level and bullet come from the paragraph's own `a:pPr` (see DmlParagraph).
  *
- * A state machine over the element depth: it keeps only the open paragraph's text, never recurses over nesting, and
- * cuts no strings (the parser's strings already own their memory).
+ * The open paragraph's text is held in a TextBuffer of `kind` ('cell' inside a table cell), so what is held is
+ * bounded by the output limit `maxChars` (spec §5.2, §9): a paragraph whose text no output can show is cut where that
+ * is known, and its block, which can never be added, is reported like the whole one. A state machine over the element
+ * depth: it keeps only the open paragraph's text and never recurses over nesting.
  */
 export class TextBodyReader implements XmlHandler {
   private readonly onParagraph: (p: DmlParagraph) => void
+  /** The output limit (limits.maxOutputChars) and the kind of text read, for the paragraph and equation texts. */
+  private readonly maxChars: number
+  private readonly kind: TextKind
   /** The number of open elements inside the text body. */
   private depth = 0
   /** The depth of the outermost open element whose subtree gives no text; 0 when there is none. */
@@ -54,12 +64,15 @@ export class TextBodyReader implements XmlHandler {
   private mathParaDepth = 0
   private mathParaHasText = false
   /** The open paragraph. */
-  private paragraphText = ''
+  private readonly paragraphText: TextBuffer
   private level = 0
   private bullet: DmlParagraph['bullet']
 
-  constructor(onParagraph: (p: DmlParagraph) => void) {
+  constructor(onParagraph: (p: DmlParagraph) => void, maxChars: number, kind: TextKind) {
     this.onParagraph = onParagraph
+    this.maxChars = maxChars
+    this.kind = kind
+    this.paragraphText = new TextBuffer(maxChars, kind)
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -76,7 +89,7 @@ export class TextBodyReader implements XmlHandler {
       } else this.startInParagraph(name.local, attrs, depth)
     } else if (name.ns === NS.m && this.paragraphDepth !== 0) {
       if (name.local === 'oMath') {
-        this.math = new OmmlLinearizer()
+        this.math = new OmmlLinearizer(this.maxChars, this.kind)
         this.mathDepth = depth
       } else if (name.local === 'oMathPara' && this.mathParaDepth === 0) {
         this.mathParaDepth = depth
@@ -105,12 +118,11 @@ export class TextBodyReader implements XmlHandler {
   text(text: string): void {
     if (this.skipDepth !== 0) return
     if (this.math !== undefined) this.math.text(text)
-    else if (this.tDepth !== 0 && this.depth === this.tDepth) this.paragraphText += text
+    else if (this.tDepth !== 0 && this.depth === this.tDepth) this.paragraphText.append(text)
   }
 
   private startParagraph(depth: number): void {
     this.paragraphDepth = depth
-    this.paragraphText = ''
     this.level = 0
     this.bullet = undefined
   }
@@ -119,7 +131,7 @@ export class TextBodyReader implements XmlHandler {
     if (local === 't') {
       this.tDepth = depth
     } else if (local === 'br') {
-      this.paragraphText += '\n'
+      this.paragraphText.append('\n')
     } else if (local === 'pPr' && depth === this.paragraphDepth + 1) {
       // The paragraph's own properties; a field's a:pPr (a:fld/a:pPr) is one level deeper and does not count.
       this.pPrDepth = depth
@@ -136,19 +148,18 @@ export class TextBodyReader implements XmlHandler {
     const text = math.text()
     if (text === '') return
     if (this.mathParaDepth !== 0) {
-      if (this.mathParaHasText) this.paragraphText += ' '
+      if (this.mathParaHasText) this.paragraphText.append(' ')
       this.mathParaHasText = true
     }
-    this.paragraphText += text
+    this.paragraphText.append(text)
   }
 
   private endParagraph(): void {
-    const paragraph: DmlParagraph = { text: this.paragraphText, level: this.level, bullet: this.bullet }
+    const paragraph: DmlParagraph = { text: this.paragraphText.take(), level: this.level, bullet: this.bullet }
     this.paragraphDepth = 0
     this.pPrDepth = 0
     this.tDepth = 0
     this.mathParaDepth = 0
-    this.paragraphText = ''
     this.onParagraph(paragraph)
   }
 }

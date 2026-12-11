@@ -1,3 +1,4 @@
+import { TextBuffer, type TextKind } from '../text/normalize'
 import { NS } from '../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../xml/parse'
 
@@ -27,8 +28,10 @@ interface Frame {
   readonly kind: Kind
   /** Its local name in the math namespace; '' for elements of other namespaces. */
   readonly local: string
-  /** SEQUENCE, TEXT and JOIN: its text so far. */
+  /** SEQUENCE and JOIN: its text so far. */
   text: string
+  /** TEXT: its text so far, once it has any (see OmmlLinearizer). */
+  held: TextBuffer | undefined
   /** STRUCTURE: the texts of its math children, by local name, in order. */
   readonly args: Arg[] | undefined
   /** m:nary: m:naryPr/m:chr; m:d: m:dPr/m:begChr, m:sepChr, m:endChr. Undefined: the default. */
@@ -58,11 +61,20 @@ interface Arg {
  *   one space.
  * - Property elements (`m:*Pr`, `m:ctrlPr`, `w:rPr`, `a:rPr`) and text outside `m:t` give no text.
  *
- * Nesting is tracked with an explicit stack, so the depth of the equation never deepens the call stack.
+ * Nesting is tracked with an explicit stack, so the depth of the equation never deepens the call stack. The text of
+ * each `m:t` is held in a TextBuffer of the output limit `maxChars` and the `kind` of the text the equation is in, so a
+ * single long `m:t` is held only as far as an output could show it (spec §5.2, §9).
  */
 export class OmmlLinearizer implements XmlHandler {
   /** The open elements; the first is the equation itself and is never closed. */
   private readonly stack: Frame[] = [frame(SEQUENCE, '')]
+  private readonly maxChars: number
+  private readonly kind: TextKind
+
+  constructor(maxChars: number, kind: TextKind) {
+    this.maxChars = maxChars
+    this.kind = kind
+  }
 
   start(name: XmlName, attrs: XmlAttrs): void {
     const parent = this.stack.at(-1) as Frame
@@ -80,8 +92,10 @@ export class OmmlLinearizer implements XmlHandler {
     const text = textOf(child)
     switch (parent.kind) {
       case SEQUENCE:
-      case TEXT:
         parent.text += text
+        break
+      case TEXT:
+        this.held(parent).append(text)
         break
       case JOIN:
         if (text !== '') parent.text = parent.text === '' ? text : `${parent.text} ${text}`
@@ -99,8 +113,14 @@ export class OmmlLinearizer implements XmlHandler {
   text(text?: string): string | undefined {
     if (text === undefined) return (this.stack[0] as Frame).text
     const current = this.stack.at(-1) as Frame
-    if (current.kind === TEXT) current.text += text
+    if (current.kind === TEXT) this.held(current).append(text)
     return undefined
+  }
+
+  /** The text of the `m:t` frame `f`. */
+  private held(f: Frame): TextBuffer {
+    f.held ??= new TextBuffer(this.maxChars, this.kind)
+    return f.held
   }
 
   /** Records a character an `m:naryPr` or `m:dPr` child sets on its structure. */
@@ -136,6 +156,7 @@ function frame(kind: Kind, local: string): Frame {
     kind,
     local,
     text: '',
+    held: undefined,
     args: kind === STRUCTURE ? [] : undefined,
     chr: undefined,
     begChr: undefined,
@@ -160,6 +181,7 @@ function kindOf(name: XmlName): Kind {
 /** The linear text of a closed element. */
 function textOf(f: Frame): string {
   if (f.kind === PROPERTY) return ''
+  if (f.kind === TEXT) return f.held?.take() ?? ''
   if (f.kind !== STRUCTURE) return f.text
   const args = f.args as Arg[]
   const e = argText(args, 'e')

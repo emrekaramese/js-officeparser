@@ -59,7 +59,8 @@ export async function readSmartArt(
   if ((await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)).length === 0) return []
   const data = followed(await pkg.rel(hostPart, dataRelId), 'diagramData')
   if (data === undefined || !claim(data.target, seen, probed)) return []
-  const model = new DataModelReader(data.target)
+  const maxChars = pkg.ctx.limits.maxOutputChars
+  const model = new DataModelReader(data.target, maxChars)
   if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
 
   const drawingRelId = model.drawingRelId
@@ -67,10 +68,10 @@ export async function readSmartArt(
     drawingRelId === undefined ? undefined : followed(await pkg.rel(hostPart, drawingRelId), 'diagramDrawing')
   // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
   if (drawing !== undefined && pkg.has(drawing.target) && claim(drawing.target, seen, probed)) {
-    const reader = new DrawingReader(drawing.target)
+    const reader = new DrawingReader(drawing.target, maxChars)
     // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
     if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
-      return reader.texts
+      return reader.texts.list
   }
   return model.texts(pkg.ctx.scheduler)
 }
@@ -91,10 +92,30 @@ function claim(name: string, seen: Set<string>, probed: Set<string> | undefined)
   return true
 }
 
-/** Adds the normalized text of `p` to `texts` unless it is empty. */
-function keepText(texts: string[], p: DmlParagraph): void {
-  const text = normalizeText(p.text)
-  if (text !== '') texts.push(text)
+/**
+ * Normalized, non-empty paragraph texts that become consecutive blocks, in order: those of a drawing, or of one point
+ * of a data model. They are kept as far as an output could show them (spec §5.2, §9): once the texts kept, joined as
+ * blocks, are longer than the output limit `max`, the block of the last one can never be placed, nor any after it (see
+ * ResultBuilder.fill), so no more are kept.
+ */
+class Texts {
+  readonly list: string[] = []
+  readonly #max: number
+  /** The length of the texts kept, joined with the '\n\n' between blocks. */
+  #chars = 0
+
+  constructor(max: number) {
+    this.#max = max
+  }
+
+  /** Keeps the normalized text of `p` unless it is empty or no more texts are kept. */
+  add(p: DmlParagraph): void {
+    if (this.#chars > this.#max) return
+    const text = normalizeText(p.text)
+    if (text === '') return
+    this.#chars += (this.list.length > 0 ? 2 : 0) + text.length
+    this.list.push(text)
+  }
 }
 
 /** A `parOf` connection: the child `dgm:cxn@destId` and its `srcOrd`, undefined when that is not an integer. */
@@ -126,8 +147,10 @@ class DataModelReader implements XmlHandler {
   /** `dsp:dataModelExt@relId`: the relationship of the host part to the diagram's cached drawing. */
   drawingRelId: string | undefined = undefined
   readonly #part: string
+  /** limits.maxOutputChars: the bound on the text held (see Texts, TextBuffer). */
+  readonly #maxChars: number
   /** The normalized, non-empty paragraph texts of each point by `modelId` (none for transitions and presentation points). */
-  readonly #points = new Map<string, string[]>()
+  readonly #points = new Map<string, Texts>()
   /** The `modelId` of the first `doc` point. */
   #root: string | undefined = undefined
   /** The `parOf` connections by `srcId`, in document order. */
@@ -139,13 +162,14 @@ class DataModelReader implements XmlHandler {
   /** The local name of the open child of the root (`ptLst`, `cxnLst`, `extLst`); undefined when none is open. */
   #list: string | undefined = undefined
   /** The texts of the open point whose text is taken; undefined when none is open. */
-  #point: string[] | undefined = undefined
+  #point: Texts | undefined = undefined
   /** The reader of the open `dgm:t` of that point. */
   #text: TextBodyReader | undefined = undefined
   #textDepth = 0
 
-  constructor(part: string) {
+  constructor(part: string, maxChars: number) {
     this.#part = part
+    this.#maxChars = maxChars
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -175,7 +199,7 @@ class DataModelReader implements XmlHandler {
     } else if (depth === 4) {
       if (dgm && name.local === 't' && this.#point !== undefined) {
         const texts = this.#point
-        this.#text = new TextBodyReader((p) => keepText(texts, p))
+        this.#text = new TextBodyReader((p) => texts.add(p), this.#maxChars, 'block')
         this.#textDepth = depth
         return
       }
@@ -224,7 +248,7 @@ class DataModelReader implements XmlHandler {
       const point = this.#points.get(id)
       if (point === undefined || visited.has(id)) continue
       visited.add(id)
-      for (const text of point) texts.push(text)
+      for (const text of point.list) texts.push(text)
       // Each point is visited once, so its children are sorted at most once.
       const children = this.#children.get(id)?.sort(byOrder)
       if (children !== undefined) for (let i = children.length - 1; i >= 0; i--) stack.push((children[i] as Child).id)
@@ -238,7 +262,7 @@ class DataModelReader implements XmlHandler {
     if (id === undefined || this.#points.has(id)) return
     const type = attrs.get('type')?.trim() ?? 'node'
     if (type === 'doc') this.#root ??= id
-    const texts: string[] = []
+    const texts = new Texts(this.#maxChars)
     this.#points.set(id, texts)
     if (!TEXTLESS_POINTS.has(type)) this.#point = texts
   }
@@ -261,8 +285,9 @@ class DataModelReader implements XmlHandler {
  * `dsp:sp/dsp:txBody`, in document order, groups included. A root other than `dsp:drawing` throws CORRUPT.
  */
 class DrawingReader implements XmlHandler {
-  readonly texts: string[] = []
+  readonly texts: Texts
   readonly #part: string
+  readonly #maxChars: number
   #depth = 0
   #skipDepth = 0
   /** The depth of the open `dsp:sp`; 0 when none is open. Only its `dsp:txBody` is read, the rest of it is skipped. */
@@ -270,8 +295,10 @@ class DrawingReader implements XmlHandler {
   #text: TextBodyReader | undefined = undefined
   #textDepth = 0
 
-  constructor(part: string) {
+  constructor(part: string, maxChars: number) {
     this.#part = part
+    this.#maxChars = maxChars
+    this.texts = new Texts(maxChars)
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -286,7 +313,7 @@ class DrawingReader implements XmlHandler {
       if (!dsp || name.local !== 'drawing') throw unexpectedRoot(name, this.#part)
     } else if (this.#shapeDepth !== 0) {
       if (dsp && name.local === 'txBody') {
-        this.#text = new TextBodyReader((p) => keepText(this.texts, p))
+        this.#text = new TextBodyReader((p) => this.texts.add(p), this.#maxChars, 'block')
         this.#textDepth = depth
       } else this.#skipDepth = depth
     } else if (dsp && name.local === 'sp') this.#shapeDepth = depth

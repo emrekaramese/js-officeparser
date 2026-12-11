@@ -4,12 +4,13 @@
 // (test/formats/pptx/slides.test.ts, notes-footers.test.ts), P3's notes and SmartArt halves
 // (test/formats/pptx/notes-footers.test.ts, smartart.test.ts), P4 (notes-footers.test.ts), P6
 // (test/formats/pptx/slides.test.ts), O2 (test/policy, size-limit) and O3 (no-network.test.ts).
-import type { TableBlock } from '../../src/index.ts'
+import type { ExtractOptions, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
 import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
+import { MiB, retainedBytes } from '../helpers/heap.ts'
 import { buildPptx, CORE, type PptxSpec, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
 const read = async (spec: PptxSpec) => asSuccess(await extract(buildPptx(spec)))
@@ -105,6 +106,152 @@ it('A3: a long text, which the parser sends in pieces of 16 Ki characters, reads
 
   const drawing = await read(smartArtDeck({ data: [{ type: 'doc' }, { text: 'model' }], drawing: [long] }))
   expect(texts(drawing)).toEqual(['long'])
+})
+
+// The places raw text is joined in before it is normalized, for the A3 tests below.
+const NS_M = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+const before = shape.title('Önce') + shape.body(['giriş'])
+const points = { cxn: [0, 1].map((k) => ({ src: 0, dest: k + 1, srcOrd: k })) }
+/** Decks with `t` in each place raw text is joined before it is normalized, after a title and a paragraph. */
+const places: Record<string, (t: string) => PptxSpec> = {
+  'text box': (t) => ({ slides: [{ shapes: `${before}${shape.textBox([t])}${shape.body(['sonra'])}` }] }),
+  title: (t) => ({ slides: [{ shapes: shape.body(['giriş']) + shape.title(['T', t]) }] }),
+  footer: (t) => ({ slides: [{ shapes: before + shape.ph('ftr', t) }] }),
+  'table cell': (t) => ({
+    slides: [
+      {
+        shapes:
+          before +
+          shape.table([
+            ['a', 'b'],
+            ['c', t],
+          ]),
+      },
+    ],
+  }),
+  notes: (t) => ({ slides: [{ shapes: before, notes: shape.body(['n', t]) }] }),
+  'SmartArt data model': (t) =>
+    smartArtDeck({ before, data: [{ type: 'doc' }, { text: 'p' }, { text: t }], ...points }),
+  'SmartArt drawing': (t) =>
+    smartArtDeck({ before, data: [{ type: 'doc' }, { text: 'p' }, { text: 'q' }], ...points, drawing: ['p', t] }),
+  equation: (t) => ({
+    slides: [{ shapes: '' }],
+    extra: {
+      'ppt/slides/slide1.xml': slideXml(
+        before +
+          shape
+            .textBox([''])
+            .replace(
+              /<a:p>.*<\/a:p>/,
+              () =>
+                `<a:p><a:r><a:t>x = </a:t></a:r><m:oMath xmlns:m="${NS_M}"><m:r><m:t>${t}</m:t></m:r></m:oMath></a:p>`,
+            ),
+      ),
+    },
+  }),
+}
+const include = { notes: true, headersFooters: true }
+
+describe('A3: a text is held only as far as an output could show it', () => {
+  /**
+   * Extracts the deck `spec` with a signal that is never aborted but, at every 64th check of it (the parser checks it
+   * per chunk), measures the memory retained after a full garbage collection: the most the reading held at once.
+   */
+  const heldWhileReading = async (
+    spec: PptxSpec,
+    options: ExtractOptions = {},
+  ): Promise<{ held: number; checks: number; r: ExtractSuccess }> => {
+    const bytes = buildPptx(spec)
+    let checks = 0
+    let held = 0
+    const base = retainedBytes()
+    const signal = {
+      reason: undefined,
+      addEventListener() {},
+      removeEventListener() {},
+      get aborted() {
+        if (++checks % 64 === 0) held = Math.max(held, retainedBytes() - base)
+        return false
+      },
+    }
+    const r = asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal }))
+    // The deck's text stays reachable to the end, so that freeing it while reading does not hide what reading held.
+    expect(spec.slides.length).toBeGreaterThan(0)
+    return { held, checks, r }
+  }
+  /** A deck of one slide with one text box whose only paragraph is `p`, written as given. */
+  const deckWith = (p: string): PptxSpec => ({
+    slides: [{ shapes: '' }],
+    extra: { 'ppt/slides/slide1.xml': slideXml(shape.textBox(['']).replace(/<a:p>.*<\/a:p>/, () => p)) },
+  })
+
+  it('one run of 100M characters, under the default limits (maxOutputChars 20M)', async () => {
+    // Joined whole, the run alone held about 100 MiB, and normalizing it made two more copies.
+    const { held, checks, r } = await heldWhileReading(deckWith(`<a:p><a:r><a:t>${'a'.repeat(1e8)}</a:t></a:r></a:p>`))
+    expect(checks).toBeGreaterThan(64 * 50)
+    expect(held).toBeLessThan(48 * MiB)
+    expect(r).toMatchObject({
+      status: 'partial',
+      text: '',
+      warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }],
+    })
+  })
+  it('a paragraph of 2M line breaks or of 1M runs', async () => {
+    // Joined with `+=`, each break or run cost a 32-byte string node: about 60 and 50 MiB here.
+    const breaks = await heldWhileReading(
+      deckWith(`<a:p><a:r><a:t>x</a:t></a:r>${'<a:br/>'.repeat(2e6)}<a:r><a:t>y</a:t></a:r></a:p>`),
+    )
+    expect(breaks.held).toBeLessThan(16 * MiB)
+    expect(breaks.r.text === `x${'\n'.repeat(2e6)}y`).toBe(true)
+    const runs = await heldWhileReading(deckWith(`<a:p>${'<a:r><a:t>xy</a:t></a:r>'.repeat(1e6)}</a:p>`))
+    expect(runs.held).toBeLessThan(16 * MiB)
+    expect(runs.r.text === 'xy'.repeat(1e6)).toBe(true)
+  })
+  it.each(Object.entries(places))('a text of 20M characters in a %s, with maxOutputChars 1M', async (_, deck) => {
+    // Joined whole, the text alone held 20 MiB.
+    const { held, checks, r } = await heldWhileReading(deck('a'.repeat(2e7)), {
+      include,
+      limits: { maxOutputChars: 1e6 },
+    })
+    expect(checks).toBeGreaterThan(64 * 10)
+    expect(held).toBeLessThan(8 * MiB)
+    expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
+  })
+})
+
+describe('A3: a text cut where no output can show it gives the output of the whole text', () => {
+  const M = 40
+
+  it.each(Object.entries(places))('in a %s, in both output limit modes', async (_, deck) => {
+    // Texts whose output is longer than M, however they are written; and one that is just too long.
+    const long = ['a'.repeat(5 * M), 'ab \t\u00a0'.repeat(2 * M), 'x\u00ad\n'.repeat(2 * M), '😀'.repeat(M)]
+    const tooLong = buildPptx(deck('z'.repeat(M + 1)))
+    for (const onOutputLimit of ['truncate', 'error'] as const) {
+      const opts = { include, limits: { maxOutputChars: M }, onOutputLimit }
+      const expected = await extract(tooLong, opts)
+      expect(expected.status).toBe(onOutputLimit === 'truncate' ? 'partial' : 'error')
+      for (const t of long) expect(await extract(buildPptx(deck(t)), opts)).toEqual(expected)
+    }
+  })
+  it.each(Object.entries(places))('in a %s, a text whose output is short is held whole', async (place, deck) => {
+    const skipped = `${'\u00ad\u200b \t\u00a0'.repeat(10 * M)}`
+    for (const [t, output] of [
+      [`a${skipped}b`, 'a b'],
+      // Line breaks at the end (in a title or an equation, text comes before it).
+      [`${skipped}c${skipped}${'\n'.repeat(10 * M)}`, 'c'],
+    ]) {
+      const r = asSuccess(await extract(buildPptx(deck(t ?? '')), { include, limits: { maxOutputChars: M } }))
+      expect([place, r.status, r.text.includes(output ?? '')]).toEqual([place, 'ok', true])
+    }
+  })
+  it('in a table cell, every line break is kept: rows shows them all', async () => {
+    const t = `x${'\n'.repeat(10 * M)}y`
+    const r = asSuccess(
+      await extract(buildPptx(places['table cell']?.(t) ?? { slides: [] }), { limits: { maxOutputChars: M } }),
+    )
+    const table = r.blocks.at(-1) as TableBlock
+    expect([r.status, table.text, table.rows[1]?.[1] === t]).toEqual(['ok', 'a | b\nc | x y', true])
+  })
 })
 
 describe('A7: namespaces are resolved by URI', () => {
