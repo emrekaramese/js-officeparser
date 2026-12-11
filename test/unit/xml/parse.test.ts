@@ -2,7 +2,7 @@ import { DocError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import { createCtx } from '../../../src/core/context.ts'
 import { canonicalNs, isKnownNs, NS } from '../../../src/xml/namespaces.ts'
-import { parseXml, type XmlHandler } from '../../../src/xml/parse.ts'
+import { parseXml, unexpectedRoot, type XmlHandler } from '../../../src/xml/parse.ts'
 import { XmlSyntaxError } from '../../../src/xml/tokenizer.ts'
 import { MiB, retainedBytes } from '../../helpers/heap.ts'
 
@@ -653,5 +653,19 @@ describe('errors', () => {
       yield enc(`<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:pic/></mc:Choice></mc:AlternateContent></p:a>`)
     }
     expect(await caught(parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml'))).toBe(e)
+  })
+  it('unexpectedRoot is CORRUPT with the part and names the element by namespace key, URI or none', () => {
+    const err = unexpectedRoot({ ns: NS.p, local: 'notes' }, 'ppt/slides/slide1.xml')
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({
+      code: 'CORRUPT',
+      part: 'ppt/slides/slide1.xml',
+      message: 'Unexpected root element <p:notes>',
+    })
+    expect(unexpectedRoot({ ns: 'urn:x', local: 'a' }, 'x.xml').message).toBe('Unexpected root element <{urn:x}a>')
+    expect(unexpectedRoot({ ns: '', local: 'html' }, 'x.xml').message).toBe('Unexpected root element <html>')
+    // Names from the document are clipped.
+    const long = unexpectedRoot({ ns: `urn:${'n'.repeat(100)}`, local: 'l'.repeat(100) }, 'x.xml').message
+    expect(long).toBe(`Unexpected root element <{urn:${'n'.repeat(36)}…}${'l'.repeat(40)}…>`)
   })
 })

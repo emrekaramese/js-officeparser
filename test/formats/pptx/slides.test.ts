@@ -6,7 +6,7 @@ import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asSuccess, ctx } from '../../helpers/common.ts'
-import { buildPptx, type PptxSpec, REL, shape } from '../../helpers/pptx.ts'
+import { buildPptx, type PptxSpec, REL, shape, slideXml } from '../../helpers/pptx.ts'
 import { readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
@@ -201,12 +201,115 @@ it('a hidden slide whose only text is a footer is not counted', async () => {
 it('stops at the output limit: later slides are not read, the stopped slide still counts', async () => {
   const r = asSuccess(
     await read(
-      { slides: [{ shapes: shape.title('A') + shape.textBox(['b']) }, { shapes: shape.title('C') }] },
+      { slides: [{ shapes: shape.title('A') + shape.textBox(['b']) }, { shapes: '<broken' }] },
       { limits: { maxBlocks: 1 } },
     ),
   )
   expect([r.status, r.text, r.stats.slides]).toEqual(['partial', 'A', 1])
+  // Slide 2 is malformed: had it been read, a PART_SKIPPED warning would be here too.
   expect(r.warnings.map((w) => w.code)).toEqual(['OUTPUT_TRUNCATED'])
+})
+it('groups nest: a hidden group in a visible one, groups in a hidden one', async () => {
+  const spec: PptxSpec = {
+    slides: [
+      {
+        shapes:
+          shape.textBox(['a']) +
+          shape.group(
+            shape.textBox(['b']) +
+              shape.group(shape.textBox(['c']) + shape.textBox(['d'], { hidden: '1' }), { hidden: '1' }) +
+              shape.textBox(['e']),
+          ) +
+          shape.group(
+            shape.textBox(['f']) +
+              shape.group(shape.textBox(['g']), { hidden: '1' }) +
+              shape.group(shape.textBox(['h'])),
+            { hidden: 'true' },
+          ) +
+          shape.group(shape.group(shape.textBox(['i']))) +
+          shape.textBox(['j']),
+      },
+    ],
+  }
+  // One count per outermost hidden group: the inner one of the visible group, and the hidden outer group.
+  const r = asSuccess(await read(spec))
+  expect(r.blocks.map((b) => b.text)).toEqual(['a', 'b', 'e', 'i', 'j'])
+  expect(r.hidden).toMatchObject({ found: true, included: false, slides: 0, shapes: 2 })
+  const all = asSuccess(await read(spec, { include: { hidden: true } }))
+  expect(all.blocks.map((b) => b.text)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'])
+  expect(all.hidden).toMatchObject({ found: true, included: true, slides: 0, shapes: 2 })
+})
+it('a slide referenced twice through targets that differ only in case is read once', async () => {
+  const r = await read({
+    slides: [
+      { shapes: shape.title('A') },
+      { shapes: shape.title('B'), presRel: { target: 'slides/SLIDE1.xml' } },
+      { shapes: shape.title('C') },
+    ],
+  })
+  expect([r.status, r.text, r.warnings]).toEqual(['ok', 'A\n\nC', []])
+  expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 1 }, { slide: 3 }])
+})
+it('a slide part missing from the archive is PART_SKIPPED; the other slides are read', async () => {
+  const r = await read({
+    slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') }, { shapes: shape.title('C') }],
+    omit: ['ppt/slides/slide2.xml'],
+  })
+  expect([r.status, r.text]).toEqual(['partial', 'A\n\nC'])
+  expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 1 }, { slide: 3 }])
+  expect(r.warnings.map((w) => [w.code, w.part])).toEqual([['PART_SKIPPED', 'ppt/slides/slide2.xml']])
+})
+
+describe('root elements', () => {
+  const PML = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+  const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  /** `xml` with the Transitional PresentationML, DrawingML and relationship namespaces swapped for Strict ones. */
+  const strict = (xml: string) =>
+    xml
+      .replaceAll(PML, 'http://purl.oclc.org/ooxml/presentationml/main')
+      .replaceAll('http://schemas.openxmlformats.org/drawingml/2006/main', 'http://purl.oclc.org/ooxml/drawingml/main')
+      .replaceAll(RELS, 'http://purl.oclc.org/ooxml/officeDocument/relationships')
+  /** A main part with root `root` listing one slide, rId1. */
+  const presentation = (root: string) =>
+    `<p:${root} xmlns:p="${PML}" xmlns:r="${RELS}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:${root}>`
+
+  it('a presentation part whose root is not p:presentation is CORRUPT', async () => {
+    const r = await read({
+      slides: [{ shapes: shape.title('A') }],
+      extra: { 'ppt/presentation.xml': presentation('notesMaster') },
+    })
+    expect(r).toMatchObject({
+      status: 'error',
+      format: 'pptx',
+      error: { code: 'CORRUPT', part: 'ppt/presentation.xml', message: 'Unexpected root element <p:notesMaster>' },
+    })
+  })
+  it('a slide part whose root is not p:sld is PART_SKIPPED, the others read and numbered as before', async () => {
+    const layout = slideXml(shape.title('L')).replace(/(<\/?p:)sld(?=[\s>])/g, '$1sldLayout')
+    const r = await read({
+      slides: [{ shapes: shape.title('A') }, { shapes: '' }, { shapes: shape.title('C') }],
+      extra: { 'ppt/slides/slide2.xml': layout },
+    })
+    expect([r.status, r.text]).toEqual(['partial', 'A\n\nC'])
+    expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 1 }, { slide: 3 }])
+    expect(r.warnings.map((w) => [w.code, w.part, w.message])).toEqual([
+      [
+        'PART_SKIPPED',
+        'ppt/slides/slide2.xml',
+        'The part could not be read and was skipped: Unexpected root element <p:sldLayout>',
+      ],
+    ])
+  })
+  it('Strict-namespace presentation and slide roots are read', async () => {
+    const r = await read({
+      slides: [{ shapes: '' }],
+      extra: {
+        'ppt/presentation.xml': strict(presentation('presentation')),
+        'ppt/slides/slide1.xml': strict(slideXml(shape.title('S') + shape.textBox(['x']))),
+      },
+    })
+    expect([r.status, r.text, r.warnings]).toEqual(['ok', 'S\n\nx', []])
+  })
 })
 it('a corrupt presentation rels part is CORRUPT: it belongs to the main part', async () => {
   const r = await read({

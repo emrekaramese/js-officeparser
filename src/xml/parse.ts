@@ -72,6 +72,16 @@ export async function parseXml(
   })
 }
 
+/**
+ * The CORRUPT error a handler throws when the root element `name` of `part` is not the one it reads. The element is
+ * named `ns:local` for a known namespace, `{uri}local` for another and `local` for none.
+ */
+export function unexpectedRoot(name: XmlName, part: string): DocError {
+  const local = clip(name.local)
+  const shown = name.ns === '' ? local : isKnownNs(name.ns) ? `${name.ns}:${local}` : `{${clip(name.ns)}}${local}`
+  return new DocError('CORRUPT', `Unexpected root element <${shown}>`, { part })
+}
+
 /** Turns an error of the tokenizer or of namespace resolution into a DocError that names the part. */
 function withPart(err: unknown, part: string): unknown {
   if (err instanceof XmlSyntaxError)

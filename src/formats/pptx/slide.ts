@@ -10,7 +10,7 @@ import {
 import type { OpcPackage } from '../../opc/package'
 import { normalizeText } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
-import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
+import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { type DmlParagraph, TextBodyReader } from '../drawingml/text-body'
 
 // One slide part (spec §8.2, §8.6): its shapes in shape-tree order become blocks as soon as they are read.
@@ -40,7 +40,7 @@ export interface SlideState {
  * Reads the slide `part` and adds its blocks to `out`, each as soon as it is read, with an empty `path` (the caller
  * sets the slide's path once the slide is read). A hidden slide that is not included is read into a probe instead,
  * which stops at the first block that produces text (`state.probeFound`). Throws StopReading when the output (or the
- * probe) stops, and the errors of `pkg.parse`.
+ * probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
  */
 export async function readSlide(
   pkg: OpcPackage,
@@ -49,7 +49,7 @@ export async function readSlide(
   out: ResultBuilder,
   state: SlideState,
 ): Promise<void> {
-  await pkg.parse(part, new SlideReader(ctx, out, state))
+  await pkg.parse(part, new SlideReader(part, ctx, out, state))
 }
 
 /** How the paragraphs of a shape become blocks or slide state. */
@@ -100,8 +100,9 @@ interface OpenShape {
 
 /**
  * Walks `p:sld/p:cSld/p:spTree` in document order (z-order), into `p:grpSp` groups, and reads the text body of each
- * `p:sp`. Other shapes and everything outside the tree are skipped. A state machine over the element depth: it keeps
- * the open shape and the depths of the open groups, never recurses over nesting.
+ * `p:sp`. Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws CORRUPT. A
+ * state machine over the element depth: it keeps the open shape and the depths of the open groups, never recurses
+ * over nesting.
  *
  * Hidden shapes (`p:cNvPr@hidden`): what is added depends on the sink's includeHidden, not on the options, so a probe
  * sees them. A hidden shape or group that produces text is counted once, when the outermost hidden one ends, except
@@ -109,6 +110,7 @@ interface OpenShape {
  * read, hidden or not, and a hidden footer is never counted.
  */
 class SlideReader implements XmlHandler {
+  readonly #part: string
   readonly #ctx: SlideCtx
   readonly #out: ResultBuilder
   readonly #state: SlideState
@@ -134,7 +136,8 @@ class SlideReader implements XmlHandler {
   /** Whether that hidden shape or group has produced text. */
   #hiddenText = false
 
-  constructor(ctx: SlideCtx, out: ResultBuilder, state: SlideState) {
+  constructor(part: string, ctx: SlideCtx, out: ResultBuilder, state: SlideState) {
+    this.#part = part
     this.#ctx = ctx
     this.#out = out
     this.#state = state
@@ -150,8 +153,8 @@ class SlideReader implements XmlHandler {
     }
     const p = name.ns === NS.p
     if (depth === 1) {
-      if (p && name.local === 'sld') this.#startSlide(attrs)
-      else this.#skipDepth = depth
+      if (!p || name.local !== 'sld') throw unexpectedRoot(name, this.#part)
+      this.#startSlide(attrs)
     } else if (this.#treeDepth === 0) {
       // Above the shape tree: p:sld/p:cSld/p:spTree.
       if (p && depth === 2 && name.local === 'cSld') this.#cSldDepth = depth

@@ -3,13 +3,14 @@ import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
 import { NS } from '../../xml/namespaces'
-import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
+import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { readSlide, type SlideCtx, type SlideState } from './slide'
 
 /**
  * Reads a presentation (spec §8.2): the slides in `p:sldIdLst` order, each numbered by its 1-based position in that
- * list. The presentation part `mainPart` and its rels part are the main part: when either cannot be read the
- * document is CORRUPT. A slide that cannot be read is skipped with PART_SKIPPED (spec §5.3).
+ * list. The presentation part `mainPart` and its rels part are the main part: when either cannot be read, or the
+ * presentation's root element is not `p:presentation`, the document is CORRUPT. A slide that cannot be read, or whose
+ * root element is not `p:sld`, is skipped with PART_SKIPPED (spec §5.3).
  *
  * A `p:sldId` is followed only through an internal relationship of kind `slide`; any other is skipped with a
  * PART_SKIPPED warning on the presentation's rels part. A slide part referenced again is not read again (spec §9).
@@ -58,24 +59,32 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   }
 }
 
-/** The `r:id` of each `p:presentation/p:sldIdLst/p:sldId` of the presentation part, in order ('' when absent). */
+/**
+ * The `r:id` of each `p:presentation/p:sldIdLst/p:sldId` of the presentation part, in order ('' when absent). A root
+ * element other than `p:presentation` is CORRUPT.
+ */
 async function readSlideIds(pkg: OpcPackage, mainPart: string): Promise<string[]> {
-  const reader = new SlideIdReader()
+  const reader = new SlideIdReader(mainPart)
   await pkg.parse(mainPart, reader)
   return reader.ids
 }
 
 class SlideIdReader implements XmlHandler {
   readonly ids: string[] = []
+  readonly #part: string
   #depth = 0
-  #isPresentation = false
   #inList = false
+
+  constructor(part: string) {
+    this.#part = part
+  }
 
   start(name: XmlName, attrs: XmlAttrs): void {
     const depth = ++this.#depth
     const p = name.ns === NS.p
-    if (depth === 1) this.#isPresentation = p && name.local === 'presentation'
-    else if (depth === 2) this.#inList = this.#isPresentation && p && name.local === 'sldIdLst'
+    if (depth === 1) {
+      if (!p || name.local !== 'presentation') throw unexpectedRoot(name, this.#part)
+    } else if (depth === 2) this.#inList = p && name.local === 'sldIdLst'
     else if (depth === 3 && this.#inList && p && name.local === 'sldId') this.ids.push(attrs.get('id', NS.r) ?? '')
   }
 
