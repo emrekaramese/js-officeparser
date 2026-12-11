@@ -243,43 +243,6 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
       { numRuns: 20_000 },
     )
   })
-  it('a marker, replaced once the text is taken, joins what is around it as its replacement would have', () => {
-    // An OMML separator, which a later property may change: written as a marker, then replaced (appendMarker).
-    const MARKER = '\x01'
-    type Part = string | null | Part[] // null: a marker
-    const part: fc.Arbitrary<Part> = fc.letrec<{ part: Part }>((tie) => ({
-      part: fc.oneof(
-        { depthSize: 'small', withCrossShrink: true },
-        raw,
-        fc.constant(null),
-        fc.array(tie('part'), { maxLength: 4 }),
-      ),
-    })).part
-    const flat = (p: Part, sep: string): string =>
-      p === null ? sep : typeof p === 'string' ? p : p.map((q) => flat(q, sep)).join('')
-    fc.assert(
-      fc.property(
-        fc.array(part, { maxLength: 5 }),
-        fc.constantFrom('', ' ', '\n', '\r', '\r\n', SHY, ';', 'ab'),
-        fc.constantFrom<TextKind>('block', 'cell'),
-        raw,
-        raw,
-        (parts, sep, kind, before, after) => {
-          const fill = (buffer: TextBuffer, p: Part): TextBuffer => {
-            if (p === null) buffer.appendMarker(MARKER)
-            else if (typeof p === 'string') buffer.append(p)
-            else for (const q of p) buffer.absorb(fill(new TextBuffer(Infinity, kind), q))
-            return buffer
-          }
-          const held = fill(new TextBuffer(Infinity, kind), parts).take().replaceAll(MARKER, sep)
-          const text = flat(parts, sep)
-          expect(normalizeText(before + held + after)).toBe(normalizeText(before + text + after))
-          expect(tableLine([before + held + after])).toBe(tableLine([before + text + after]))
-        },
-      ),
-      { numRuns: 20_000 },
-    )
-  })
   it('keeps a CR last and a LF first at its edges, so a CRLF across two texts stays one line break', () => {
     const held = (text: string) => hold([text], 3, 'block').held
     expect(normalizeText(`x${held('a\r')}${held('\nb')}`)).toBe('xa\nb')

@@ -1,4 +1,3 @@
-import { StringJoiner } from '../core/strings'
 import { TextBuffer, type TextKind } from '../text/normalize'
 import { NS } from '../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../xml/parse'
@@ -32,20 +31,6 @@ const DEFAULT_BEG_CHR = '('
 const DEFAULT_END_CHR = ')'
 const DEFAULT_SEP_CHR = '|'
 
-// The markers of the separators of an m:d, which its last m:dPr sets (see resolve): control characters that no
-// document text holds (XML 1.0 does not allow them, and the tokenizer replaces them). An m:d's text starts with
-// BEGIN, its separator and BEGIN again, and ends with END; SEP stands for each separator in between.
-const SEP = '\x01'
-const BEGIN = '\x02'
-const END = '\x03'
-
-/**
- * How many characters more than the output limit the texts held may grow by past what settle leaves before it runs
- * again: it walks the open elements, so it runs at most once per `maxChars` + this many characters read, however
- * small the limit.
- */
-const SETTLE_SLACK = 4096
-
 /** An open element. */
 interface Frame {
   readonly kind: Kind
@@ -57,9 +42,6 @@ interface Frame {
   readonly args: Map<string, TextBuffer> | undefined
   /** JOIN: a child has given text; m:d: an item (m:e) has ended. */
   more: boolean
-  /** m:d: an item has text; a separator marker was written (see give). */
-  content: boolean
-  marked: boolean
   /** m:nary: m:naryPr/m:chr; m:d: m:dPr/m:begChr, m:sepChr, m:endChr. Undefined: the default. */
   chr: string | undefined
   begChr: string | undefined
@@ -75,8 +57,8 @@ interface Frame {
  *   `m:sSubSup` → `e_(sub)^(sup)`; `m:rad` → `√(e)`, or `√[deg](e)` when the degree has text;
  *   `m:nary` → `chr_(sub)^(sup) e` (`chr` from `m:naryPr/m:chr`, default `∫`);
  *   `m:d` → `begChr` + its `m:e` texts joined by `sepChr` + `endChr` (defaults `(`, `|`, `)`; '' is no character).
- *   Each of these characters is the first character of its `m:val` (ST_Char allows one); the last one an `m:dPr` or
- *   `m:naryPr` sets is the one of the whole structure (CT_D puts `m:dPr` first; a later one counts all the same).
+ *   Each of these characters is the first character of its `m:val` (ST_Char allows one). A separator is the one set
+ *   when the item after it ends: `m:dPr` comes before the items (CT_D), so that is the one of the whole `m:d`.
  *   An empty sub- or superscript, degree or n-ary operand is left out with its marker.
  * - An argument (`m:e`, `m:num`, `m:sup`, …) is its elements' texts written one after another.
  * - Any other element (`m:func`, `m:acc`, `m:limLow`, `m:eqArr`, `m:m`, …): its children's non-empty texts joined with
@@ -87,15 +69,10 @@ interface Frame {
  * Nesting is tracked with an explicit stack, so the depth of the equation never deepens the call stack. Each text is
  * held in a TextBuffer of the output limit `maxChars` and the `kind` of the text the equation is in, and passed to the
  * parent element's buffer without being read again (TextBuffer.absorb), so a text costs one pass however deep it is.
- *
- * The text is the one the whole equation gives, whatever order its elements come in (a schema-invalid equation may
- * give a structure's arguments out of order or twice, or an m:dPr after the items): a structure's arguments are held
- * apart and built in order once it ends, and an m:d's separators are written as markers that are replaced by the
- * separator it ends with (resolve). What is held is bounded by the output (spec §5.2, §9): every text held has a place
- * in the equation's text, after at least the output length of the texts the elements hold before it (settle). One
- * placed past `maxChars` is dropped (TextBuffer.drop): no output can show it, nor what comes after it. Once nothing
- * still to come can be placed within `maxChars`, nothing more is read; the elements still open are closed with what
- * they hold, which gives a text no output can show past where it is cut either.
+ * What is held is bounded by the output (spec §5.2, §9): every text held is part of the equation's text, and their
+ * output lengths add up to at most the equation's, so once their sum is over `maxChars` no output can show the
+ * equation. From then on nothing more is read; the elements still open are closed with what they hold, which gives a
+ * text that no output can show either.
  */
 export class OmmlLinearizer implements XmlHandler {
   /** The open elements; the first is the equation itself and is never closed. */
@@ -104,17 +81,10 @@ export class OmmlLinearizer implements XmlHandler {
   private readonly kind: TextKind
   /** The sum of the output lengths of the texts the open elements hold (see the class). */
   private held = 0
-  /** The sum `held` may grow to before settle runs. */
-  private limit: number
-  /** Nothing still to come can be shown: nothing more is read (see settle). */
-  private stopped = false
-  /** A separator marker was written: the text is resolved. */
-  private marked = false
 
   constructor(maxChars: number, kind: TextKind) {
     this.maxChars = maxChars
     this.kind = kind
-    this.limit = maxChars
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -122,7 +92,7 @@ export class OmmlLinearizer implements XmlHandler {
     const local = name.ns === NS.m ? name.local : ''
     const kind =
       parent.kind === PROPERTY ||
-      this.stopped ||
+      this.held > this.maxChars ||
       (parent.kind === STRUCTURE && !STRUCTURES.get(parent.local)?.includes(local))
         ? PROPERTY
         : kindOf(name)
@@ -135,7 +105,8 @@ export class OmmlLinearizer implements XmlHandler {
     if (this.stack.length < 2) return
     const child = this.stack.pop() as Frame
     const parent = this.stack.at(-1) as Frame
-    this.held -= heldBy(child)
+    this.held -= child.text?.length ?? 0
+    if (child.args !== undefined) for (const arg of child.args.values()) this.held -= arg.length
     if (child.kind !== PROPERTY) this.give(parent, child.local, this.textOf(child))
   }
 
@@ -144,77 +115,15 @@ export class OmmlLinearizer implements XmlHandler {
   /** The linear text of the equation, once all its events have been received. */
   text(): string
   text(text?: string): string | undefined {
-    if (text === undefined) {
-      const t = (this.stack[0] as Frame).text?.take() ?? ''
-      return this.marked ? resolve(t) : t
-    }
+    if (text === undefined) return (this.stack[0] as Frame).text?.take() ?? ''
     const current = this.stack.at(-1) as Frame
-    if (current.kind !== TEXT || this.stopped) return undefined
+    if (current.kind !== TEXT || this.held > this.maxChars) return undefined
     current.text ??= new TextBuffer(this.maxChars, this.kind)
     const held = current.text
     const before = held.length
     held.append(text)
-    this.grow(held.length - before)
+    this.held += held.length - before
     return undefined
-  }
-
-  /** The texts held grew by `n`: past the limit, they are settled. */
-  private grow(n: number): void {
-    this.held += n
-    if (this.held > this.limit && !this.stopped) this.settle()
-  }
-
-  /**
-   * Places each text the open elements hold in the equation's text (see the class): after the texts held before it in
-   * the order the text is built in, the arguments of a structure in its own order, and the open child at the end of
-   * its argument or of its parent's text. A text's place is at least the sum of their output lengths, and an element's
-   * text at least the sum of those of the texts it and the elements open in it hold. A text placed past `maxChars` is
-   * dropped. What is still to come goes at the end of an open element's text, or of one of a structure's arguments:
-   * once the first of these places is past `maxChars` too, nothing more is read.
-   */
-  private settle(): void {
-    const { stack, maxChars } = this
-    /** Places `t` at `at`, dropping it past `maxChars`, and returns where what follows it is placed. */
-    const place = (t: TextBuffer | undefined, at: number): number => {
-      if (t === undefined) return at
-      const length = t.length
-      if (at > maxChars) {
-        this.held -= length
-        t.drop()
-      }
-      return at + length
-    }
-    let at = 0
-    let next = Number.POSITIVE_INFINITY
-    /** What the elements open from the current one on hold: all the texts held, at first. */
-    let inner = this.held
-    for (let i = 0; i < stack.length; i++) {
-      const f = stack[i] as Frame
-      if (f.kind === PROPERTY) break
-      // Now what the elements open in it hold.
-      inner -= heldBy(f)
-      const args = f.args
-      if (args === undefined) {
-        at = place(f.text, at)
-        next = Math.min(next, at + inner)
-        continue
-      }
-      const child = stack[i + 1]
-      let start = at
-      const names = STRUCTURES.get(f.local) as readonly string[]
-      for (let k = 0; k < names.length; k++) {
-        const name = names[k] as string
-        at = place(args.get(name), at)
-        if (child !== undefined && child.local === name) {
-          start = at
-          at += inner
-        }
-        if (k === 0) next = Math.min(next, at)
-      }
-      at = start
-    }
-    if (next > maxChars) this.stopped = true
-    this.limit = this.held + maxChars + SETTLE_SLACK
   }
 
   /**
@@ -224,34 +133,28 @@ export class OmmlLinearizer implements XmlHandler {
   private give(parent: Frame, local: string, t: TextBuffer | undefined): void {
     const empty = t === undefined || t.empty
     let glue = ''
-    /** An m:d's separator, written as a marker: the m:d's last m:dPr sets it (see textOf). */
-    let separator = false
     if (parent.kind === JOIN) {
       if (empty) return
       if (parent.more) glue = ' '
       parent.more = true
     } else if (parent.local === 'd' && parent.kind === STRUCTURE) {
       // Every item counts, empty or not.
-      if (!empty) parent.content = true
-      separator = parent.more
+      if (parent.more) glue = parent.sepChr ?? DEFAULT_SEP_CHR
       parent.more = true
     }
-    if (empty && glue === '' && !separator) return
+    if (empty && glue === '') return
     const { args } = parent
     let into = args === undefined ? parent.text : args.get(local)
     const before = into?.length ?? 0
-    if (into === undefined && glue === '' && !separator) into = t
+    if (into === undefined && glue === '') into = t
     else {
       into ??= new TextBuffer(this.maxChars, this.kind)
-      if (separator) {
-        into.appendMarker(SEP)
-        parent.marked = true
-      } else into.append(glue)
+      into.append(glue)
       if (t !== undefined) into.absorb(t)
     }
     if (args === undefined) parent.text = into
     else args.set(local, into as TextBuffer)
-    this.grow((into?.length ?? 0) - before)
+    this.held += (into?.length ?? 0) - before
   }
 
   /** The linear text of the closed element `f`, built from the texts it holds; undefined when it has none. */
@@ -299,20 +202,11 @@ export class OmmlLinearizer implements XmlHandler {
         if (args.has('e')) put(' ')
         arg('e')
         break
-      case 'd': {
-        if (f.marked) {
-          const sep = f.sepChr ?? DEFAULT_SEP_CHR
-          // No character at all: the text is empty, as the m:d's is.
-          if (sep === '' && !f.content && f.begChr === '' && f.endChr === '') return undefined
-          t.appendMarker(`${BEGIN}${sep}${BEGIN}`)
-          this.marked = true
-        }
+      case 'd':
         put(f.begChr ?? DEFAULT_BEG_CHR)
         arg('e')
         put(f.endChr ?? DEFAULT_END_CHR)
-        if (f.marked) t.appendMarker(END)
         break
-      }
     }
     return t
   }
@@ -335,31 +229,6 @@ export class OmmlLinearizer implements XmlHandler {
 }
 
 /**
- * The text `text` with each m:d's separator markers replaced by its separator (see SEP): BEGIN and the separator up to
- * the next BEGIN open an m:d, END closes it, SEP is the separator of the innermost m:d open. A text cut short ends
- * with m:ds still open.
- */
-function resolve(text: string): string {
-  const out = new StringJoiner()
-  const separators: string[] = []
-  let from = 0
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i)
-    if (c > 3 || c === 0) continue
-    if (i > from) out.append(text.slice(from, i))
-    if (c === 1) out.append(separators.at(-1) ?? '')
-    else if (c === 2) {
-      const end = text.indexOf(BEGIN, i + 1)
-      separators.push(text.slice(i + 1, end === -1 ? text.length : end))
-      i = end === -1 ? text.length : end
-    } else separators.pop()
-    from = i + 1
-  }
-  if (from < text.length) out.append(text.slice(from))
-  return out.take()
-}
-
-/**
  * The first character (code point) of an `m:val` of type ST_Char, which allows one character; '' stays '' (no
  * character). An `m:d` writes its `sepChr` between every two items, so a longer value would let a small part build a
  * text of `len(sepChr) × count(m:e)` characters before any output limit can act.
@@ -370,13 +239,6 @@ function firstCharacter(value: string): string {
   return c
 }
 
-/** The sum of the output lengths of the texts the open element `f` holds itself. */
-function heldBy(f: Frame): number {
-  let n = f.text?.length ?? 0
-  if (f.args !== undefined) for (const a of f.args.values()) n += a.length
-  return n
-}
-
 function frame(kind: Kind, local: string): Frame {
   return {
     kind,
@@ -384,8 +246,6 @@ function frame(kind: Kind, local: string): Frame {
     text: undefined,
     args: kind === STRUCTURE ? new Map() : undefined,
     more: false,
-    content: false,
-    marked: false,
     chr: undefined,
     begChr: undefined,
     sepChr: undefined,

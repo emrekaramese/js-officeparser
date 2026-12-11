@@ -231,23 +231,6 @@ describe('A3: a text is held only as far as an output could show it', () => {
     expect(held).toBeLessThan(8 * MiB)
     expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
   })
-  it('an equation nested 20 deep whose structures give their arguments out of order, 1M characters at each', async () => {
-    // A structure's first argument may still come (no schema allows it after the others), so all of it is read: the
-    // texts that only an output longer than the limit could show are dropped as it is, else they held 20 MiB.
-    const q = `<m:r><m:t>${'q'.repeat(1e6)}</m:t></m:r>`
-    const cases = [
-      ['<m:f><m:den>', '</m:den></m:f>'],
-      ['<m:sSubSup><m:e><m:r><m:t>e</m:t></m:r></m:e><m:sup>', '</m:sup></m:sSubSup>'],
-      ['<m:nary><m:e>', '</m:e></m:nary>'],
-    ]
-    for (const [open, close] of cases) {
-      const { held, r } = await heldWhileReading(equation(`${open}${q}`.repeat(20) + (close as string).repeat(20)), {
-        limits: { maxOutputChars: 1e6 },
-      })
-      expect(held).toBeLessThan(8 * MiB)
-      expect([r.text, r.warnings]).toMatchObject(['', [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }]])
-    }
-  })
   it('an equation of 500k one-character m:t leaves, under EDGE_LIMITS', async () => {
     // Built with `+=`, each leaf cost a 32-byte string node: about 16 MiB here.
     const { held, r } = await heldWhileReading(equation('<m:r><m:t>q</m:t></m:r>'.repeat(5e5)), {
@@ -315,43 +298,6 @@ describe('A3: a text cut where no output can show it gives the output of the who
     ]) {
       const r = asSuccess(await extract(buildPptx(deck(t ?? '')), { include, limits: { maxOutputChars: M } }))
       expect([place, r.status, r.text.includes(output ?? '')]).toEqual([place, 'ok', true])
-    }
-  })
-  it('an equation whose arguments come out of order or twice: the hidden summary is that of the whole text', async () => {
-    // A visible footer's equation over the limit, its arguments out of order (no schema allows it), and the same
-    // equation in schema order on a hidden slide: the hidden footer has the visible one's text, so it adds nothing.
-    // Read only as far as the limit, the visible one lost the argument that comes first, and the hidden one counted.
-    const L = 'L'.repeat(20)
-    const t = (text: string) => `<m:r><m:t>${text}</m:t></m:r>`
-    const footer = (inner: string) =>
-      shape.ph('ftr', 'EQ').replace(/<a:p>.*<\/a:p>/, () => `<a:p><m:oMath xmlns:m="${NS_M}">${inner}</m:oMath></a:p>`)
-    const cases = [
-      [
-        `<m:f><m:den>${t(L)}</m:den><m:num>${t('N')}</m:num></m:f>`,
-        `<m:f><m:num>${t('N')}</m:num><m:den>${t(L)}</m:den></m:f>`,
-      ],
-      [
-        `<m:sSubSup><m:e>${t('e')}</m:e><m:sup>${t(L)}</m:sup><m:sub>${t('s')}</m:sub></m:sSubSup>`,
-        `<m:sSubSup><m:e>${t('e')}</m:e><m:sub>${t('s')}</m:sub><m:sup>${t(L)}</m:sup></m:sSubSup>`,
-      ],
-      [
-        `<m:nary><m:e>${t(L)}</m:e><m:sub>${t('i')}</m:sub></m:nary>`,
-        `<m:nary><m:sub>${t('i')}</m:sub><m:e>${t(L)}</m:e></m:nary>`,
-      ],
-      [
-        `<m:f><m:num>${t('a')}</m:num><m:den>${t(L)}</m:den><m:num>${t('b')}</m:num></m:f>`,
-        `<m:f><m:num>${t('ab')}</m:num><m:den>${t(L)}</m:den></m:f>`,
-      ],
-    ]
-    for (const [unordered, ordered] of cases) {
-      const deck = (visible: string) =>
-        buildPptx({ slides: [{ shapes: footer(visible) }, { shapes: footer(ordered as string), show: '0' }] })
-      for (const hidden of [false, true]) {
-        const options = { limits: { maxOutputChars: 10 }, include: { hidden } }
-        const r = asSuccess(await extract(deck(unordered as string), options))
-        expect(r).toEqual(await extract(deck(ordered as string), options))
-        expect([r.status, r.hidden.slides]).toEqual(['partial', 0])
-      }
     }
   })
   it('in a table cell, every line break is kept: rows shows them all', async () => {
