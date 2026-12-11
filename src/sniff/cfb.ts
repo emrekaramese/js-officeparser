@@ -126,7 +126,7 @@ export async function classifyCfb(cfb: CfbFile, checkEncryption: boolean): Promi
   if (names.has('powerpoint document'))
     return {
       format: 'ppt',
-      encrypted: checkEncryption && (names.has('encryptedsummary') || (await isPptEncrypted(cfb))),
+      encrypted: checkEncryption && (names.has('encryptedsummary') || (await isPptEncrypted(cfb, names))),
     }
   return { format: 'cfb', encrypted: false }
 }
@@ -150,10 +150,20 @@ async function isXlsEncrypted(cfb: CfbFile, name: string): Promise<boolean> {
 }
 
 const PPT_ENCRYPTED_TOKEN = 0xf3d1c4df
+/**
+ * Names of the stream that holds the CurrentUserAtom, in the order they are tried: MS-PPT 2.1.1 names it "Current
+ * User", with a space, as PowerPoint writes it; spec §8.5 spells it "CurrentUser", which is accepted too.
+ */
+const PPT_CURRENT_USER = ['Current User', 'CurrentUser']
 
-/** The CurrentUserAtom's headerToken (u32 at offset 12) is 0xF3D1C4DF when the presentation is encrypted. */
-async function isPptEncrypted(cfb: CfbFile): Promise<boolean> {
-  const user = await cfb.readStream('CurrentUser', 16)
+/**
+ * The CurrentUserAtom at the start of the Current User stream has its headerToken (u32 at offset 12) set to
+ * 0xF3D1C4DF when the presentation is encrypted. `names` holds the lower-cased names under the root storage.
+ */
+async function isPptEncrypted(cfb: CfbFile, names: ReadonlySet<string>): Promise<boolean> {
+  const name = PPT_CURRENT_USER.find((candidate) => names.has(candidate.toLowerCase()))
+  if (name === undefined) return false
+  const user = await cfb.readStream(name, 16)
   return user !== undefined && user.length === 16 && view(user).getUint32(12, true) === PPT_ENCRYPTED_TOKEN
 }
 

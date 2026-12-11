@@ -46,11 +46,11 @@ it.each([
   [{ Workbook: xlsWb(false) }, { format: 'xls', encrypted: false }],
   [{ Book: xlsWb(true) }, { format: 'xls', encrypted: true }],
   [
-    { 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xe391c05f) },
+    { 'PowerPoint Document': new Uint8Array(10), 'Current User': currentUser(0xe391c05f) },
     { format: 'ppt', encrypted: false },
   ],
   [
-    { 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xf3d1c4df) },
+    { 'PowerPoint Document': new Uint8Array(10), 'Current User': currentUser(0xf3d1c4df) },
     { format: 'ppt', encrypted: true },
   ],
   [{ Other: new Uint8Array(3) }, { format: 'cfb', encrypted: false }],
@@ -95,11 +95,21 @@ describe('classification details', () => {
       { 'PowerPoint Document': new Uint8Array(10), EncryptedSummary: new Uint8Array(4) },
       { format: 'ppt', encrypted: true },
     ],
-    ['a ppt without CurrentUser', { 'PowerPoint Document': new Uint8Array(10) }, { format: 'ppt', encrypted: false }],
+    ['a ppt without Current User', { 'PowerPoint Document': new Uint8Array(10) }, { format: 'ppt', encrypted: false }],
     [
-      'a CurrentUser too short for the token',
-      { 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xf3d1c4df).subarray(0, 15) },
+      'a Current User too short for the token',
+      { 'PowerPoint Document': new Uint8Array(10), 'Current User': currentUser(0xf3d1c4df).subarray(0, 15) },
       { format: 'ppt', encrypted: false },
+    ],
+    [
+      'the Current User stream named without its space, as spec §8.5 spells it',
+      { 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xf3d1c4df) },
+      { format: 'ppt', encrypted: true },
+    ],
+    [
+      'the Current User stream name, matched case-insensitively',
+      { 'PowerPoint Document': new Uint8Array(10), 'CURRENT USER': currentUser(0xf3d1c4df) },
+      { format: 'ppt', encrypted: true },
     ],
     [
       'EncryptedPackage before every other name',

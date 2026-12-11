@@ -255,17 +255,23 @@ export function xlsWb(encrypted: boolean): Uint8Array {
   return b
 }
 
-/** A 40-byte CurrentUser stream whose header token (u32 at offset 12) is `token`. */
+/**
+ * A 40-byte "Current User" stream (MS-PPT 2.1.1) whose CurrentUserAtom header token (u32 at offset 12) is `token`:
+ * 0xF3D1C4DF marks an encrypted presentation, 0xE391C05F a plain one.
+ */
 export function currentUser(token: number): Uint8Array {
   const b = new Uint8Array(40)
   new DataView(b.buffer).setUint32(12, token, true)
   return b
 }
 
-/** A PowerPoint 97-2003 file: a PowerPoint Document stream and a CurrentUser stream marking it plain or encrypted. */
+/**
+ * A PowerPoint 97-2003 file: a PowerPoint Document stream and a Current User stream (named as PowerPoint names it,
+ * with a space) marking it plain or encrypted.
+ */
 export function pptFile(encrypted: boolean): Uint8Array {
   return cfb({
     'PowerPoint Document': new Uint8Array(10),
-    CurrentUser: currentUser(encrypted ? 0xf3d1c4df : 0xe391c05f),
+    'Current User': currentUser(encrypted ? 0xf3d1c4df : 0xe391c05f),
   })
 }
