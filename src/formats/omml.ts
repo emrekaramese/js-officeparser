@@ -181,12 +181,24 @@ function textOf(f: Frame): string {
       const operand = e === '' ? '' : ` ${e}`
       return chr + script('_', argText(args, 'sub')) + script('^', argText(args, 'sup')) + operand
     }
-    default: {
-      // m:d
-      const items = args.filter((a) => a.local === 'e').map((a) => a.text)
+    case 'd': {
+      // Built with `+=`, like the other structures, so the engine can keep it as a rope: a join would copy the whole
+      // inner text again at every level of nested delimiters.
       const sep = f.sepChr ?? DEFAULT_SEP_CHR
-      return (f.begChr ?? DEFAULT_BEG_CHR) + items.join(sep) + (f.endChr ?? DEFAULT_END_CHR)
+      let text = f.begChr ?? DEFAULT_BEG_CHR
+      let first = true
+      for (const a of args) {
+        if (a.local !== 'e') continue
+        if (!first) text += sep
+        text += a.text
+        first = false
+      }
+      text += f.endChr ?? DEFAULT_END_CHR
+      return text
     }
+    default:
+      // Every name in STRUCTURES has a case above; a structure added without one keeps its own (empty) text.
+      return f.text
   }
 }
 

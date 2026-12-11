@@ -114,6 +114,56 @@ it('reads only m:t text: property elements and stray text give nothing', async (
   ).toBe('xy(1)/(2)')
 })
 
+/**
+ * Feeds `levels` nested two-item m:d around one run straight into `math`: `(inner|0)`, then `((inner|0)|1)`, and so on.
+ */
+const nestDelimiters = (math: OmmlLinearizer, levels: number, inner: string): void => {
+  const none: XmlAttrs = { get: () => undefined }
+  const d = { ns: NS.m, local: 'd' }
+  const arg = { ns: NS.m, local: 'e' }
+  const run = { ns: NS.m, local: 'r' }
+  const t = { ns: NS.m, local: 't' }
+  const write = (text: string): void => {
+    math.start(run, none)
+    math.start(t, none)
+    math.text(text)
+    math.end(t)
+    math.end(run)
+  }
+  for (let i = 0; i < levels; i++) {
+    math.start(d, none)
+    math.start(arg, none)
+  }
+  write(inner)
+  for (let i = 0; i < levels; i++) {
+    math.end(arg)
+    math.start(arg, none)
+    write(String(i))
+    math.end(arg)
+    math.end(d)
+  }
+}
+
+it('nests delimiters without copying their inner text once per level', () => {
+  const small = new OmmlLinearizer()
+  nestDelimiters(small, 3, 'x')
+  expect(small.text()).toBe('(((x|0)|1)|2)')
+
+  // Joining the items made a flat copy of the whole inner text at every level: 250 × 64 MiB here, about 2 s.
+  // Built as a rope it takes well under a millisecond.
+  const levels = 250
+  const inner = 'x'.repeat(64 * 1024 * 1024)
+  const math = new OmmlLinearizer()
+  const started = performance.now()
+  nestDelimiters(math, levels, inner)
+  const text = math.text()
+  const ms = performance.now() - started
+  let tail = 0
+  for (let i = 0; i < levels; i++) tail += `|${i})`.length
+  expect(text.length).toBe(levels + inner.length + tail)
+  expect(ms).toBeLessThan(1_000)
+})
+
 it('handles deep nesting without recursion', () => {
   const math = new OmmlLinearizer()
   const box = { ns: NS.m, local: 'box' }
