@@ -448,6 +448,32 @@ describe('hidden footers are counted alike in both include.hidden modes (spec §
       expect([maxBlocks, r.text, r.hidden.slides]).toEqual([maxBlocks, 'A\n\nB\n\nD\n\nE', 1])
     }
   })
+  it('a footer counted at once takes up no room among those its own slide holds, by entries and by characters', async () => {
+    // As above, on one slide: what the slide holds is bounded with what the deck holds (here nothing), so C counts at
+    // once and takes up no room there either. Visible A and B make room that D and E then fit in. Only C counts, with
+    // the tight limits as with room to spare, in both modes.
+    const footers = (a: string, b: string, c: string, d: string, e: string): PptxSpec => {
+      const H = (t: string) => shape.ph('ftr', t, HIDE)
+      const V = (t: string) => shape.ph('ftr', t)
+      return {
+        slides: [{ shapes: shape.textBox(['x']) + H(a) + H(b) + H(c) + V(a) + V(b) + H(d) + H(e) + V(d) + V(e) }],
+      }
+    }
+    const cases = [
+      // Room for 4 entries: a text and its owner take 2.
+      { spec: footers('A', 'B', 'C', 'D', 'E'), tight: { maxBlocks: 4, maxOutputChars: 1000 } },
+      // Room for 4 characters, with room for any number of entries.
+      { spec: footers('AA', 'BB', 'CC', 'DD', 'EE'), tight: { maxBlocks: 100, maxOutputChars: 4 } },
+    ]
+    for (const { spec, tight } of cases) {
+      for (const limits of [tight, { maxBlocks: 100, maxOutputChars: 1000 }]) {
+        for (const hidden of [false, true]) {
+          const r = asSuccess(await read(spec, { limits, include: { hidden } }))
+          expect([limits, hidden, r.hidden.shapes]).toEqual([limits, hidden, 1])
+        }
+      }
+    }
+  })
   it('a hidden group counted for text after its footer takes up no room among those waiting', async () => {
     // The group's footer A is seen before its text: once the group is counted, A waits for nothing. B then waits
     // (2 entries, within maxBlocks 2) and the visible B of slide 2 takes it back: only the group counts.
