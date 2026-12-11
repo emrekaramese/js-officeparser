@@ -1,6 +1,6 @@
 import { DocError } from '../../api/errors'
 import type { Limits, Source } from '../../api/types'
-import { readRelsOrSkip, readSecondary, shownPart } from '../../core/part-policy'
+import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
@@ -59,7 +59,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     const ctx: SlideCtx = { slide: i + 1, include, seen, probed }
     const m = out.mark()
     const state: SlideState = { hidden: false, title: undefined, footers, probeFound: false }
-    const ok = await readSecondary(out, shownPart(pkg, part), () => readSlide(pkg, part, ctx, out, state))
+    const ok = await readSecondary(out, part, () => readSlide(pkg, part, ctx, out, state))
     if (!ok) {
       // Rolled-back content gives no path and no footer.
       state.title = undefined
@@ -117,7 +117,7 @@ async function readSlideNotes(
     ctx.probed.add(key)
   } else ctx.seen.add(key)
   const probe = excluded ? createProbe() : undefined
-  await readSecondary(out, shownPart(pkg, part), () => readNotes(pkg, part, ctx, hidden, probe ?? out))
+  await readSecondary(out, part, () => readNotes(pkg, part, ctx, hidden, probe ?? out))
   return probe?.found === true
 }
 

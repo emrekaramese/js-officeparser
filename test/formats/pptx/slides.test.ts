@@ -265,8 +265,10 @@ describe('warnings quote what the document names only clipped (spec §9: a small
   const PML = 'http://schemas.openxmlformats.org/presentationml/2006/main'
   const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
   const long = 'x'.repeat(5_000_000)
-  /** What a warning quotes of `s`: its first 40 characters, then an ellipsis. */
+  /** What a message quotes of `s`: its first 40 characters, then an ellipsis. */
   const clipped = (s: string) => `${s.slice(0, 40)}…`
+  /** What a warning's `part` shows of a part name `s`: its first 1,024 characters, then an ellipsis. */
+  const shown = (s: string) => `${s.slice(0, 1024)}…`
   /** The warnings of `spec` read with `opts`, after checking that the whole result stays small. */
   const warnings = async (spec: PptxSpec, opts?: ExtractOptions) => {
     const r = asSuccess(await read(spec, opts))
@@ -290,7 +292,7 @@ describe('warnings quote what the document names only clipped (spec §9: a small
     const target = `${long}.xml`
     const missing = (folder: string) => [
       'PART_SKIPPED',
-      clipped(`ppt/${folder}/${target}`),
+      shown(`ppt/${folder}/${target}`),
       'The part could not be read and was skipped: Part not found',
     ]
     expect(await warnings({ slides: [{ shapes: shape.title('A'), presRel: { target: `slides/${target}` } }] })).toEqual(
@@ -307,6 +309,28 @@ describe('warnings quote what the document names only clipped (spec §9: a small
     expect(await warnings({ ...diagram, slides: [{ shapes: diagram.slides[0]?.shapes ?? '', rels }] })).toEqual([
       missing('diagrams'),
     ])
+  })
+  it('missing parts whose names differ only past their first 40 characters, or 1,024, each skipped once', async () => {
+    const missing = (part: string) => [
+      'PART_SKIPPED',
+      part,
+      'The part could not be read and was skipped: Part not found',
+    ]
+    // Names a document may well have: shown whole, and two warnings.
+    const guid = 'slide-0a1b2c3d-4e5f-6789-abcd-ef01234567'
+    const targets = [`${guid}89.xml`, `${guid}80.xml`]
+    const slides = targets.map((target) => ({ shapes: shape.title('A'), presRel: { target: `slides/${target}` } }))
+    expect(await warnings({ slides })).toEqual(targets.map((t) => missing(`ppt/slides/${t}`)))
+    const notesTarget = '../notesSlides/notesSlide-for-the-first-slide-of-the-deck.xml'
+    const notes = { id: 'rId9', type: REL.notesSlide, target: notesTarget }
+    expect(await warnings({ slides: [{ shapes: shape.title('A'), rels: [notes] }] })).toEqual([
+      missing('ppt/notesSlides/notesSlide-for-the-first-slide-of-the-deck.xml'),
+    ])
+    // Crafted names of 5M characters that differ only at their end: two warnings, each shown clipped (the same name
+    // again is not followed again, spec §9).
+    const crafted = [`${long}a.xml`, `${long}b.xml`, `${long}a.xml`]
+    const many = crafted.map((target) => ({ shapes: shape.title('A'), presRel: { target: `slides/${target}` } }))
+    expect(await warnings({ slides: many })).toEqual(crafted.slice(0, 2).map((t) => missing(shown(`ppt/slides/${t}`))))
   })
 })
 

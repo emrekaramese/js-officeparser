@@ -94,3 +94,18 @@ it('normalizeText and tableLine use about the size of their input and output whi
   expect(peakBytes(() => (text = tableLine([lines, 'x'])))).toBeLessThan(24 * MiB)
   expect(text === `${'a b '.repeat(MiB - 1)}a b | x`).toBe(true)
 })
+
+it('a skipped part named by megabytes of characters is remembered and shown in about a kilobyte', () => {
+  // 32 names of 1 MiB that differ only at their end: 32 warnings. Kept whole, their keys held 32 MiB.
+  const names = Array.from({ length: 32 }, (_, i) => `${'x'.repeat(MiB)}${i}`)
+  for (const name of names) name.indexOf('!') // flattens it
+  const b = new ResultBuilder('pptx', resolveOptions({}))
+  const grown = retained(() => {
+    for (const name of names) b.skipPart(name, 'Part not found')
+    for (const name of names) b.skipPart(name, 'Part not found')
+    return b
+  }, 1)
+  const r = b.finish({})
+  expect(r.warnings.map((w) => w.part)).toEqual(names.map((name) => `${name.slice(0, 1024)}…`))
+  expect(grown).toBeLessThan(2 * MiB)
+})

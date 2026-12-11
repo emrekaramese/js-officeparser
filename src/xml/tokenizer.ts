@@ -537,12 +537,12 @@ function replaceInvalid(c: string): string {
 }
 
 /**
- * `s`, shortened for quoting in an error message. The result owns its memory (`detach`): a message can live as long as
- * the caller keeps the result it ends up in, and a name cut from the input would keep the whole decoded chunk or the
- * whole tag alive.
+ * `s`, shortened for quoting in an error message: its first `max` characters, then an ellipsis. The result owns its
+ * memory (`detach`): a message can live as long as the caller keeps the result it ends up in, and a name cut from the
+ * input would keep the whole decoded chunk or the whole tag alive.
  */
-export function clip(s: string): string {
-  return detach(s.length > MAX_QUOTED ? `${s.slice(0, MAX_QUOTED)}…` : s)
+export function clip(s: string, max: number = MAX_QUOTED): string {
+  return detach(s.length > max ? `${s.slice(0, max)}…` : s)
 }
 
 function asciiNameTable(): Uint8Array {

@@ -21,6 +21,7 @@ import type {
 import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
 import { normalizeText, tableLine } from '../text/normalize'
+import { clip } from '../xml/tokenizer'
 import { detach } from './strings'
 
 // The output of one extraction (spec §7, §8.1, §9). Readers add every block as soon as they produce it, so the
@@ -110,6 +111,9 @@ const SEPARATOR = 2
 
 /** Longest `path` element; a longer one keeps its first 199 characters and gets '…'. */
 const MAX_PATH_ELEMENT = 200
+
+/** The most characters of a part name a PART_SKIPPED warning shows (see skipPart). */
+const MAX_PART = 1024
 
 /** A placeholder: an ordered place in the output, filled once. */
 class Slot {
@@ -401,16 +405,23 @@ export class ResultBuilder implements BlockSink {
     })
   }
 
-  /** Adds a PART_SKIPPED warning for `part`, once per part; the result becomes partial. */
+  /**
+   * Adds a PART_SKIPPED warning for `part`, once per part; the result becomes partial. A part named by a relationship
+   * is named as long as the document makes it, so what is kept of the name is bounded (spec §9: a small file cannot
+   * produce a huge result): the warning shows its first MAX_PART characters, and names that differ anywhere stay
+   * different parts.
+   */
   skipPart(part: string, reason: string): void {
     this.#lost = true
-    const key = partKey(part)
+    const name = partKey(part)
+    // Past the bound, a name is told apart by its length and a hash of the whole of it.
+    const key = name.length > MAX_PART ? `${clip(name, MAX_PART)}${name.length}:${hash(name)}` : name
     if (this.#skipped.has(key)) return
     this.#skipped.add(key)
     this.#warnings.push({
       code: 'PART_SKIPPED',
       message: `The part could not be read and was skipped: ${reason}`,
-      part,
+      part: clip(part, MAX_PART),
     })
   }
 
@@ -639,6 +650,13 @@ function capElement(s: string): string {
 }
 
 const capPath = (path: readonly string[]): string[] => path.map(capElement)
+
+/** The 32-bit FNV-1a hash of the UTF-16 code units of `s`. */
+function hash(s: string): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193)
+  return h >>> 0
+}
 
 /** A fresh block with the fixed keys of its kind. */
 function textBlock(block: TextBlock, text: string): TextBlock {
