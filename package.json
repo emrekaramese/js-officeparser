@@ -1,6 +1,6 @@
 {
   "name": "js-officeparser",
-  "version": "2.0.0-alpha.0",
+  "version": "2.0.0",
   "description": "Extracts plain text and structured blocks from Office documents (PPTX now, DOCX and XLSX next) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.",
   "type": "module",
   "sideEffects": false,

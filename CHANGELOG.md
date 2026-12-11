@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 2.0.0
+
+The first stable release of js-officeparser 2, with the same API and output contract as 2.0.0-alpha.0
+(EXTRACTOR_VERSION 1). It reads PPTX, and PPT and ODP through the `convert` hook. DOCX support is planned for 2.1.0,
+XLSX for 2.2.0 and the official LibreOffice converter, `js-officeparser/libreoffice`, for 2.3.0. These releases take
+the place of the 2.0.0-alpha.1 to 2.0.0-alpha.3 releases announced below.
+
+### Changed
+
+- `UNSUPPORTED_FORMAT` messages name the release that brings each missing piece (DOCX 2.1.0, XLSX 2.2.0, the
+  LibreOffice converter 2.3.0) instead of a 2.0.0 pre-release.
+- The `UNSUPPORTED_FORMAT` message for a PDF names only the formats the entry point reads (PPTX in 2.0), no longer
+  DOCX and XLSX.
+- The CLI help says DOCX and XLSX support is planned for 2.1.0 and 2.2.0.
+- The type documentation of the `convert` option no longer says that DOCX and XLSX files are read.
+- The README is rewritten.
+
 ## 2.0.0-alpha.0
 
 The first release of js-officeparser 2: a text extractor for Office documents with no runtime dependencies. It
