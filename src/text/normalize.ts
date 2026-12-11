@@ -168,7 +168,7 @@ export type TextKind = 'block' | 'cell'
 export class TextBuffer {
   readonly #max: number
   readonly #cell: boolean
-  /** The text held from the first kept character on (see #lead). */
+  /** The text held from the first kept character on (see #leadSpace). */
   readonly #out = new StringJoiner()
   /**
    * What is held before the first kept character, once one is: a space when it starts with one, then #leadBreaks line
