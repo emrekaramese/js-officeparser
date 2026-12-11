@@ -1,12 +1,15 @@
 import { DocError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import type { Converter, ExtractResult } from '../../../src/api/types.ts'
-import { readSecondary } from '../../../src/core/part-policy.ts'
+import { readRelsOrSkip, readSecondary } from '../../../src/core/part-policy.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import { type FormatReader, NATURAL_TARGET, runExtract, runExtractText } from '../../../src/core/run.ts'
 import { extract, extractText } from '../../../src/index.ts'
+import { toSource } from '../../../src/io/source.ts'
+import { openPackage } from '../../../src/opc/package.ts'
+import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile } from '../../helpers/cfb.ts'
-import { asFailure, enc, encryptedOdf, minimalDocx } from '../../helpers/common.ts'
+import { asFailure, ctx, enc, encryptedOdf, minimalDocx } from '../../helpers/common.ts'
 import { buildPptx } from '../../helpers/pptx.ts'
 
 const fake: FormatReader = async (_p, main, out) => {
@@ -216,6 +219,34 @@ it('readSecondary rejects with signal.reason once the signal is aborted, whateve
     }),
   ).rejects.toBe(reason)
   expect(out.finish({}).warnings).toEqual([])
+})
+it('readRelsOrSkip turns an unreadable rels part into [] and one PART_SKIPPED; other errors pass through', async () => {
+  const c = ctx()
+  const bytes = buildPptx({
+    slides: [{ shapes: '' }, { shapes: '' }],
+    extra: { 'ppt/slides/_rels/slide2.xml.rels': '<broken' },
+  })
+  const pkg = await openPackage(await readZip(await toSource(bytes, 1e9), c), c)
+  const out = new ResultBuilder('pptx', c.opts)
+  expect((await readRelsOrSkip(pkg, out, 'ppt/slides/slide1.xml')).map((r) => r.kind)).toEqual(['slideLayout'])
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toEqual([])
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toEqual([])
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide9.xml')).toEqual([]) // no rels part: nothing to skip
+  const r = out.finish({})
+  expect([r.status, r.warnings.map((w) => [w.code, w.part])]).toEqual([
+    'partial',
+    [['PART_SKIPPED', 'ppt/slides/_rels/slide2.xml.rels']],
+  ])
+  // A security limit is never skipped.
+  const deep = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${'<x>'.repeat(600)}${'</x>'.repeat(600)}</Relationships>`
+  const tooDeep = buildPptx({ slides: [{ shapes: '' }], extra: { 'ppt/slides/_rels/slide1.xml.rels': deep } })
+  const limited = await openPackage(await readZip(await toSource(tooDeep, 1e9), c), c)
+  await expect(
+    readRelsOrSkip(limited, new ResultBuilder('pptx', c.opts), 'ppt/slides/slide1.xml'),
+  ).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxXmlDepth',
+  })
 })
 it('maps pdf, encrypted and unknown inputs', async () => {
   expect(asFailure(await runExtract(enc('%PDF-1.4'), {}, R, 'js-officeparser')).error).toMatchObject({

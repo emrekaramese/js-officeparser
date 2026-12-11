@@ -1,4 +1,7 @@
 import { DocError } from '../api/errors'
+import type { OpcPackage } from '../opc/package'
+import { relsPartFor } from '../opc/part-name'
+import type { Relationship } from '../opc/rels'
 import { type ResultBuilder, StopReading } from './result'
 
 /**
@@ -34,4 +37,22 @@ export async function readSecondary(out: ResultBuilder, part: string, fn: () => 
     out.skipPart(part, err.message)
     return false
   }
+}
+
+/**
+ * The relationships of `part`, read as a part that may be skipped (see readSecondary): [] when its rels part cannot
+ * be read for a skippable reason, with one PART_SKIPPED warning naming the rels part, so only what the relationships
+ * lead to is lost and `part` itself is still read (spec §5.3). Also [] when `part` has no rels part, and once the
+ * output has stopped. Rejects like readSecondary otherwise.
+ */
+export async function readRelsOrSkip(
+  pkg: OpcPackage,
+  out: ResultBuilder,
+  part: string,
+): Promise<readonly Relationship[]> {
+  let rels: readonly Relationship[] = []
+  const ok = await readSecondary(out, relsPartFor(part), async () => {
+    rels = await pkg.rels(part)
+  })
+  return ok ? rels : []
 }

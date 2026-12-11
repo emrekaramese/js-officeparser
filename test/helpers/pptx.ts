@@ -67,78 +67,358 @@ export function APP(slides: number): string {
 const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const SLIDE_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml'
-const SLIDE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide'
+const NS_RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+const NS_DECLS = `xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"`
+
+const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
+const CONTENT_TYPE = {
+  slide: `${PML}.slide+xml`,
+  slideLayout: `${PML}.slideLayout+xml`,
+  slideMaster: `${PML}.slideMaster+xml`,
+  notesSlide: `${PML}.notesSlide+xml`,
+  core: 'application/vnd.openxmlformats-package.core-properties+xml',
+  app: 'application/vnd.openxmlformats-officedocument.extended-properties+xml',
+}
+
+const REL_BASE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+
+/** Transitional relationship type URIs. */
+export const REL: { slide: string; slideLayout: string; notesSlide: string } = {
+  slide: `${REL_BASE}slide`,
+  slideLayout: `${REL_BASE}slideLayout`,
+  notesSlide: `${REL_BASE}notesSlide`,
+}
+const REL_SLIDE_MASTER = `${REL_BASE}slideMaster`
+const REL_OFFICE_DOCUMENT = `${REL_BASE}officeDocument`
+const REL_CORE = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties'
+const REL_APP = `${REL_BASE}extended-properties`
+
+/** The Id of a slide's relationship to its layout and to its notes slide; SlideSpec.rels must use other Ids. */
+const LAYOUT_REL_ID = 'rIdLayout1'
+const NOTES_REL_ID = 'rIdNotes1'
+
+/** One paragraph of a text body. `text` is escaped; each '\n' in it is written as `<a:br/>`. */
+export interface Para {
+  text: string
+  /** `a:pPr@lvl`. */
+  lvl?: number
+  /** `a:buNone`, `a:buChar` or `a:buAutoNum` in the paragraph's `a:pPr`. */
+  bullet?: 'none' | 'char' | 'autonum'
+}
+
+/** A relationship written into a rels part as given (the target is not rewritten by absoluteTargets). */
+export interface RelSpec {
+  id: string
+  type: string
+  target: string
+  external?: boolean
+}
 
 /** One slide of a deck built by buildPptx. */
 export interface SlideSpec {
   /** Shape elements written into the slide's `p:spTree`, after its group properties. */
   shapes: string
+  /** `p:sld@show`: '0' or 'false' hides the slide. */
+  show?: '0' | 'false'
+  /** Shape elements of the slide's notes slide (`ppt/notesSlides/notesSlideN.xml`); no notes slide when absent. */
+  notes?: string
+  /** Overrides the relationship from the presentation to this slide (type, target as written, TargetMode). */
+  presRel?: { type?: string; target?: string; external?: boolean }
+  /** Added to the slide's own rels part after the layout and notes relationships. */
+  rels?: RelSpec[]
 }
 
 /** A deck for buildPptx. */
 export interface PptxSpec {
   slides: SlideSpec[]
+  /**
+   * The order of `p:sldIdLst` as indexes into `slides`; default every slide once, in order. An index may repeat: each
+   * repeat gets its own `p:sldId` and its own presentation relationship to the same slide part.
+   */
+  order?: number[]
   /** Parts written instead of the generated part of the same name, or added after the generated parts. */
   extra?: Record<string, string | Uint8Array>
   /** Parts left out of the archive; their content type overrides and the relationships to them stay. */
   omit?: string[]
+  /** The content of `docProps/core.xml`; default CORE('Deck', 'Tester'). */
+  core?: string
+  /** The content of `docProps/app.xml`; default APP(number of slides). */
+  app?: string
   /** Leaves `[Content_Types].xml` out of the archive. */
   omitContentTypes?: boolean
+  /** Writes every generated relationship target as an absolute part name (`/ppt/slides/slide1.xml`). */
+  absoluteTargets?: boolean
+  /** Leaves `docProps/app.xml` out, with its relationship and its content type override. */
+  omitApp?: boolean
+  /**
+   * Renames the p, a and r prefixes of elements and attributes in the generated PresentationML parts (presentation,
+   * slides, notes slides, layout, master), the shapes and notes given included; only the new prefixes are declared.
+   */
+  prefixes?: { p: string; a: string; r: string }
+  /** The text of the title placeholder in `slideLayout1.xml`; default 'Click to add title'. */
+  layoutText?: string
+  /** ZIP compression: 0 stores, 6 (default) deflates. */
+  level?: 0 | 6
 }
 
-/** The XML of a slide whose shape tree holds `shapes`. */
-function slideXml(shapes: string): string {
+/** XML-escapes `s` for text and attribute values. */
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+const RPR = '<a:rPr lang="tr-TR" dirty="0"/>'
+
+const BULLET_XML: Readonly<Record<NonNullable<Para['bullet']>, string>> = {
+  none: '<a:buNone/>',
+  char: '<a:buFont typeface="Arial"/><a:buChar char="•"/>',
+  autonum: '<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>',
+}
+
+/** One `a:p`: optional `a:pPr`, one run per line of the text, `a:br` between lines. */
+function paraXml(para: string | Para): string {
+  const { text, lvl, bullet } = typeof para === 'string' ? { text: para, lvl: undefined, bullet: undefined } : para
+  const level = lvl === undefined ? '' : ` lvl="${lvl}"`
+  const bu = bullet === undefined ? '' : BULLET_XML[bullet]
+  const pPr = level === '' && bu === '' ? '' : bu === '' ? `<a:pPr${level}/>` : `<a:pPr${level}>${bu}</a:pPr>`
+  const runs = text
+    .split('\n')
+    .map((line) => (line === '' ? '' : `<a:r>${RPR}<a:t>${esc(line)}</a:t></a:r>`))
+    .join(`<a:br>${RPR}</a:br>`)
+  return `<a:p>${pPr}${runs}<a:endParaRPr lang="tr-TR" dirty="0"/></a:p>`
+}
+
+const XFRM = '<a:xfrm><a:off x="838200" y="1825625"/><a:ext cx="10515600" cy="4351338"/></a:xfrm>'
+
+interface SpOptions {
+  name: string
+  /** The `p:ph` element; none for a plain shape. */
+  ph?: string
+  hidden?: '1' | 'true' | undefined
+  txBox?: boolean
+}
+
+/** A `p:sp` with a text body of `paras`. Its `cNvPr@id` is 0: slideXml numbers the shapes of a slide. */
+function spXml(o: SpOptions, paras: Array<string | Para>): string {
+  const hidden = o.hidden === undefined ? '' : ` hidden="${o.hidden}"`
+  const cNvSpPr =
+    o.ph !== undefined ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${o.txBox ? ' txBox="1"' : ''}/>`
+  const nvPr = o.ph === undefined ? '<p:nvPr/>' : `<p:nvPr>${o.ph}</p:nvPr>`
+  // A placeholder inherits its position from the layout; a plain shape has its own.
+  const spPr =
+    o.ph === undefined ? `<p:spPr>${XFRM}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` : '<p:spPr/>'
   return (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    `<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}">` +
-    '<p:cSld><p:spTree>' +
-    '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
-    shapes +
-    '</p:spTree></p:cSld>' +
-    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>' +
-    '</p:sld>'
+    `<p:sp><p:nvSpPr><p:cNvPr id="0" name="${esc(o.name)}"${hidden}/>${cNvSpPr}${nvPr}</p:nvSpPr>${spPr}` +
+    `<p:txBody><a:bodyPr/><a:lstStyle/>${paras.map(paraXml).join('')}</p:txBody></p:sp>`
+  )
+}
+
+/** The `idx` PowerPoint gives the footer-area placeholders; other non-title placeholders get 1. */
+const PH_IDX: Readonly<Record<string, number>> = { dt: 10, ftr: 11, sldNum: 12 }
+
+function phXml(type: string | null): string {
+  if (type === null) return '<p:ph idx="1"/>'
+  if (type === 'title' || type === 'ctrTitle') return `<p:ph type="${type}"/>`
+  return `<p:ph type="${esc(type)}" idx="${PH_IDX[type] ?? 1}"/>`
+}
+
+/** Shape generators for SlideSpec.shapes and SlideSpec.notes. */
+export const shape: {
+  /** A title placeholder: one paragraph for a string, one per element for an array. */
+  title(text: string | string[], o?: { type?: 'title' | 'ctrTitle'; hidden?: '1' | 'true' }): string
+  subTitle(paras: string[]): string
+  /** A body placeholder; `type: null` writes a typeless `p:ph idx="1"` (an obj placeholder). Default type 'body'. */
+  body(paras: Array<string | Para>, o?: { type?: 'body' | 'obj' | null; hidden?: '1' | 'true' }): string
+  /** A text box: a plain shape with `txBox="1"`. */
+  textBox(paras: Array<string | Para>, o?: { hidden?: '1' | 'true' }): string
+  /** A placeholder of `type` with one paragraph of `text`. */
+  ph(type: string, text: string, o?: { hidden?: '1' | 'true' }): string
+  /** A group shape around `inner`. */
+  group(inner: string, o?: { hidden?: '1' | 'true' }): string
+} = {
+  title(text, o = {}) {
+    const type = o.type ?? 'title'
+    return spXml({ name: 'Title', ph: phXml(type), hidden: o.hidden }, typeof text === 'string' ? [text] : text)
+  },
+  subTitle(paras) {
+    return spXml({ name: 'Subtitle', ph: phXml('subTitle') }, paras)
+  },
+  body(paras, o = {}) {
+    const type = o.type === undefined ? 'body' : o.type
+    return spXml({ name: 'Content', ph: phXml(type), hidden: o.hidden }, paras)
+  },
+  textBox(paras, o = {}) {
+    return spXml({ name: 'TextBox', hidden: o.hidden, txBox: true }, paras)
+  },
+  ph(type, text, o = {}) {
+    return spXml({ name: type, ph: phXml(type), hidden: o.hidden }, [text])
+  },
+  group(inner, o = {}) {
+    const hidden = o.hidden === undefined ? '' : ` hidden="${o.hidden}"`
+    return (
+      `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="0" name="Group"${hidden}/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/></a:xfrm></p:grpSpPr>' +
+      `${inner}</p:grpSp>`
+    )
+  },
+}
+
+/** A `p:cSld` whose shape tree holds `shapes`, their `p:cNvPr@id` numbered 2, 3, … (1 is the tree's). */
+function cSld(shapes: string, name?: string): string {
+  let id = 1
+  const numbered = shapes.replace(/(:cNvPr id=")\d+"/g, (_, start: string) => `${start}${++id}"`)
+  return (
+    `<p:cSld${name === undefined ? '' : ` name="${name}"`}><p:spTree>` +
+    '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+    `${numbered}</p:spTree></p:cSld>`
+  )
+}
+
+/** The XML of a slide whose shape tree holds `shapes`; `show` is written as `p:sld@show`. */
+export function slideXml(shapes: string, show?: '0' | 'false'): string {
+  return (
+    `${XML_DECL}<p:sld ${NS_DECLS}${show === undefined ? '' : ` show="${show}"`}>${cSld(shapes)}` +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
+  )
+}
+
+function notesXml(shapes: string): string {
+  return `${XML_DECL}<p:notes ${NS_DECLS}>${cSld(shapes)}<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`
+}
+
+function layoutXml(text: string): string {
+  return (
+    `${XML_DECL}<p:sldLayout ${NS_DECLS} type="title" preserve="1">${cSld(shape.title(text), 'Title Slide')}` +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>'
+  )
+}
+
+const MASTER_XML: string =
+  `${XML_DECL}<p:sldMaster ${NS_DECLS}>${cSld(shape.title('Click to edit Master title style'))}` +
+  '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3"' +
+  ' accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+  '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>' +
+  '</p:sldMaster>'
+
+function relsXml(rels: readonly RelSpec[]): string {
+  const items = rels.map(
+    (r) =>
+      `<Relationship Id="${esc(r.id)}" Type="${esc(r.type)}" Target="${esc(r.target)}"` +
+      `${r.external ? ' TargetMode="External"' : ''}/>`,
+  )
+  return `${XML_DECL}<Relationships xmlns="${NS_RELS}">${items.join('')}</Relationships>`
+}
+
+/** Renames the p, a and r prefixes of element names, attribute names and xmlns declarations in the tags of `xml`. */
+function renamePrefixes(xml: string, to: { p: string; a: string; r: string } | undefined): string {
+  if (to === undefined) return xml
+  const map = (prefix: string): string => to[prefix as keyof typeof to]
+  return xml.replace(/<[^<>]*>/g, (tag) =>
+    tag
+      .replace(/^<(\/?)(p|a|r):/, (_, slash: string, prefix: string) => `<${slash}${map(prefix)}:`)
+      .replace(/(\s)(p|a|r):(?=[\w.-]+\s*=)/g, (_, space: string, prefix: string) => `${space}${map(prefix)}:`)
+      .replace(/(\sxmlns:)(p|a|r)(?=\s*=)/g, (_, decl: string, prefix: string) => `${decl}${map(prefix)}`),
   )
 }
 
 /**
  * Builds a .pptx in the layout PowerPoint writes: content types, package relationships, core and extended
- * properties, `ppt/presentation.xml` listing the slides in order, and one `ppt/slides/slideN.xml` per slide.
+ * properties, `ppt/presentation.xml` listing the slides in `order`, one `ppt/slides/slideN.xml` per slide (with its
+ * notes slide when it has notes), and one slide layout and slide master that every slide uses.
  */
 export function buildPptx(spec: PptxSpec): Uint8Array {
-  const numbers = spec.slides.map((_, i) => i + 1)
+  const { slides } = spec
+  const order = spec.order ?? slides.map((_, i) => i)
+  /** A generated relationship target: `relative` as given, or `/absolute` with absoluteTargets. */
+  const target = (relative: string, absolute: string): string => (spec.absoluteTargets ? `/${absolute}` : relative)
+  const pml = (xml: string): string => renamePrefixes(xml, spec.prefixes)
+  const slidePart = (i: number): string => `ppt/slides/slide${i + 1}.xml`
+  const notesPart = (i: number): string => `ppt/notesSlides/notesSlide${i + 1}.xml`
+  const LAYOUT = 'ppt/slideLayouts/slideLayout1.xml'
+  const MASTER = 'ppt/slideMasters/slideMaster1.xml'
+
+  const overrides: [string, string][] = [['ppt/presentation.xml', PPTX_MAIN]]
+  slides.forEach((slide, i) => {
+    overrides.push([slidePart(i), CONTENT_TYPE.slide])
+    if (slide.notes !== undefined) overrides.push([notesPart(i), CONTENT_TYPE.notesSlide])
+  })
+  overrides.push([LAYOUT, CONTENT_TYPE.slideLayout], [MASTER, CONTENT_TYPE.slideMaster])
+  overrides.push(['docProps/core.xml', CONTENT_TYPE.core])
+  if (!spec.omitApp) overrides.push(['docProps/app.xml', CONTENT_TYPE.app])
+
+  const pkgRels: RelSpec[] = [
+    { id: 'rId1', type: REL_OFFICE_DOCUMENT, target: target('ppt/presentation.xml', 'ppt/presentation.xml') },
+    { id: 'rId2', type: REL_CORE, target: target('docProps/core.xml', 'docProps/core.xml') },
+  ]
+  if (!spec.omitApp) pkgRels.push({ id: 'rId3', type: REL_APP, target: target('docProps/app.xml', 'docProps/app.xml') })
+
+  // One relationship per p:sldId, rId1… in list order; the master's comes after them.
+  const presRels: RelSpec[] = order.map((i, k) => {
+    const o = slides[i]?.presRel ?? {}
+    const rel: RelSpec = {
+      id: `rId${k + 1}`,
+      type: o.type ?? REL.slide,
+      target: o.target ?? target(`slides/slide${i + 1}.xml`, slidePart(i)),
+    }
+    if (o.external) rel.external = true
+    return rel
+  })
+  const masterRelId = `rId${order.length + 1}`
+  presRels.push({ id: masterRelId, type: REL_SLIDE_MASTER, target: target('slideMasters/slideMaster1.xml', MASTER) })
+
   // A prototype-less record, so that a part named `__proto__` becomes an entry like any other.
   const files: Record<string, string | Uint8Array> = Object.create(null)
   files['[Content_Types].xml'] =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="xml" ContentType="application/xml"/>' +
-    `<Override PartName="/ppt/presentation.xml" ContentType="${PPTX_MAIN}"/>` +
-    numbers.map((i) => `<Override PartName="/ppt/slides/slide${i}.xml" ContentType="${SLIDE_TYPE}"/>`).join('') +
-    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
-    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>' +
+    overrides.map(([part, type]) => `<Override PartName="/${part}" ContentType="${type}"/>`).join('') +
     '</Types>'
-  files['_rels/.rels'] = PKG_RELS
-  files['docProps/core.xml'] = CORE('Deck', 'Tester')
-  files['docProps/app.xml'] = APP(spec.slides.length)
-  files['ppt/presentation.xml'] =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    `<p:presentation xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}">` +
-    `<p:sldIdLst>${numbers.map((i) => `<p:sldId id="${255 + i}" r:id="rId${i}"/>`).join('')}</p:sldIdLst>` +
-    '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>' +
-    '</p:presentation>'
-  files['ppt/_rels/presentation.xml.rels'] =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    numbers.map((i) => `<Relationship Id="rId${i}" Type="${SLIDE_REL}" Target="slides/slide${i}.xml"/>`).join('') +
-    '</Relationships>'
-  spec.slides.forEach((slide, i) => {
-    files[`ppt/slides/slide${i + 1}.xml`] = slideXml(slide.shapes)
+  files['_rels/.rels'] = relsXml(pkgRels)
+  files['docProps/core.xml'] = spec.core ?? CORE('Deck', 'Tester')
+  if (!spec.omitApp) files['docProps/app.xml'] = spec.app ?? APP(slides.length)
+  files['ppt/presentation.xml'] = pml(
+    `${XML_DECL}<p:presentation ${NS_DECLS} saveSubsetFonts="1">` +
+      `<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="${masterRelId}"/></p:sldMasterIdLst>` +
+      `<p:sldIdLst>${order.map((_, k) => `<p:sldId id="${256 + k}" r:id="rId${k + 1}"/>`).join('')}</p:sldIdLst>` +
+      '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>' +
+      '</p:presentation>',
+  )
+  files['ppt/_rels/presentation.xml.rels'] = relsXml(presRels)
+  slides.forEach((slide, i) => {
+    files[slidePart(i)] = pml(slideXml(slide.shapes, slide.show))
+    const rels: RelSpec[] = [
+      { id: LAYOUT_REL_ID, type: REL.slideLayout, target: target('../slideLayouts/slideLayout1.xml', LAYOUT) },
+    ]
+    if (slide.notes !== undefined)
+      rels.push({
+        id: NOTES_REL_ID,
+        type: REL.notesSlide,
+        target: target(`../notesSlides/notesSlide${i + 1}.xml`, notesPart(i)),
+      })
+    rels.push(...(slide.rels ?? []))
+    files[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = relsXml(rels)
   })
+  slides.forEach((slide, i) => {
+    if (slide.notes === undefined) return
+    files[notesPart(i)] = pml(notesXml(slide.notes))
+    files[`ppt/notesSlides/_rels/notesSlide${i + 1}.xml.rels`] = relsXml([
+      { id: 'rId1', type: REL.slide, target: target(`../slides/slide${i + 1}.xml`, slidePart(i)) },
+    ])
+  })
+  files[LAYOUT] = pml(layoutXml(spec.layoutText ?? 'Click to add title'))
+  files['ppt/slideLayouts/_rels/slideLayout1.xml.rels'] = relsXml([
+    { id: 'rId1', type: REL_SLIDE_MASTER, target: target('../slideMasters/slideMaster1.xml', MASTER) },
+  ])
+  files[MASTER] = pml(MASTER_XML)
+  files['ppt/slideMasters/_rels/slideMaster1.xml.rels'] = relsXml([
+    { id: 'rId1', type: REL.slideLayout, target: target('../slideLayouts/slideLayout1.xml', LAYOUT) },
+  ])
+
   if (spec.omitContentTypes) delete files['[Content_Types].xml']
   for (const name of spec.omit ?? []) delete files[name]
   const extra = spec.extra ?? {}
   for (const name of Object.keys(extra)) files[name] = extra[name] as string | Uint8Array
-  return zip(files)
+  return zip(files, { level: spec.level ?? 6 })
 }
