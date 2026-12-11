@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- `UNSUPPORTED_FORMAT` messages for legacy and OpenDocument files at the root entry point name the release planned to
+  read each format natively, for example "Native PPT support is planned for 2.7.0."
+- The `UNSUPPORTED_FORMAT` message for a PDF lists the formats the entry point reads in a fixed order: DOCX, XLSX, PPTX.
+
 ## 2.0.0
 
 The first stable release of js-officeparser 2, with the same API and output contract as 2.0.0-alpha.0

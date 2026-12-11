@@ -45,9 +45,41 @@ const ROOT: EntryName = 'js-officeparser'
 
 /** The minor release that brings each format still missing from the root entry point. */
 const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({
-  docx: '2.1.0',
   xlsx: '2.2.0',
 })
+
+/** The release planned to read each legacy and OpenDocument format natively (roadmap §5.2); each plan removes its own. */
+export type NativePlan = Readonly<Partial<Record<ConvertibleFormat, string>>>
+const NATIVE_PLANNED: NativePlan = Object.freeze({
+  xlsb: '2.4.0',
+  xls: '2.5.0',
+  doc: '2.6.0',
+  ppt: '2.7.0',
+  ods: '2.8.0',
+  odt: '2.9.0',
+  odp: '2.9.0',
+  rtf: '2.10.0',
+})
+
+/** The sentence naming the release that reads `from` natively; only the root entry point has one. */
+export function nativeHint(from: ConvertibleFormat, entry: EntryName, planned: NativePlan = NATIVE_PLANNED): string {
+  const version = entry === ROOT ? planned[from] : undefined
+  return version === undefined ? '' : ` Native ${upper(from)} support is planned for ${version}.`
+}
+
+/** The message for a convertible file whose natural target the entry point cannot read (roadmap §5.2, case b). */
+export function targetUnreadableMessage(
+  from: ConvertibleFormat,
+  entry: EntryName,
+  planned: NativePlan = NATIVE_PLANNED,
+): string {
+  const to = NATURAL_TARGET[from]
+  const version = entry === ROOT ? PLANNED[to] : undefined
+  const target = version === undefined ? '' : ` ${upper(to)} support is planned for ${version}.`
+  const native =
+    entry !== ROOT && planned[from] === undefined ? ' The js-officeparser entry point reads them natively.' : ''
+  return `${upper(from)} files are converted to ${upper(to)}, which this entry point cannot read.${target}${nativeHint(from, entry, planned)}${native}`
+}
 
 const INTERNAL_MESSAGE =
   'Internal error in js-officeparser; please report it at https://github.com/emrekaramese/js-officeparser/issues: '
@@ -124,7 +156,7 @@ class Run {
       return this.#fail(
         format,
         'UNSUPPORTED_FORMAT',
-        `PDF is not supported. ${this.#entry} reads ${listOf(Object.keys(this.#readers).map(upper))} files.`,
+        `PDF is not supported. ${this.#entry} reads ${listOf((['docx', 'xlsx', 'pptx'] as const).filter((f) => this.#readers[f] !== undefined).map(upper))} files.`,
       )
     return this.#fail(format, 'UNSUPPORTED_FORMAT', 'Unrecognized file format.')
   }
@@ -170,13 +202,7 @@ class Run {
   async #convert(source: ByteSource, from: ConvertibleFormat): Promise<ExtractResult> {
     const to = NATURAL_TARGET[from]
     if (this.#readers[to] === undefined) {
-      const planned = this.#entry === ROOT ? PLANNED[to] : undefined
-      const hint = planned === undefined ? '' : ` ${upper(to)} support is planned for ${planned}.`
-      return this.#fail(
-        from,
-        'UNSUPPORTED_FORMAT',
-        `${upper(from)} files are converted to ${upper(to)}, which this entry point cannot read.${hint}`,
-      )
+      return this.#fail(from, 'UNSUPPORTED_FORMAT', targetUnreadableMessage(from, this.#entry))
     }
     const { opts, limits, scheduler } = this.#ctx
     // Read into a local: the hook is called as a plain function, never as a method of the options.
@@ -185,7 +211,7 @@ class Run {
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',
-        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).`,
+        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).${nativeHint(from, this.#entry)}`,
       )
     const file: Parameters<Converter>[0] = {
       bytes: await source.read(0, source.size),
