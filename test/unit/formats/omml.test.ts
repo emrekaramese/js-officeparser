@@ -1,0 +1,124 @@
+import { OmmlLinearizer } from '../../../src/formats/omml.ts'
+import { NS } from '../../../src/xml/namespaces.ts'
+import { parseXml, type XmlAttrs, type XmlHandler } from '../../../src/xml/parse.ts'
+import { ctx, enc } from '../../helpers/common.ts'
+
+const ROOT_NS =
+  'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ' +
+  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+/** Parses `<m:oMath>` around `xml`, routes the events inside it to an OmmlLinearizer and returns its text. */
+const linear = async (xml: string): Promise<string> => {
+  const math = new OmmlLinearizer()
+  let depth = 0
+  const router: XmlHandler = {
+    start: (name, attrs) => {
+      if (depth++ > 0) math.start(name, attrs)
+    },
+    end: (name) => {
+      if (--depth > 0) math.end(name)
+    },
+    text: (t) => {
+      if (depth > 0) math.text(t)
+    },
+  }
+  async function* one() {
+    yield enc(`<m:oMath ${ROOT_NS}>${xml}</m:oMath>`)
+  }
+  await parseXml(one(), router, ctx(), 'test.xml')
+  return math.text()
+}
+const r = (t: string) => `<m:r><m:t>${t}</m:t></m:r>`
+const e = (inner: string) => `<m:e>${inner}</m:e>`
+
+it('linearizes fractions, scripts, radicals, n-ary operators, delimiters and functions', async () => {
+  expect(
+    await linear(
+      `<m:f><m:fPr><m:type m:val="bar"/></m:fPr><m:num>${r('a')}</m:num><m:den>${r('b')}</m:den></m:f>${r('+')}` +
+        `<m:sSub><m:sSubPr><m:ctrlPr/></m:sSubPr>${e(r('x'))}<m:sub>${r('i')}</m:sub></m:sSub>${r('+')}` +
+        `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/>${e(r('y'))}</m:rad>${r('+')}` +
+        `<m:nary><m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr><m:sub>${r('i=1')}</m:sub>` +
+        `<m:sup>${r('n')}</m:sup>${e(r('k'))}</m:nary>` +
+        `<m:d><m:dPr><m:ctrlPr/></m:dPr>${e(r('1'))}${e(r('2'))}</m:d>` +
+        `<m:func><m:funcPr/><m:fName>${r('sin')}</m:fName>${e(r('θ'))}</m:func>`,
+    ),
+  ).toBe('(a)/(b)+x_(i)+√(y)+∑_(i=1)^(n) k(1|2)sin θ')
+})
+
+it('writes a radical’s degree when it has text', async () => {
+  expect(await linear(`<m:rad><m:radPr/><m:deg>${r('3')}</m:deg>${e(r('x'))}</m:rad>`)).toBe('√[3](x)')
+})
+
+it('uses the delimiter characters of m:dPr; an empty value means no character', async () => {
+  expect(
+    await linear(
+      `<m:d><m:dPr><m:begChr m:val="["/><m:sepChr m:val=";"/><m:endChr m:val="]"/></m:dPr>${e(r('a'))}${e(r('b'))}</m:d>`,
+    ),
+  ).toBe('[a;b]')
+  expect(await linear(`<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="}"/></m:dPr>${e(r('x'))}</m:d>`)).toBe('x}')
+})
+
+it('joins m:eqArr rows with a space', async () => {
+  expect(await linear(`<m:eqArr><m:eqArrPr/>${e(r('x=1'))}${e(r('y=2'))}</m:eqArr>`)).toBe('x=1 y=2')
+})
+
+it('writes sub- and superscripts, leaving out empty optional parts with their markers', async () => {
+  expect(
+    await linear(
+      `<m:sSubSup>${e(r('x'))}<m:sub>${r('i')}</m:sub><m:sup>${r('2')}</m:sup></m:sSubSup>${r('+')}` +
+        `<m:sSup>${e(r('y'))}<m:sup/></m:sSup>${r('+')}` +
+        `<m:nary><m:naryPr><m:subHide m:val="1"/><m:supHide m:val="1"/></m:naryPr><m:sub/><m:sup/>${e(r('f'))}</m:nary>`,
+    ),
+  ).toBe('x_(i)^(2)+y+∫ f')
+})
+
+it('concatenates an argument’s elements and nests structures', async () => {
+  expect(
+    await linear(
+      `<m:sSup>${e(r('x'))}<m:sup>${r('n')}${r('+1')}</m:sup></m:sSup>${r('=')}` +
+        `<m:rad><m:deg/>${e(`<m:f><m:num>${r('a')}</m:num><m:den><m:sSup>${e(r('b'))}<m:sup>${r('2')}</m:sup></m:sSup></m:den></m:f>`)}</m:rad>`,
+    ),
+  ).toBe('x^(n+1)=√((a)/(b^(2)))')
+})
+
+it('joins the parts of other structures with a space', async () => {
+  expect(
+    await linear(
+      `<m:limLow>${e(r('lim'))}<m:lim>${r('n→∞')}</m:lim></m:limLow>${r(',')}` +
+        `<m:acc><m:accPr><m:chr m:val="̂"/></m:accPr>${e(r('a'))}</m:acc>${r(',')}` +
+        `<m:m><m:mr>${e(r('1'))}${e(r('0'))}</m:mr><m:mr>${e(r('0'))}${e(r('1'))}</m:mr></m:m>`,
+    ),
+  ).toBe('lim n→∞,a,1 0 0 1')
+})
+
+it('reads only m:t text: property elements and stray text give nothing', async () => {
+  expect(
+    await linear(
+      '<m:r><m:rPr><m:sty m:val="p"/><m:t>m</m:t></m:rPr><w:rPr><m:t>w</m:t></w:rPr>' +
+        '<a:rPr lang="tr"><m:t>a</m:t></a:rPr><m:t>x</m:t>stray<m:t>y</m:t></m:r>' +
+        `<m:f><m:fPr><m:ctrlPr><m:t>c</m:t></m:ctrlPr></m:fPr><m:num>${r('1')}</m:num><m:den>${r('2')}</m:den></m:f>`,
+    ),
+  ).toBe('xy(1)/(2)')
+})
+
+it('handles deep nesting without recursion', () => {
+  const math = new OmmlLinearizer()
+  const box = { ns: NS.m, local: 'box' }
+  const arg = { ns: NS.m, local: 'e' }
+  const t = { ns: NS.m, local: 't' }
+  const none: XmlAttrs = { get: () => undefined }
+  const depth = 100_000
+  for (let i = 0; i < depth; i++) {
+    math.start(box, none)
+    math.start(arg, none)
+  }
+  math.start(t, none)
+  math.text('x')
+  math.end(t)
+  for (let i = 0; i < depth; i++) {
+    math.end(arg)
+    math.end(box)
+  }
+  expect(math.text()).toBe('x')
+})
