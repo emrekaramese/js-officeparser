@@ -437,4 +437,15 @@ describe('hidden footers are counted alike in both include.hidden modes (spec §
     expect([off.text, off.hidden.complete, off.hidden.slides]).toEqual(['a', true, 2])
     expect([on.status, on.hidden.complete, on.hidden.slides]).toEqual(['partial', false, 2])
   })
+  it('a footer counted at once takes up no room among those waiting for the end', async () => {
+    const H = (t: string) => ({ shapes: shape.ph('ftr', t), show: '0' as const })
+    const V = (t: string) => ({ shapes: shape.ph('ftr', t) })
+    // With room for 4 entries, A and B wait; C counts at once; visible A and B take theirs back, so D and E can wait
+    // and a visible D and E take them back too. Only C counts, as when all could wait.
+    const spec: PptxSpec = { slides: [H('A'), H('B'), H('C'), V('A'), V('B'), H('D'), H('E'), V('D'), V('E')] }
+    for (const maxBlocks of [4, 100]) {
+      const r = asSuccess(await read(spec, { limits: { maxBlocks, maxOutputChars: 1000 } }))
+      expect([maxBlocks, r.text, r.hidden.slides]).toEqual([maxBlocks, 'A\n\nB\n\nD\n\nE', 1])
+    }
+  })
 })

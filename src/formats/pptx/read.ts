@@ -223,8 +223,12 @@ class Footers {
     const owners = this.#pending.get(text)
     const entries = this.#pendingEntries + (owners === undefined ? 2 : 1)
     const chars = this.#pendingChars + (owners === undefined ? text.length : 0)
-    if (entries > maxBlocks || chars > maxOutputChars) count(owner, out)
-    else if (owners === undefined) this.#pending.set(text, [owner])
+    if (entries > maxBlocks || chars > maxOutputChars) {
+      // Counted now, it waits for nothing: it takes up no room.
+      count(owner, out)
+      return
+    }
+    if (owners === undefined) this.#pending.set(text, [owner])
     else owners.push(owner)
     this.#pendingEntries = entries
     this.#pendingChars = chars
