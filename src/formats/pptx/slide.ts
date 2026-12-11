@@ -1,4 +1,4 @@
-import type { ResolvedOptions, Source } from '../../api/types'
+import type { ResolvedOptions, Source, WarningKind } from '../../api/types'
 import {
   type AddResult,
   type BlockSink,
@@ -16,7 +16,8 @@ import { isTrue } from '../../xml/xsd'
 import { type DmlParagraph, TextBodyReader } from '../drawingml/text-body'
 import { TableReader } from './table'
 
-// One slide part (spec §8.2, §8.6): its shapes in shape-tree order become blocks as soon as they are read.
+// One slide or notes slide part (spec §8.2, §8.6): its shapes in shape-tree order become blocks as soon as they are
+// read.
 
 /** What a slide is read with. */
 export interface SlideCtx {
@@ -52,26 +53,52 @@ export async function readSlide(
   out: ResultBuilder,
   state: SlideState,
 ): Promise<void> {
-  await pkg.parse(part, new SlideReader(part, ctx, out, state, pkg.ctx.limits.maxCells))
+  await pkg.parse(part, new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits.maxCells))
 }
+
+/**
+ * Reads the notes slide `part` of the slide `ctx.slide` and adds a `paragraph` per `a:p` of its `body` placeholders
+ * to `sink`, each as soon as it is read, with `part: 'notes'`, the slide's `hidden` and an empty `path` (spec §8.2;
+ * the caller sets the slide's path once the slide and its notes are read). Nothing else of the notes slide is read:
+ * not its other placeholders, text boxes, tables or graphic frames. Hidden shapes follow the slide's rules (see
+ * SlideReader) by `sink.includeHidden`, so a probe sees them. Throws StopReading when `sink` stops, CORRUPT when the
+ * root element is not `p:notes`, and the errors of `pkg.parse`.
+ */
+export async function readNotes(
+  pkg: OpcPackage,
+  part: string,
+  ctx: SlideCtx,
+  hidden: boolean,
+  sink: BlockSink,
+): Promise<void> {
+  const state: SlideState = { hidden, title: undefined, footers: [], probeFound: false }
+  await pkg.parse(part, new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits.maxCells))
+}
+
+/** The kind of part a SlideReader reads, which is also the `part` of the blocks it adds. */
+type PartKind = 'slide' | 'notes'
 
 /** How the paragraphs of a shape become blocks or slide state. */
 type TextRole =
   | 'title' // one heading at the end of the shape, its paragraphs joined with ' '
-  | 'subTitle' // a paragraph per a:p
+  | 'paragraphs' // a paragraph per a:p: a subtitle, the body of a notes slide
   | 'body' // a list item per a:p, a paragraph with a:buNone
   | 'textBox' // a list item per a:p with a:buChar or a:buAutoNum, else a paragraph
   | 'footer' // its text goes to state.footers
-  | 'none' // not read: date and slide number
+  | 'none' // not read: date and slide number; on a notes slide, everything but the body
 
-/** The role of a shape's text: `placeholder` is its `p:ph@type` ('obj' when the type is absent), undefined for none. */
-function roleOf(placeholder: string | undefined): TextRole {
+/**
+ * The role of a shape's text on a part of `kind`: `placeholder` is its `p:ph@type` ('obj' when the type is absent),
+ * undefined for none.
+ */
+function roleOf(kind: PartKind, placeholder: string | undefined): TextRole {
+  if (kind === 'notes') return placeholder === 'body' ? 'paragraphs' : 'none'
   switch (placeholder) {
     case 'title':
     case 'ctrTitle':
       return 'title'
     case 'subTitle':
-      return 'subTitle'
+      return 'paragraphs'
     case 'body':
     case 'obj':
       return 'body'
@@ -91,6 +118,22 @@ function lastSegment(uri: string | undefined): string | undefined {
   return s?.slice(s.lastIndexOf('/') + 1)
 }
 
+/**
+ * The content a graphic frame holds that is reported as not extracted (UNSUPPORTED_CONTENT), by the last path segment
+ * of its `a:graphicData@uri`; undefined for any other content.
+ */
+function unsupportedKind(segment: string | undefined): WarningKind | undefined {
+  switch (segment) {
+    case 'chart':
+    case 'chartex':
+      return 'chart'
+    case 'ole':
+      return 'ole'
+    default:
+      return undefined
+  }
+}
+
 /** The open `p:sp`. */
 interface OpenShape {
   readonly depth: number
@@ -104,9 +147,15 @@ interface OpenShape {
 /**
  * Walks `p:sld/p:cSld/p:spTree` in document order (z-order), into `p:grpSp` groups, and reads the text body of each
  * `p:sp` and the table of each `p:graphicFrame` whose `a:graphicData@uri` ends in the path segment `table` (a `table`
- * block, spec §7.1). Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws
- * CORRUPT. A state machine over the element depth: it keeps the open shape or frame and the depths of the open
- * groups, never recurses over nesting.
+ * block, spec §7.1). A frame whose uri ends in `chart` or `chartex` (a chart) or `ole` (an OLE object) adds an
+ * UNSUPPORTED_CONTENT warning for the part, unless it is hidden content the sink leaves out; a picture adds nothing.
+ * Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws CORRUPT. A state machine
+ * over the element depth: it keeps the open shape or frame and the depths of the open groups, never recurses over
+ * nesting.
+ *
+ * A notes slide (`kind` 'notes') is walked the same way from `p:notes/p:cSld/p:spTree` (a root other than `p:notes`
+ * throws CORRUPT), but only the text bodies of its `body` placeholders are read (see roleOf); its graphic frames are
+ * skipped.
  *
  * Hidden shapes (`p:cNvPr@hidden`; graphic frames too): what is added depends on the sink's includeHidden, not on the
  * options, so a probe sees them. A hidden shape, frame or group that produces text is counted once, when the
@@ -115,13 +164,15 @@ interface OpenShape {
  */
 class SlideReader implements XmlHandler {
   readonly #part: string
+  readonly #kind: PartKind
   readonly #ctx: SlideCtx
-  readonly #out: ResultBuilder
   readonly #state: SlideState
   /** limits.maxCells, which bounds what a TableReader keeps. */
   readonly #maxCells: number
-  /** `out`, or a probe once the root shows the slide is hidden and not included. */
+  /** The sink given, or a probe once the root shows the slide is hidden and not included. */
   #sink: BlockSink
+  /** Whether #sink is the probe of an excluded hidden slide (see SlideState.probeFound). */
+  #probing = false
   /** The number of open elements. */
   #depth = 0
   /** The depth of the outermost open element whose subtree is skipped; 0 when there is none. */
@@ -144,13 +195,13 @@ class SlideReader implements XmlHandler {
   /** Whether that hidden shape, frame or group has produced text. */
   #hiddenText = false
 
-  constructor(part: string, ctx: SlideCtx, out: ResultBuilder, state: SlideState, maxCells: number) {
+  constructor(part: string, kind: PartKind, ctx: SlideCtx, sink: BlockSink, state: SlideState, maxCells: number) {
     this.#part = part
+    this.#kind = kind
     this.#ctx = ctx
-    this.#out = out
     this.#state = state
     this.#maxCells = maxCells
-    this.#sink = out
+    this.#sink = sink
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -162,10 +213,10 @@ class SlideReader implements XmlHandler {
     }
     const p = name.ns === NS.p
     if (depth === 1) {
-      if (!p || name.local !== 'sld') throw unexpectedRoot(name, this.#part)
-      this.#startSlide(attrs)
+      if (!p || name.local !== (this.#kind === 'slide' ? 'sld' : 'notes')) throw unexpectedRoot(name, this.#part)
+      if (this.#kind === 'slide') this.#startSlide(attrs)
     } else if (this.#treeDepth === 0) {
-      // Above the shape tree: p:sld/p:cSld/p:spTree.
+      // Above the shape tree: p:sld/p:cSld/p:spTree (p:notes/p:cSld/p:spTree on a notes slide).
       if (p && depth === 2 && name.local === 'cSld') this.#cSldDepth = depth
       else if (p && depth === 3 && this.#cSldDepth !== 0 && name.local === 'spTree') this.#treeDepth = depth
       else this.#skipDepth = depth
@@ -212,7 +263,10 @@ class SlideReader implements XmlHandler {
     const show = attrs.get('show')?.trim()
     if (show === '0' || show === 'false') {
       this.#state.hidden = true
-      if (!this.#ctx.include.hidden) this.#sink = createProbe()
+      if (!this.#ctx.include.hidden) {
+        this.#sink = createProbe()
+        this.#probing = true
+      }
     }
   }
 
@@ -224,6 +278,7 @@ class SlideReader implements XmlHandler {
           this.#shape = { depth, placeholder: undefined, role: 'textBox', texts: [] }
           return
         case 'graphicFrame':
+          if (this.#kind === 'notes') break
           this.#frameDepth = depth
           return
         case 'grpSp':
@@ -265,7 +320,7 @@ class SlideReader implements XmlHandler {
     }
     if (name.ns === NS.p && name.local === 'txBody') {
       // The placeholder is known: p:nvSpPr comes first.
-      shape.role = roleOf(shape.placeholder)
+      shape.role = roleOf(this.#kind, shape.placeholder)
       if (shape.role !== 'none') {
         this.#inner = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph))
         this.#innerDepth = depth
@@ -276,9 +331,9 @@ class SlideReader implements XmlHandler {
   }
 
   /**
-   * Inside the open `p:graphicFrame`: its `p:nvGraphicFramePr`, and `a:graphic/a:graphicData/a:tbl` when the
-   * graphicData holds a table. Every other element is skipped, so the parent of each element seen here is known from
-   * its depth.
+   * Inside the open `p:graphicFrame`: its `p:nvGraphicFramePr`, `a:graphic/a:graphicData`, and `a:tbl` when the
+   * graphicData holds a table. A graphicData that holds a chart or an OLE object is reported (see #warnUnsupported).
+   * Every other element is skipped, so the parent of each element seen here is known from its depth.
    */
   #startInFrame(name: XmlName, attrs: XmlAttrs, depth: number): void {
     const frame = this.#frameDepth
@@ -288,8 +343,12 @@ class SlideReader implements XmlHandler {
     }
     if (name.ns === NS.a) {
       if (name.local === 'graphic' && depth === frame + 1) return
-      if (name.local === 'graphicData' && depth === frame + 2 && lastSegment(attrs.get('uri')) === 'table') return
-      if (name.local === 'tbl' && depth === frame + 3) {
+      if (name.local === 'graphicData' && depth === frame + 2) {
+        const segment = lastSegment(attrs.get('uri'))
+        if (segment === 'table') return
+        const kind = unsupportedKind(segment)
+        if (kind !== undefined) this.#warnUnsupported(kind)
+      } else if (name.local === 'tbl' && depth === frame + 3) {
         this.#inner = new TableReader(this.#maxCells)
         this.#innerDepth = depth
         return
@@ -304,7 +363,7 @@ class SlideReader implements XmlHandler {
       case 'footer':
         shape.texts.push(p.text)
         return
-      case 'subTitle':
+      case 'paragraphs':
         this.#emit(paragraph(p, this.#source()))
         return
       case 'body':
@@ -359,10 +418,18 @@ class SlideReader implements XmlHandler {
     }
     const result = add()
     if (result === 'stopped') {
-      if (this.#sink !== this.#out) this.#state.probeFound = true
+      if (this.#probing) this.#state.probeFound = true
       throw new StopReading()
     }
     return result
+  }
+
+  /**
+   * A frame of content that is not extracted: one UNSUPPORTED_CONTENT warning per part and kind, counted. Hidden
+   * content the sink leaves out is not reported, and a probe reports nothing.
+   */
+  #warnUnsupported(kind: WarningKind): void {
+    if (this.#hiddenDepth === 0 || this.#sink.includeHidden) this.#sink.warnUnsupported(this.#part, kind)
   }
 
   /** The outermost hidden shape, frame or group ends. */
@@ -373,7 +440,7 @@ class SlideReader implements XmlHandler {
   }
 
   #source(): Source {
-    return { format: 'pptx', slide: this.#ctx.slide, hidden: this.#state.hidden, part: 'slide' }
+    return { format: 'pptx', slide: this.#ctx.slide, hidden: this.#state.hidden, part: this.#kind }
   }
 }
 

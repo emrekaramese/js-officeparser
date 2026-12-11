@@ -1,5 +1,6 @@
 import type { Ctx } from '../../src/core/context.ts'
 import { toSource } from '../../src/io/source.ts'
+import { relsPartFor } from '../../src/opc/part-name.ts'
 import { readZip, type ZipArchive } from '../../src/zip/archive.ts'
 import { ctFor, ctx } from './common.ts'
 import { type RawEntry, rawZip } from './raw-zip.ts'
@@ -121,8 +122,16 @@ export interface SlideSpec {
   shapes: string
   /** `p:sld@show`: '0' or 'false' hides the slide. */
   show?: '0' | 'false'
-  /** Shape elements of the slide's notes slide (`ppt/notesSlides/notesSlideN.xml`); no notes slide when absent. */
+  /**
+   * Shape elements of the slide's notes slide (`ppt/notesSlides/notesSlideN.xml`, or `notesPart`); no notes slide
+   * when both are absent.
+   */
   notes?: string
+  /**
+   * The name of the slide's notes slide part. Slides that give the same name share one part, written with the `notes`
+   * of the first of them that has `notes` (an empty notes slide when none has).
+   */
+  notesPart?: string
   /** Overrides the relationship from the presentation to this slide (type, target as written, TargetMode). */
   presRel?: { type?: string; target?: string; external?: boolean }
   /** Added to the slide's own rels part after the layout and notes relationships. */
@@ -286,6 +295,10 @@ export const shape: {
    * `a:tblGrid`; without it the grid is empty (no `a:gridCol`).
    */
   table(rows: Array<Array<string | CellSpec>>, o?: { gridCols?: number; hidden?: '1' | 'true' }): string
+  /** A graphic frame whose `a:graphicData` has `uri` and holds `inner` (a chart, an OLE object, …). */
+  graphicFrame(uri: string, inner: string, o?: { hidden?: '1' | 'true' }): string
+  /** A picture (`p:pic`) whose blip references the relationship `rIdImage1`, which the slide's rels do not have. */
+  picture(): string
 } = {
   title(text, o = {}) {
     const type = o.type ?? 'title'
@@ -319,6 +332,16 @@ export const shape: {
       '<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>' +
       `<a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl>`
     return graphicFrameXml(TABLE_URI, tbl, o.hidden)
+  },
+  graphicFrame(uri, inner, o = {}) {
+    return graphicFrameXml(uri, inner, o.hidden)
+  },
+  picture() {
+    return (
+      '<p:pic><p:nvPicPr><p:cNvPr id="0" name="Picture"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>' +
+      '<p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImage1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
+      `<p:spPr>${XFRM}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
+    )
   },
 }
 
@@ -369,6 +392,15 @@ function relsXml(rels: readonly RelSpec[]): string {
   return `${XML_DECL}<Relationships xmlns="${NS_RELS}">${items.join('')}</Relationships>`
 }
 
+/** The relative target from the part `from` to the part `to` (`ppt/slides/a.xml` → `ppt/notesSlides/b.xml`: `../notesSlides/b.xml`). */
+function relativeTarget(from: string, to: string): string {
+  const base = from.split('/').slice(0, -1)
+  const segments = to.split('/')
+  let common = 0
+  while (common < base.length && common < segments.length - 1 && base[common] === segments[common]) common++
+  return '../'.repeat(base.length - common) + segments.slice(common).join('/')
+}
+
 /** Renames the p, a and r prefixes of element names, attribute names and xmlns declarations in the tags of `xml`. */
 function renamePrefixes(xml: string, to: { p: string; a: string; r: string } | undefined): string {
   if (to === undefined) return xml
@@ -393,15 +425,22 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   const target = (relative: string, absolute: string): string => (spec.absoluteTargets ? `/${absolute}` : relative)
   const pml = (xml: string): string => renamePrefixes(xml, spec.prefixes)
   const slidePart = (i: number): string => `ppt/slides/slide${i + 1}.xml`
-  const notesPart = (i: number): string => `ppt/notesSlides/notesSlide${i + 1}.xml`
+  const notesPart = (i: number): string => slides[i]?.notesPart ?? `ppt/notesSlides/notesSlide${i + 1}.xml`
   const LAYOUT = 'ppt/slideLayouts/slideLayout1.xml'
   const MASTER = 'ppt/slideMasters/slideMaster1.xml'
 
-  const overrides: [string, string][] = [['ppt/presentation.xml', PPTX_MAIN]]
+  // Each notes slide part once: the first slide that names it (its relationship back) and the notes it is written with.
+  const notesSlides = new Map<string, { slide: number; shapes: string | undefined }>()
   slides.forEach((slide, i) => {
-    overrides.push([slidePart(i), CONTENT_TYPE.slide])
-    if (slide.notes !== undefined) overrides.push([notesPart(i), CONTENT_TYPE.notesSlide])
+    if (slide.notes === undefined && slide.notesPart === undefined) return
+    const known = notesSlides.get(notesPart(i))
+    if (known === undefined) notesSlides.set(notesPart(i), { slide: i, shapes: slide.notes })
+    else known.shapes ??= slide.notes
   })
+
+  const overrides: [string, string][] = [['ppt/presentation.xml', PPTX_MAIN]]
+  for (let i = 0; i < slides.length; i++) overrides.push([slidePart(i), CONTENT_TYPE.slide])
+  for (const name of notesSlides.keys()) overrides.push([name, CONTENT_TYPE.notesSlide])
   overrides.push([LAYOUT, CONTENT_TYPE.slideLayout], [MASTER, CONTENT_TYPE.slideMaster])
   overrides.push(['docProps/core.xml', CONTENT_TYPE.core])
   if (!spec.omitApp) overrides.push(['docProps/app.xml', CONTENT_TYPE.app])
@@ -450,22 +489,21 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
     const rels: RelSpec[] = [
       { id: LAYOUT_REL_ID, type: REL.slideLayout, target: target('../slideLayouts/slideLayout1.xml', LAYOUT) },
     ]
-    if (slide.notes !== undefined)
+    if (slide.notes !== undefined || slide.notesPart !== undefined)
       rels.push({
         id: NOTES_REL_ID,
         type: REL.notesSlide,
-        target: target(`../notesSlides/notesSlide${i + 1}.xml`, notesPart(i)),
+        target: target(relativeTarget(slidePart(i), notesPart(i)), notesPart(i)),
       })
     rels.push(...(slide.rels ?? []))
     files[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = relsXml(rels)
   })
-  slides.forEach((slide, i) => {
-    if (slide.notes === undefined) return
-    files[notesPart(i)] = pml(notesXml(slide.notes))
-    files[`ppt/notesSlides/_rels/notesSlide${i + 1}.xml.rels`] = relsXml([
-      { id: 'rId1', type: REL.slide, target: target(`../slides/slide${i + 1}.xml`, slidePart(i)) },
+  for (const [name, { slide, shapes }] of notesSlides) {
+    files[name] = pml(notesXml(shapes ?? ''))
+    files[relsPartFor(name)] = relsXml([
+      { id: 'rId1', type: REL.slide, target: target(relativeTarget(name, slidePart(slide)), slidePart(slide)) },
     ])
-  })
+  }
   files[LAYOUT] = pml(layoutXml(spec.layoutText ?? 'Click to add title'))
   files['ppt/slideLayouts/_rels/slideLayout1.xml.rels'] = relsXml([
     { id: 'rId1', type: REL_SLIDE_MASTER, target: target('../slideMasters/slideMaster1.xml', MASTER) },

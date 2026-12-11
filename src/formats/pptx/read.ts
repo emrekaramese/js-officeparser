@@ -1,10 +1,12 @@
-import { readSecondary } from '../../core/part-policy'
+import type { Limits, Source } from '../../api/types'
+import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
-import { readSlide, type SlideCtx, type SlideState } from './slide'
+import { readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
 
 /**
  * Reads a presentation (spec §8.2): the slides in `p:sldIdLst` order, each numbered by its 1-based position in that
@@ -15,12 +17,17 @@ import { readSlide, type SlideCtx, type SlideState } from './slide'
  * A `p:sldId` is followed only through an internal relationship of kind `slide`; any other is skipped with a
  * PART_SKIPPED warning on the presentation's rels part. A slide part referenced again is not read again (spec §9).
  * Either way the slide keeps its number.
+ *
+ * Each slide's notes (include.notes) come right after its blocks, even when the slide part was skipped, and share
+ * its path (see readSlideNotes). A slide whose blocks or notes add a block is a unit (`stats.slides`). The footers
+ * (include.headersFooters) of the slides that are not excluded come after the last slide (see Footers).
  */
 export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   const ids = await readSlideIds(pkg, mainPart)
-  const { opts, scheduler } = pkg.ctx
+  const { opts, scheduler, limits } = pkg.ctx
   const { include } = opts
   const seen = new Set<string>()
+  const footers = new Footers(limits)
   for (let i = 0; i < ids.length; i++) {
     if (out.stopped) break
     // A long list of ids that lead nowhere reads no part, so nothing else would yield or check the signal.
@@ -46,15 +53,89 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
       state.title = undefined
       state.footers = []
     }
-    if (state.hidden && !include.hidden) {
-      // An excluded hidden slide was read into a probe: it adds nothing and is counted when it would add text.
-      if (state.probeFound) out.countHidden('slides')
+    const excluded = state.hidden && !include.hidden
+    // An excluded slide whose own probe found text is counted already: its notes cannot change that.
+    const notesFound =
+      include.notes &&
+      !(excluded && state.probeFound) &&
+      (await readSlideNotes(pkg, part, ctx, state.hidden, excluded, out))
+    if (excluded) {
+      // An excluded hidden slide was read into probes: it adds nothing and is counted when it would add text.
+      if (state.probeFound || notesFound) out.countHidden('slides')
     } else {
       out.setPathSince(m, state.title === undefined ? [] : [state.title])
       if (out.hasBlocksSince(m)) {
         out.countUnit()
         if (state.hidden) out.countHidden('slides')
       }
+      if (include.headersFooters) for (const text of state.footers) footers.add(text, ctx.slide, state.hidden)
+    }
+  }
+  footers.output(out)
+}
+
+/**
+ * Reads the notes of the slide `slidePart` (spec §8.2): the notes slide of its first internal relationship of kind
+ * `notesSlide`, looked up in the slide's rels part (readRelsOrSkip: a rels part that cannot be read is PART_SKIPPED
+ * and the slide has no notes). A notes slide read before (`ctx.seen`) is not read again; one that cannot be read is
+ * PART_SKIPPED. Nothing is read once the output has stopped. The notes of an `excluded` slide are read into a probe;
+ * resolves to whether that probe found text (always false when the slide is not excluded).
+ */
+async function readSlideNotes(
+  pkg: OpcPackage,
+  slidePart: string,
+  ctx: SlideCtx,
+  hidden: boolean,
+  excluded: boolean,
+  out: ResultBuilder,
+): Promise<boolean> {
+  if (out.stopped) return false
+  const rels = await readRelsOrSkip(pkg, out, slidePart)
+  const rel = rels.find((r) => !r.external && r.kind === 'notesSlide')
+  if (rel === undefined) return false
+  const part = rel.target
+  const key = partKey(part)
+  if (ctx.seen.has(key)) return false
+  ctx.seen.add(key)
+  const probe = excluded ? createProbe() : undefined
+  await readSecondary(out, part, () => readNotes(pkg, part, ctx, hidden, probe ?? out))
+  return probe?.found === true
+}
+
+/**
+ * The deck's footers (spec §8.2): each distinct normalized footer text once, in the order first seen, with the slide
+ * it was first seen on, output as `paragraph` blocks after the last slide.
+ *
+ * They are held until then, so what is held is bounded by the output limits (spec §5.2, §9): once the texts held
+ * could not all be output (more than maxBlocks of them, or longer than maxOutputChars joined with '\n\n'), the text
+ * that crossed the limit is the last one kept. Its add is sure to stop the output (or fail it in error mode) if the
+ * output gets that far, so the result is the same as with every text kept.
+ */
+class Footers {
+  readonly #limits: Limits
+  /** Footer text → the source of its block. */
+  readonly #first = new Map<string, Source>()
+  /** The length of the texts held joined with '\n\n'. */
+  #chars = 0
+  /** Whether the texts held already cross an output limit. */
+  #full = false
+
+  constructor(limits: Limits) {
+    this.#limits = limits
+  }
+
+  /** Adds `text` (normalized, not empty) seen on slide `slide`, unless it was seen before or the list is full. */
+  add(text: string, slide: number, hidden: boolean): void {
+    if (this.#full || this.#first.has(text)) return
+    this.#chars += (this.#first.size > 0 ? 2 : 0) + text.length
+    this.#first.set(text, { format: 'pptx', slide, hidden, part: 'footer' })
+    this.#full = this.#first.size > this.#limits.maxBlocks || this.#chars > this.#limits.maxOutputChars
+  }
+
+  /** Adds the footers to `out` in order, until it stops. */
+  output(out: ResultBuilder): void {
+    for (const [text, source] of this.#first) {
+      if (out.add({ kind: 'paragraph', text, path: [], source }) === 'stopped') return
     }
   }
 }
