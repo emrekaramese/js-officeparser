@@ -1,8 +1,10 @@
 # Test fixture sources
 
 The files under `test/fixtures/` are test data only. They are not part of the npm package: `package.json` `files`
-ships only `dist` and `CHANGELOG.md`. `test/e2e/real-pptx.test.ts` reads every deck in `real/` with the default
+ships only `dist` and `CHANGELOG.md`. `test/e2e/real-files.test.ts` reads every file in `real/` with the default
 options and compares the result with its file snapshot in `test/e2e/__snapshots__/`.
+`test/e2e/__snapshots__/MANIFEST.json` records the SHA-256 of every snapshot and of its fixture;
+`node scripts/snapshot-manifest.mjs --write` updates it.
 
 ## Decks (`real/`)
 
