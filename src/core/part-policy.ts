@@ -2,6 +2,7 @@ import { DocError } from '../api/errors'
 import type { OpcPackage } from '../opc/package'
 import { relsPartFor } from '../opc/part-name'
 import type { Relationship } from '../opc/rels'
+import { clip } from '../xml/tokenizer'
 import { type ResultBuilder, StopReading } from './result'
 
 /**
@@ -14,9 +15,19 @@ export function isSkippable(err: unknown): err is DocError {
 }
 
 /**
+ * `part` as a warning names it. A part the package holds is named as it is; one it does not hold is only a
+ * relationship's target, as long as the document makes it, so it is clipped like any document text a message quotes
+ * (spec §9: a small file cannot produce a huge result).
+ */
+export function shownPart(pkg: OpcPackage, part: string): string {
+  return pkg.has(part) ? part : clip(part)
+}
+
+/**
  * Reads a part that may be skipped (spec §5.3) with `fn`, which writes its blocks to `out`. Resolves to true when the
  * part was read, or read as far as the output budget allows (StopReading); to false when it could not be read for a
- * skippable reason (see isSkippable): the blocks it added are rolled back and a PART_SKIPPED warning is added. Once
+ * skippable reason (see isSkippable): the blocks it added are rolled back and a PART_SKIPPED warning names `part`
+ * (which a caller passes through shownPart when it comes from a relationship). Once
  * the output has stopped no part is read (spec §9): `fn` is not called and the result is true. The one exception is
  * `afterStop`: a part read for a place that precedes the cut (a SmartArt frame's, see ResultBuilder.fill) is read
  * even then.

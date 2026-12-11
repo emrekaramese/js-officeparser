@@ -1,4 +1,4 @@
-import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { readRelsOrSkip, readSecondary, shownPart } from '../../core/part-policy'
 import type { ResultBuilder } from '../../core/result'
 import type { Scheduler } from '../../core/scheduler'
 import type { OpcPackage } from '../../opc/package'
@@ -61,7 +61,8 @@ export async function readSmartArt(
   if (data === undefined || !claim(data.target, seen, probed)) return []
   const maxChars = pkg.ctx.limits.maxOutputChars
   const model = new DataModelReader(data.target, maxChars)
-  if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
+  const shown = shownPart(pkg, data.target)
+  if (!(await readSecondary(out, shown, () => pkg.parse(data.target, model), AFTER_STOP))) return []
 
   const drawingRelId = model.drawingRelId
   const drawing =

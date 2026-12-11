@@ -1,11 +1,12 @@
 import type { Limits, Source } from '../../api/types'
-import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { readRelsOrSkip, readSecondary, shownPart } from '../../core/part-policy'
 import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import { clip } from '../../xml/tokenizer'
 import { readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
 
 /**
@@ -36,7 +37,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     const id = ids[i] as string
     const rel = id === '' ? undefined : await pkg.rel(mainPart, id)
     if (rel === undefined || rel.external || rel.kind !== 'slide') {
-      const reason = id === '' ? 'A slide id has no relationship id' : `Relationship ${id} not found or not a slide`
+      const reason = id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
       out.skipPart(relsPartFor(mainPart), reason)
       continue
     }
@@ -48,7 +49,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     const ctx: SlideCtx = { slide: i + 1, include, seen, probed }
     const m = out.mark()
     const state: SlideState = { hidden: false, title: undefined, footers: [], probeFound: false }
-    const ok = await readSecondary(out, part, () => readSlide(pkg, part, ctx, out, state))
+    const ok = await readSecondary(out, shownPart(pkg, part), () => readSlide(pkg, part, ctx, out, state))
     if (!ok) {
       // Rolled-back content gives no path and no footer.
       state.title = undefined
@@ -104,7 +105,7 @@ async function readSlideNotes(
     ctx.probed.add(key)
   } else ctx.seen.add(key)
   const probe = excluded ? createProbe() : undefined
-  await readSecondary(out, part, () => readNotes(pkg, part, ctx, hidden, probe ?? out))
+  await readSecondary(out, shownPart(pkg, part), () => readNotes(pkg, part, ctx, hidden, probe ?? out))
   return probe?.found === true
 }
 

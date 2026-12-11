@@ -6,7 +6,7 @@ import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asSuccess, ctx } from '../../helpers/common.ts'
-import { buildPptx, type PptxSpec, REL, shape, slideXml } from '../../helpers/pptx.ts'
+import { buildPptx, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../../helpers/pptx.ts'
 import { readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
@@ -258,6 +258,55 @@ it('a slide part missing from the archive is PART_SKIPPED; the other slides are 
   expect([r.status, r.text]).toEqual(['partial', 'A\n\nC'])
   expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 1 }, { slide: 3 }])
   expect(r.warnings.map((w) => [w.code, w.part])).toEqual([['PART_SKIPPED', 'ppt/slides/slide2.xml']])
+})
+
+describe('warnings quote what the document names only clipped (spec §9: a small file gives no huge result)', () => {
+  const PML = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+  const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const long = 'x'.repeat(5_000_000)
+  /** What a warning quotes of `s`: its first 40 characters, then an ellipsis. */
+  const clipped = (s: string) => `${s.slice(0, 40)}…`
+  /** The warnings of `spec` read with `opts`, after checking that the whole result stays small. */
+  const warnings = async (spec: PptxSpec, opts?: ExtractOptions) => {
+    const r = asSuccess(await read(spec, opts))
+    expect(JSON.stringify(r).length).toBeLessThan(10_000)
+    return r.warnings.map((w) => [w.code, w.part, w.message])
+  }
+
+  it('a slide id with a relationship id of 5M characters that leads nowhere', async () => {
+    const presentation = `<p:presentation xmlns:p="${PML}" xmlns:r="${RELS}"><p:sldIdLst><p:sldId id="256" r:id="${long}"/></p:sldIdLst></p:presentation>`
+    expect(
+      await warnings({ slides: [{ shapes: shape.title('A') }], extra: { 'ppt/presentation.xml': presentation } }),
+    ).toEqual([
+      [
+        'PART_SKIPPED',
+        'ppt/_rels/presentation.xml.rels',
+        `The part could not be read and was skipped: Relationship ${clipped(long)} not found or not a slide`,
+      ],
+    ])
+  })
+  it('a slide, notes slide or SmartArt data part whose target of 5M characters names no part', async () => {
+    const target = `${long}.xml`
+    const missing = (folder: string) => [
+      'PART_SKIPPED',
+      clipped(`ppt/${folder}/${target}`),
+      'The part could not be read and was skipped: Part not found',
+    ]
+    expect(await warnings({ slides: [{ shapes: shape.title('A'), presRel: { target: `slides/${target}` } }] })).toEqual(
+      [missing('slides')],
+    )
+    const notes = { id: 'rId9', type: REL.notesSlide, target: `../notesSlides/${target}` }
+    expect(
+      await warnings({ slides: [{ shapes: shape.title('A'), rels: [notes] }] }, { include: { notes: true } }),
+    ).toEqual([missing('notesSlides')])
+    const diagram = smartArtDeck({ data: [{ type: 'doc' }] })
+    const rels = (diagram.slides[0]?.rels ?? []).map((r) =>
+      r.type === REL.diagramData ? { ...r, target: `../diagrams/${target}` } : r,
+    )
+    expect(await warnings({ ...diagram, slides: [{ shapes: diagram.slides[0]?.shapes ?? '', rels }] })).toEqual([
+      missing('diagrams'),
+    ])
+  })
 })
 
 describe('root elements', () => {
