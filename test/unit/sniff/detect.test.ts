@@ -6,11 +6,10 @@ import { detect } from '../../../src/sniff/detect.ts'
 import { sniffMagic } from '../../../src/sniff/magic.ts'
 import { cfb, fib } from '../../helpers/cfb.ts'
 import { ctFor, ctx, DOCX_MAIN, enc, MANIFEST_ENCRYPTED, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
-import { buildPptx, CT_PPTX, PKG_RELS, PRES_EMPTY } from '../../helpers/pptx.ts'
+import { buildPptx, CT_PPTX, PKG_RELS, PPTX_MAIN, PRES_EMPTY } from '../../helpers/pptx.ts'
 import { rawZip } from '../../helpers/raw-zip.ts'
 import { zip } from '../../helpers/zip.ts'
 
-const PPTX_MAIN = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
 const ODT = 'application/vnd.oasis.opendocument.text'
 const detectBytes = async (bytes: Uint8Array, checkEncryption = true, opts?: ExtractOptions) =>
   detect(await toSource(bytes, 1e9), ctx(opts), checkEncryption)
@@ -471,6 +470,37 @@ describe('detect', () => {
       { mimetype: ODT, 'META-INF/manifest.xml': '<manifest><encryption-data/></manifest>' },
     ])
       expect(await detectBytes(zip(files, { level: 0 }))).toEqual({ format: 'odt', encrypted: false })
+  })
+
+  // MANIFEST_ENCRYPTED up to its encryption-data element, and that element's start tag.
+  const beforeEncryptionData = MANIFEST_ENCRYPTED.slice(0, MANIFEST_ENCRYPTED.indexOf('<manifest:encryption-data'))
+  const encryptionDataTag = MANIFEST_ENCRYPTED.slice(
+    beforeEncryptionData.length,
+    MANIFEST_ENCRYPTED.indexOf('>', beforeEncryptionData.length) + 1,
+  )
+
+  it('counts the file as encrypted once the manifest has shown encryption-data, whatever follows', async () => {
+    // The parse is stopped from inside the handler, and detect still resolves normally.
+    for (const [manifest, level] of [
+      // malformed after the element: an encrypted file never goes to the converter (spec §8.5)
+      [`${beforeEncryptionData}${encryptionDataTag}<undeclared:x/>`, 0],
+      [`${beforeEncryptionData}${encryptionDataTag}<oops`, 0],
+      [`${beforeEncryptionData}${encryptionDataTag}<oops`, 6],
+      // too deep after the element: the parse stops at the element, so the depth is never reached
+      [`${beforeEncryptionData}${encryptionDataTag}${'<x>'.repeat(600)}`, 0],
+    ] as const)
+      await expect(detectBytes(zip({ mimetype: ODT, 'META-INF/manifest.xml': manifest }, { level }))).resolves.toEqual({
+        format: 'odt',
+        encrypted: true,
+      })
+  })
+
+  it('counts a manifest that breaks before any encryption-data as not encrypted', async () => {
+    const manifest = `${beforeEncryptionData}<undeclared:x/>${MANIFEST_ENCRYPTED.slice(beforeEncryptionData.length)}`
+    expect(await detectBytes(zip({ mimetype: ODT, 'META-INF/manifest.xml': manifest }, { level: 0 }))).toEqual({
+      format: 'odt',
+      encrypted: false,
+    })
   })
 
   it('reports compound files with their encryption only when asked', async () => {

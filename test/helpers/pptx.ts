@@ -17,7 +17,8 @@ export async function zipOfRaw(entries: RawEntry[]): Promise<[ZipArchive, Ctx]> 
   return [await readZip(await toSource(rawZip(entries), 1e9), c), c]
 }
 
-const PPTX_MAIN = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
+/** The content type of the PPTX main part (`ppt/presentation.xml`). */
+export const PPTX_MAIN = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
 
 /** `[Content_Types].xml` declaring `ppt/presentation.xml` as the PPTX main part. */
 export const CT_PPTX: string = ctFor('ppt/presentation.xml', PPTX_MAIN)

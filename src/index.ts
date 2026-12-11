@@ -39,10 +39,15 @@ export { EXTRACTOR_VERSION } from './api/version'
  * reads the central directory, `[Content_Types].xml` and, when needed, the ODF `mimetype` entry (spec §6), under
  * the ZIP and XML security limits. It does not check whether the file is password-protected.
  *
- * Document problems are not thrown: for a broken file or one over a limit the result is what its first bytes say
- * ('zip', 'cfb' or 'unknown'), and 'unknown' for an input larger than `maxInputBytes`. It rejects only for a wrong
- * input or option (TypeError, RangeError), with the error of reading the input (a failing stream or Blob), and with
- * `signal.reason` when the signal is aborted.
+ * It rejects only
+ * - with a TypeError for a wrong input or option (a RangeError for a negative or NaN limit);
+ * - with the caller's own read error when reading the input fails (a failing stream or Blob);
+ * - with `signal.reason` when the signal is aborted;
+ * - with an unexpected internal error, rethrown as it is: a bug of this library, or a runtime without
+ *   DecompressionStream.
+ *
+ * Every document problem resolves to a format instead: for a broken file or one over a limit the result is what its
+ * first bytes say ('zip', 'cfb' or 'unknown'), and 'unknown' for an input larger than `maxInputBytes`.
  */
 export async function detectFormat(
   input: Input,

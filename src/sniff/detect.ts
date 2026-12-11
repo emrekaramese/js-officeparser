@@ -104,7 +104,8 @@ const mimetypeDecoder = new TextDecoder()
  * officeDocument relationship when that names a declared main part. Without it, only what spec §6 lists for
  * detectFormat is read: the central directory, `[Content_Types].xml` and, when needed, `mimetype`; the main part is
  * then the declared one. A secondary part (package relationships, `mimetype`, the manifest) that cannot be read for a
- * skippable reason (see isSkippable) counts as missing.
+ * skippable reason (see isSkippable) counts as missing; the manifest is read only up to its first
+ * `manifest:encryption-data`, which makes the file encrypted whatever follows.
  *
  * Rejects with the DocError of a structural problem (a broken ZIP archive or compound file, `[Content_Types].xml`
  * over a security limit, …); errors that are not document problems (input read errors, aborts) pass through. A
@@ -222,27 +223,30 @@ async function odfFormat(zip: ZipArchive, ctx: Ctx): Promise<OdfFormat | undefin
 }
 
 /**
- * Whether `META-INF/manifest.xml` has a `manifest:encryption-data` element. A missing manifest, or one that cannot
- * be read for a skippable reason, says the file is not encrypted; other errors are thrown.
+ * Whether `META-INF/manifest.xml` has a `manifest:encryption-data` element. The manifest is read only up to the first
+ * one, which makes the file encrypted whatever follows (spec §8.5: an encrypted file never goes to the converter). A
+ * missing manifest, or one that cannot be read for a skippable reason before such an element, says the file is not
+ * encrypted; other errors are thrown.
  */
 async function isOdfEncrypted(zip: ZipArchive, ctx: Ctx): Promise<boolean> {
   const entry = zip.get(MANIFEST)
   if (entry === undefined) return false
-  const finder = new EncryptionDataFinder()
   try {
-    await parseXml(inflateEntry(zip, entry, ctx), finder, ctx, entry.name)
+    await parseXml(inflateEntry(zip, entry, ctx), new EncryptionDataFinder(), ctx, entry.name)
   } catch (err) {
+    if (err === ENCRYPTION_DATA_FOUND) return true
     if (isSkippable(err)) return false
     throw err
   }
-  return finder.found
+  return false
 }
 
-class EncryptionDataFinder implements XmlHandler {
-  found = false
+/** Thrown by EncryptionDataFinder to stop the parse of the manifest; isOdfEncrypted catches exactly this object. */
+const ENCRYPTION_DATA_FOUND = new Error('manifest:encryption-data found')
 
+class EncryptionDataFinder implements XmlHandler {
   start(name: XmlName): void {
-    if (name.ns === NS.manifest && name.local === 'encryption-data') this.found = true
+    if (name.ns === NS.manifest && name.local === 'encryption-data') throw ENCRYPTION_DATA_FOUND
   }
 
   end(): void {}
