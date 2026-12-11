@@ -35,14 +35,14 @@ npm install js-officeparser
 Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed,
-2.0.0-alpha.0 takes 528.4 kB unpacked, in 17 files (a 156.9 kB download), as `npm pack` reports: both builds,
+2.0.0-alpha.0 takes 543.6 kB unpacked, in 17 files (a 161.2 kB download), as `npm pack` reports: both builds,
 unminified and with their types, the command-line tool, this README and the changelog. What an import adds to a
 bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 27.18 kB |
-| `js-officeparser/pptx` | 26.97 kB |
+| `js-officeparser`      | 27.98 kB |
+| `js-officeparser/pptx` | 27.76 kB |
 
 The command-line tool adds 2.08 kB on top of the root entry. On Node.js, version 22.12 or later is required.
 
