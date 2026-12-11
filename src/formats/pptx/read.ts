@@ -37,7 +37,8 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     const id = ids[i] as string
     const rel = id === '' ? undefined : await pkg.rel(mainPart, id)
     if (rel === undefined || rel.external || rel.kind !== 'slide') {
-      const reason = id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
+      const reason =
+        id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
       out.skipPart(relsPartFor(mainPart), reason)
       continue
     }
