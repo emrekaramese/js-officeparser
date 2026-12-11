@@ -1,5 +1,5 @@
 import { DocError, InputReadError } from '../api/errors'
-import { isArrayBuffer, isBlobLike, isUint8Array } from '../api/options'
+import { isArrayBuffer, isBlobLike, isUint8Array, typeName } from '../api/options'
 import type { Input } from '../api/types'
 
 /** Random access to the input bytes. Named ByteSource so it is not confused with the public `Source` type. */
@@ -148,10 +148,4 @@ function cancelQuietly(reader: ReadableStreamDefaultReader<Uint8Array>, reason: 
   } catch {
     // A reader that cannot be cancelled is left as it is.
   }
-}
-
-function typeName(value: unknown): string {
-  if (value === null) return 'null'
-  if (typeof value !== 'object') return typeof value
-  return Object.prototype.toString.call(value).slice(8, -1)
 }

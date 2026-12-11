@@ -127,6 +127,13 @@ export function isBlobLike(x: unknown): x is Blob {
   return typeof b.arrayBuffer === 'function' && typeof b.size === 'number' && typeof b.slice === 'function'
 }
 
+/** The type of `x` for an error message: 'null', its typeof, or for an object its built-in tag ('Array', 'Map', …). */
+export function typeName(x: unknown): string {
+  if (x === null) return 'null'
+  if (typeof x !== 'object') return typeof x
+  return Object.prototype.toString.call(x).slice(8, -1)
+}
+
 /**
  * Checks that the input is one of the accepted kinds: Uint8Array or ArrayBuffer (from any realm), or an object
  * that behaves like a Blob or a ReadableStream (checked by shape, so Blob and stream objects from any runtime work).

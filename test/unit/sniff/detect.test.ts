@@ -5,7 +5,16 @@ import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { detect } from '../../../src/sniff/detect.ts'
 import { sniffMagic } from '../../../src/sniff/magic.ts'
 import { cfb, fib } from '../../helpers/cfb.ts'
-import { ctFor, ctx, DOCX_MAIN, enc, MANIFEST_ENCRYPTED, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
+import {
+  ctFor,
+  ctx,
+  DOCX_MAIN,
+  enc,
+  encryptedOdf,
+  MANIFEST_ENCRYPTED,
+  minimalDocx,
+  minimalXlsx,
+} from '../../helpers/common.ts'
 import { buildPptx, CT_PPTX, PKG_RELS, PPTX_MAIN, PRES_EMPTY } from '../../helpers/pptx.ts'
 import { rawZip } from '../../helpers/raw-zip.ts'
 import { zip } from '../../helpers/zip.ts'
@@ -64,17 +73,7 @@ describe('detectFormat', () => {
   ])('%s', async (_, bytes, expected) => expect(await detectFormat(bytes)).toBe(expected))
 
   it('reports encrypted ODF and legacy files through detect()', async () => {
-    const d = await detect(
-      await toSource(
-        zip(
-          { mimetype: 'application/vnd.oasis.opendocument.text', 'META-INF/manifest.xml': MANIFEST_ENCRYPTED },
-          { level: 0 },
-        ),
-        1e9,
-      ),
-      ctx(),
-      true,
-    )
+    const d = await detect(await toSource(encryptedOdf(ODT), 1e9), ctx(), true)
     expect([d.format, d.encrypted]).toEqual(['odt', true])
     expect(await detectFormat(cfb({ WordDocument: fib(true) }))).toBe('doc') // detectFormat does not check encryption
     const legacy = await detectBytes(cfb({ WordDocument: fib(true) }))

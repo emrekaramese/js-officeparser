@@ -1,5 +1,5 @@
 import { DocError, ExtractError, InputReadError } from '../api/errors'
-import { assertInput, isUint8Array, resolveOptions } from '../api/options'
+import { assertInput, isUint8Array, resolveOptions, typeName } from '../api/options'
 import type {
   Conversion,
   Converter,
@@ -194,6 +194,8 @@ class Run {
       maxBytes: limits.maxInputBytes,
     }
     if (opts.signal !== undefined) file.signal = opts.signal
+    // An abort while the input was read never starts the converter.
+    scheduler.check()
     let output: unknown
     try {
       output = await convert(file)
@@ -282,10 +284,4 @@ function messageOf(err: unknown): string {
   } catch {
     return 'unknown error'
   }
-}
-
-function typeName(value: unknown): string {
-  if (value === null) return 'null'
-  if (typeof value !== 'object') return typeof value
-  return Object.prototype.toString.call(value).slice(8, -1)
 }

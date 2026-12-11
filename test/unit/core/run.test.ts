@@ -5,8 +5,8 @@ import { readSecondary } from '../../../src/core/part-policy.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import { type FormatReader, NATURAL_TARGET, runExtract, runExtractText } from '../../../src/core/run.ts'
 import { extract, extractText } from '../../../src/index.ts'
-import { cfb, currentUser, fib } from '../../helpers/cfb.ts'
-import { asFailure, enc, minimalDocx } from '../../helpers/common.ts'
+import { cfb, fib, pptFile } from '../../helpers/cfb.ts'
+import { asFailure, enc, encryptedOdf, minimalDocx } from '../../helpers/common.ts'
 import { buildPptx } from '../../helpers/pptx.ts'
 
 const fake: FormatReader = async (_p, main, out) => {
@@ -247,7 +247,7 @@ it('maps every convertible format to its natural target', () => {
   })
 })
 describe('convert hook', () => {
-  const ppt = () => cfb({ 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xe391c05f) })
+  const ppt = () => pptFile(false)
   it('calls the converter once with the natural target and maxBytes', async () => {
     const convert = vi.fn<Converter>(async () => buildPptx({ slides: [{ shapes: '' }] }))
     const r = await runExtract(ppt(), { convert }, R, 'js-officeparser')
@@ -311,14 +311,28 @@ describe('convert hook', () => {
     })
     expect(r.error.cause).toBeInstanceOf(TypeError)
   })
+  it('fails the conversion when the converter returns another format, with no cause', async () => {
+    const r = asFailure(await runExtract(ppt(), { convert: async () => minimalDocx() }, R, 'js-officeparser'))
+    expect(r).toMatchObject({
+      format: 'ppt',
+      error: {
+        code: 'CONVERSION_FAILED',
+        message: "The converter returned a file that is not PPTX (detected format: 'docx').",
+      },
+      conversion: { from: 'ppt', to: 'pptx' },
+    })
+    expect('cause' in r.error).toBe(false)
+  })
   it('rejects converter output larger than maxInputBytes', async () => {
     const input = ppt()
     const convert = vi.fn<Converter>(async () => new Uint8Array(input.length + 1))
     const r = await runExtract(input, { convert, limits: { maxInputBytes: input.length } }, R, 'js-officeparser')
     expect(convert).toHaveBeenCalledTimes(1)
     expect(convert.mock.calls[0]?.[0].maxBytes).toBe(input.length)
+    // The converted bytes go through toSource like any input: an oversized one is not detected, so 'unknown'.
     expect(r).toMatchObject({
       status: 'error',
+      format: 'unknown',
       error: { code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' },
       conversion: { from: 'ppt', to: 'pptx' },
     })
@@ -352,6 +366,16 @@ describe('convert hook', () => {
     )
     expect(convert).not.toHaveBeenCalled()
   })
+  it.each([
+    ['PPT', () => pptFile(true), 'ppt'],
+    ['ODP', () => encryptedOdf('application/vnd.oasis.opendocument.presentation'), 'odp'],
+  ])('never converts an encrypted %s, though the entry reads its target', async (_, input, format) => {
+    const convert = vi.fn<Converter>()
+    const r = await runExtract(input(), { convert }, R, 'js-officeparser')
+    expect(r).toMatchObject({ status: 'error', format, error: { code: 'ENCRYPTED' } })
+    expect(r).not.toHaveProperty('conversion')
+    expect(convert).not.toHaveBeenCalled()
+  })
   it('without convert, a readable legacy target asks for options.convert', async () => {
     expect(asFailure(await runExtract(ppt(), {}, R, 'js-officeparser')).error.message).toContain(
       'Pass options.convert to read it',
@@ -374,6 +398,26 @@ describe('convert hook', () => {
       return buildPptx({ slides: [{ shapes: '' }] })
     })
     await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+  })
+  it('never starts the converter when aborted while the input is read for it', async () => {
+    const c = new AbortController()
+    const reason = new Error('timeout')
+    const blob = new Blob([ppt()])
+    const slice = blob.slice.bind(blob)
+    // Detection reads ranges; only the converter's argument is the whole file. That read finishes after the abort.
+    vi.spyOn(blob, 'slice').mockImplementation((start, end) => {
+      const part = slice(start, end)
+      if (start !== 0 || end !== blob.size) return part
+      return {
+        arrayBuffer: async () => {
+          c.abort(reason)
+          return part.arrayBuffer()
+        },
+      } as unknown as Blob
+    })
+    const convert = vi.fn<Converter>(async () => null)
+    await expect(runExtract(blob, { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+    expect(convert).not.toHaveBeenCalled()
   })
   it('rejects with signal.reason when aborted while the converter runs, even when it returns null', async () => {
     const c = new AbortController()

@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { DEFAULT_LIMITS, EDGE_LIMITS, OUTPUT_LIMIT_KEYS, SECURITY_LIMIT_KEYS } from '../../../src/api/limits.ts'
-import { assertInput, isArrayBuffer, isUint8Array, resolveOptions } from '../../../src/api/options.ts'
+import { assertInput, isArrayBuffer, isUint8Array, resolveOptions, typeName } from '../../../src/api/options.ts'
 
 it('applies defaults', () => {
   const o = resolveOptions(undefined)
@@ -155,4 +155,20 @@ it('recognizes Uint8Array and ArrayBuffer by brand, from any realm', () => {
   expect(isArrayBuffer(new ArrayBuffer(1))).toBe(true)
   expect(isArrayBuffer(runInNewContext('new ArrayBuffer(1)'))).toBe(true)
   for (const x of [new SharedArrayBuffer(1), new Uint8Array(1), {}]) expect(isArrayBuffer(x)).toBe(false)
+})
+it('names the type of a value for error messages', () => {
+  const values = [null, undefined, 1, 'x', 1n, () => {}, {}, [], new Map(), new Uint16Array(1), runInNewContext('[]')]
+  expect(values.map(typeName)).toEqual([
+    'null',
+    'undefined',
+    'number',
+    'string',
+    'bigint',
+    'function',
+    'Object',
+    'Array',
+    'Map',
+    'Uint16Array',
+    'Array',
+  ])
 })

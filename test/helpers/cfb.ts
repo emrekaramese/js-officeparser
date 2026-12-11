@@ -261,3 +261,11 @@ export function currentUser(token: number): Uint8Array {
   new DataView(b.buffer).setUint32(12, token, true)
   return b
 }
+
+/** A PowerPoint 97-2003 file: a PowerPoint Document stream and a CurrentUser stream marking it plain or encrypted. */
+export function pptFile(encrypted: boolean): Uint8Array {
+  return cfb({
+    'PowerPoint Document': new Uint8Array(10),
+    CurrentUser: currentUser(encrypted ? 0xf3d1c4df : 0xe391c05f),
+  })
+}

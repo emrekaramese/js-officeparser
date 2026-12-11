@@ -67,6 +67,12 @@ export const MANIFEST_ENCRYPTED: string =
   '</manifest:file-entry>' +
   '</manifest:manifest>'
 
+/** An ODF package of type `mimetype` (stored entries, `mimetype` first) whose manifest marks its content encrypted. */
+export function encryptedOdf(mimetype: string): Uint8Array {
+  const manifest = MANIFEST_ENCRYPTED.replace('application/vnd.oasis.opendocument.text', mimetype)
+  return zip({ mimetype, 'META-INF/manifest.xml': manifest }, { level: 0 })
+}
+
 /** The smallest .docx: `[Content_Types].xml` declaring the main part, and a main part with one paragraph. */
 export function minimalDocx(): Uint8Array {
   return zip({
