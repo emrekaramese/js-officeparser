@@ -371,6 +371,12 @@ describe('readSlide', () => {
     expect(all.state.footers).toEqual(['Şirkete özel', 'Gizli'])
   })
 
+  it('reads no footer text when include.headersFooters is off', async () => {
+    const shapes = shape.title('T') + shape.ph('ftr', 'Şirkete özel') + shape.ph('ftr', 'Gizli', { hidden: '1' })
+    const off = await readFirst({ slides: [{ shapes }] }, { include: { headersFooters: false, hidden: true } })
+    expect([off.state.footers, off.result.text, off.result.hidden.found]).toEqual([[], 'T', false])
+  })
+
   it('reads an excluded hidden slide into a probe that stops at the first text', async () => {
     const { state, result, stopped } = await readFirst({
       slides: [{ shapes: `${shape.textBox([' '])}${shape.title('T')}<broken`, show: 'false' }],

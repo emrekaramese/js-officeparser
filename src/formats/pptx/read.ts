@@ -56,9 +56,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
     const excluded = state.hidden && !include.hidden
     // An excluded slide whose own probe found text is counted already: its notes cannot change that.
     const notesFound =
-      include.notes &&
-      !(excluded && state.probeFound) &&
-      (await readSlideNotes(pkg, part, ctx, state.hidden, excluded, out))
+      include.notes && !(excluded && state.probeFound) && (await readSlideNotes(pkg, part, ctx, state.hidden, out))
     if (excluded) {
       // An excluded hidden slide was read into probes: it adds nothing and is counted when it would add text.
       if (state.probeFound || notesFound) out.countHidden('slides')
@@ -78,15 +76,15 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
  * Reads the notes of the slide `slidePart` (spec §8.2): the notes slide of its first internal relationship of kind
  * `notesSlide`, looked up in the slide's rels part (readRelsOrSkip: a rels part that cannot be read is PART_SKIPPED
  * and the slide has no notes). A notes slide read before (`ctx.seen`) is not read again; one that cannot be read is
- * PART_SKIPPED. Nothing is read once the output has stopped. The notes of an `excluded` slide are read into a probe;
- * resolves to whether that probe found text (always false when the slide is not excluded).
+ * PART_SKIPPED. Nothing is read once the output has stopped. The notes of a `hidden` slide that is not included
+ * (ctx.include.hidden) are read into a probe, which does not claim the notes slide: a later slide that shares it
+ * still reads it. Resolves to whether that probe found text (always false when the slide is not excluded).
  */
 async function readSlideNotes(
   pkg: OpcPackage,
   slidePart: string,
   ctx: SlideCtx,
   hidden: boolean,
-  excluded: boolean,
   out: ResultBuilder,
 ): Promise<boolean> {
   if (out.stopped) return false
@@ -96,7 +94,9 @@ async function readSlideNotes(
   const part = rel.target
   const key = partKey(part)
   if (ctx.seen.has(key)) return false
-  ctx.seen.add(key)
+  const excluded = hidden && !ctx.include.hidden
+  // Only a read into the output claims the part (spec §9: processed once); a probe adds nothing.
+  if (!excluded) ctx.seen.add(key)
   const probe = excluded ? createProbe() : undefined
   await readSecondary(out, part, () => readNotes(pkg, part, ctx, hidden, probe ?? out))
   return probe?.found === true

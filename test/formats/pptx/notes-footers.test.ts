@@ -293,3 +293,33 @@ it.each([
   expect([r.status, r.blocks.map((b) => b.text), r.stats.slides]).toEqual(['partial', ['f1', 'f2', 'f3'], 0])
   expect(r.warnings).toEqual([expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit })])
 })
+it('notes probed for an excluded hidden slide are left to a later slide that shares them', async () => {
+  const notesPart = 'ppt/notesSlides/notesSlide1.xml'
+  const spec: PptxSpec = {
+    slides: [
+      { shapes: '', notes: shape.ph('body', 'ortak'), notesPart, show: '0' },
+      { shapes: shape.title('B'), notesPart },
+    ],
+  }
+  const r = asSuccess(await read(spec))
+  // The hidden slide is counted by its notes (its probe found text); the visible slide still reads them.
+  expect([r.status, r.text, r.stats.slides, r.hidden.slides]).toEqual(['ok', 'B\n\nortak', 1, 1])
+  expect(r.blocks[1]?.source).toEqual({ format: 'pptx', slide: 2, hidden: false, part: 'notes' })
+  // Included, the hidden slide reads them for real and claims them: the visible slide does not read them again.
+  const all = asSuccess(await read(spec, { include: { hidden: true } }))
+  expect([all.status, all.text, all.stats.slides, all.hidden.slides]).toEqual(['ok', 'ortak\n\nB', 2, 1])
+})
+it('include.notes false opens neither the notes part nor the slide rels', async () => {
+  const off = { include: { notes: false } }
+  const notes = await read({ slides: [{ shapes: shape.title('A'), notes: '<broken' }] }, off)
+  expect([notes.status, notes.text, notes.warnings]).toEqual(['ok', 'A', []])
+  // The slide flow needs no other relationship of the slide, so its rels part is never opened.
+  const rels = await read(
+    {
+      slides: [{ shapes: shape.title('A'), notes: shape.ph('body', 'n') }],
+      extra: { 'ppt/slides/_rels/slide1.xml.rels': '<broken' },
+    },
+    off,
+  )
+  expect([rels.status, rels.text, rels.warnings]).toEqual(['ok', 'A', []])
+})

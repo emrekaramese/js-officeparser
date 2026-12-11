@@ -34,7 +34,7 @@ export interface SlideState {
   hidden: boolean
   /** The normalized text of the first title added. */
   title: string | undefined
-  /** The normalized, non-empty footer (`ftr`) texts. */
+  /** The normalized, non-empty footer (`ftr`) texts; none are read when include.headersFooters is off. */
   footers: string[]
   /** On an excluded hidden slide: whether a block that produces text was found. */
   probeFound: boolean
@@ -85,13 +85,13 @@ type TextRole =
   | 'body' // a list item per a:p, a paragraph with a:buNone
   | 'textBox' // a list item per a:p with a:buChar or a:buAutoNum, else a paragraph
   | 'footer' // its text goes to state.footers
-  | 'none' // not read: date and slide number; on a notes slide, everything but the body
+  | 'none' // not read: date, slide number, a footer with include.headersFooters off; on a notes slide, all but the body
 
 /**
  * The role of a shape's text on a part of `kind`: `placeholder` is its `p:ph@type` ('obj' when the type is absent),
- * undefined for none.
+ * undefined for none. `footers` is include.headersFooters: when it is off, a footer is not read either.
  */
-function roleOf(kind: PartKind, placeholder: string | undefined): TextRole {
+function roleOf(kind: PartKind, placeholder: string | undefined, footers: boolean): TextRole {
   if (kind === 'notes') return placeholder === 'body' ? 'paragraphs' : 'none'
   switch (placeholder) {
     case 'title':
@@ -106,7 +106,7 @@ function roleOf(kind: PartKind, placeholder: string | undefined): TextRole {
     case 'sldNum':
       return 'none'
     case 'ftr':
-      return 'footer'
+      return footers ? 'footer' : 'none'
     default:
       return 'textBox'
   }
@@ -160,7 +160,8 @@ interface OpenShape {
  * Hidden shapes (`p:cNvPr@hidden`; graphic frames too): what is added depends on the sink's includeHidden, not on the
  * options, so a probe sees them. A hidden shape, frame or group that produces text is counted once, when the
  * outermost hidden one ends, except on a hidden slide, where the slide is what is counted (spec §8.6). Date and
- * slide-number placeholders are never read, hidden or not, and a hidden footer is never counted.
+ * slide-number placeholders are never read, hidden or not (nor footers when include.headersFooters is off), and a
+ * hidden footer is never counted.
  */
 class SlideReader implements XmlHandler {
   readonly #part: string
@@ -320,7 +321,7 @@ class SlideReader implements XmlHandler {
     }
     if (name.ns === NS.p && name.local === 'txBody') {
       // The placeholder is known: p:nvSpPr comes first.
-      shape.role = roleOf(this.#kind, shape.placeholder)
+      shape.role = roleOf(this.#kind, shape.placeholder, this.#ctx.include.headersFooters)
       if (shape.role !== 'none') {
         this.#inner = new TextBodyReader((paragraph) => this.#paragraph(shape, paragraph))
         this.#innerDepth = depth
