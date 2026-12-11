@@ -36,11 +36,17 @@ export interface SlideCtx {
   readonly probed: Set<string>
 }
 
-/** A footer text of a slide and the outermost hidden shape or group it is in; undefined when it is in none. */
-export interface SlideFooter {
-  readonly text: string
-  readonly scope: HiddenScope | undefined
+/** Where a slide's footers go as they are read (see readPptx). */
+export interface FooterSink {
+  /**
+   * `text` (normalized, not empty) is a footer in the outermost hidden shape or group `scope` (undefined when it is in
+   * none) of a slide that is `hidden` or not.
+   */
+  see(text: string, scope: HiddenScope | undefined, hidden: boolean): void
 }
+
+/** A notes slide reads no footer. */
+const NO_FOOTERS: FooterSink = { see() {} }
 
 /** What readSlide learns while it reads; filled even when reading fails or stops, so the caller can read it. */
 export interface SlideState {
@@ -49,10 +55,10 @@ export interface SlideState {
   /** The normalized text of the first title added. */
   title: string | undefined
   /**
-   * The normalized, non-empty footer (`ftr`) texts, hidden ones included whatever the sink adds (the caller outputs
-   * and counts them, see readPptx); none are read when include.headersFooters is off.
+   * Gets the footer (`ftr`) texts, hidden ones included whatever the sink adds (the caller outputs and counts them,
+   * see readPptx); none are read when include.headersFooters is off.
    */
-  footers: SlideFooter[]
+  readonly footers: FooterSink
   /** On an excluded hidden slide: whether a block that produces text was found. */
   probeFound: boolean
 }
@@ -98,7 +104,7 @@ export async function readNotes(
   hidden: boolean,
   sink: BlockSink,
 ): Promise<void> {
-  const state: SlideState = { hidden, title: undefined, footers: [], probeFound: false }
+  const state: SlideState = { hidden, title: undefined, footers: NO_FOOTERS, probeFound: false }
   await pkg.parse(part, new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits))
 }
 
@@ -495,7 +501,7 @@ class SlideReader implements XmlHandler {
       if (result === 'added' && this.#state.title === undefined) this.#state.title = normalizeText(text)
     } else if (shape.role === 'footer') {
       const footer = normalizeText(text)
-      if (footer !== '') this.#state.footers.push({ text: footer, scope: this.#hidden })
+      if (footer !== '') this.#state.footers.see(footer, this.#hidden, this.#state.hidden)
     }
   }
 

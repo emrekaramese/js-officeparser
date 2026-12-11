@@ -1,7 +1,7 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import { readPptx } from '../../../src/formats/pptx/read.ts'
-import { readSlide, type SlideState } from '../../../src/formats/pptx/slide.ts'
+import { type HiddenScope, readSlide, type SlideState } from '../../../src/formats/pptx/slide.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
@@ -402,12 +402,19 @@ it('checks the signal between slides, even when no slide part is read', async ()
 })
 
 describe('readSlide', () => {
-  /** Reads slide 1 of `spec` into a fresh builder: its state, the finished result and whether it threw StopReading. */
+  /**
+   * Reads slide 1 of `spec` into a fresh builder: its state, the footers it saw, the finished result and whether it
+   * threw StopReading.
+   */
   async function readFirst(spec: PptxSpec, opts?: ExtractOptions) {
     const c = ctx(opts)
     const pkg = await openPackage(await readZip(await toSource(buildPptx(spec), 1e9), c), c)
     const out = new ResultBuilder('pptx', c.opts)
-    const state: SlideState = { hidden: false, title: undefined, footers: [], probeFound: false }
+    const footers: Array<{ text: string; scope: HiddenScope | undefined; hidden: boolean }> = []
+    const sink = {
+      see: (text: string, scope: HiddenScope | undefined, hidden: boolean) => footers.push({ text, scope, hidden }),
+    }
+    const state: SlideState = { hidden: false, title: undefined, footers: sink, probeFound: false }
     let stopped = false
     try {
       await readSlide(
@@ -421,7 +428,7 @@ describe('readSlide', () => {
       if (!(err instanceof StopReading)) throw err
       stopped = true
     }
-    return { state, result: out.finish({}), stopped }
+    return { state, footers, result: out.finish({}), stopped }
   }
 
   it('collects normalized footer texts, hidden ones with their hidden shape, whatever include.hidden is', async () => {
@@ -432,22 +439,23 @@ describe('readSlide', () => {
       shape.ph('ftr', 'Gizli', { hidden: '1' }) +
       shape.textBox(['x'])
     const footers = [
-      { text: 'Şirkete özel', scope: undefined },
-      { text: 'Gizli', scope: expect.objectContaining({ text: false }) },
+      { text: 'Şirkete özel', scope: undefined, hidden: false },
+      { text: 'Gizli', scope: expect.objectContaining({ text: false }), hidden: false },
     ]
     const visible = await readFirst({ slides: [{ shapes }] })
     expect(visible.stopped).toBe(false)
-    expect(visible.state).toEqual({ hidden: false, title: 'T', footers, probeFound: false })
+    expect(visible.state).toMatchObject({ hidden: false, title: 'T', probeFound: false })
+    expect(visible.footers).toEqual(footers)
     // The slide reader does not count a hidden footer: the deck's reader does, once it knows the visible footers.
     expect([visible.result.text, visible.result.hidden.found]).toEqual(['T\n\nx', false])
     const all = await readFirst({ slides: [{ shapes }] }, { include: { hidden: true } })
-    expect(all.state.footers).toEqual(footers)
+    expect(all.footers).toEqual(footers)
   })
 
   it('reads no footer text when include.headersFooters is off', async () => {
     const shapes = shape.title('T') + shape.ph('ftr', 'Şirkete özel') + shape.ph('ftr', 'Gizli', { hidden: '1' })
     const off = await readFirst({ slides: [{ shapes }] }, { include: { headersFooters: false, hidden: true } })
-    expect([off.state.footers, off.result.text, off.result.hidden.found]).toEqual([[], 'T', false])
+    expect([off.footers, off.result.text, off.result.hidden.found]).toEqual([[], 'T', false])
   })
 
   it('reads an excluded hidden slide into a probe that stops at the first text', async () => {

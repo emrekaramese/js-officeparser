@@ -448,4 +448,56 @@ describe('hidden footers are counted alike in both include.hidden modes (spec §
       expect([maxBlocks, r.text, r.hidden.slides]).toEqual([maxBlocks, 'A\n\nB\n\nD\n\nE', 1])
     }
   })
+  it('a hidden group counted for text after its footer takes up no room among those waiting', async () => {
+    // The group's footer A is seen before its text: once the group is counted, A waits for nothing. B then waits
+    // (2 entries, within maxBlocks 2) and the visible B of slide 2 takes it back: only the group counts.
+    const spec: PptxSpec = {
+      slides: [
+        { shapes: shape.group(shape.ph('ftr', 'A') + shape.textBox(['g']), HIDE) + shape.ph('ftr', 'B', HIDE) },
+        { shapes: shape.ph('ftr', 'B') },
+      ],
+    }
+    const r = asSuccess(await read(spec, { limits: { maxBlocks: 2 } }))
+    expect([r.text, r.hidden.shapes]).toEqual(['B', 1])
+  })
+  it('a text waiting since an earlier slide keeps its one entry when a slide adds owners and takes them back', async () => {
+    const hiddenSlide = (t: string) => ({ shapes: shape.ph('ftr', t), show: '0' as const })
+    // A waits (2 entries of maxBlocks 3). The group's A, then taken back as it counts for its text, leaves A's own
+    // entry in place: C does not fit (4 entries) and counts at once, though a visible C comes later.
+    const group: PptxSpec = {
+      slides: [
+        hiddenSlide('A'),
+        {
+          shapes:
+            shape.group(shape.ph('ftr', 'A') + shape.textBox(['g']), HIDE) +
+            shape.ph('ftr', 'B') +
+            shape.ph('ftr', 'C', HIDE),
+        },
+        { shapes: shape.ph('ftr', 'C') },
+      ],
+    }
+    const r = asSuccess(await read(group, { limits: { maxBlocks: 3 } }))
+    expect([r.text, r.hidden.slides, r.hidden.shapes]).toEqual(['B\n\nC', 1, 2])
+    // AAAA waits (4 characters of maxOutputChars 5). A hidden shape's AAAA joins it and a visible AAAA takes both back:
+    // nothing waits, so CCCCCC (6) does not fit and counts at once, though a visible CCCCCC comes later.
+    const chars: PptxSpec = {
+      slides: [
+        hiddenSlide('AAAA'),
+        { shapes: shape.ph('ftr', 'AAAA', HIDE) + shape.ph('ftr', 'AAAA') + shape.ph('ftr', 'CCCCCC', HIDE) },
+        { shapes: shape.ph('ftr', 'CCCCCC') },
+      ],
+    }
+    const c = asSuccess(await read(chars, { limits: { maxOutputChars: 5 } }))
+    expect([c.text, c.hidden.slides, c.hidden.shapes]).toEqual(['AAAA', 0, 1])
+  })
+  it('the footers of a slide that cannot be read are dropped with it, hidden ones too', async () => {
+    const spec: PptxSpec = {
+      slides: [
+        { shapes: `${shape.ph('ftr', 'Gizli', HIDE)}${shape.ph('ftr', 'Görünür')}<broken` },
+        { shapes: shape.title('A') },
+      ],
+    }
+    const { off } = await both(spec)
+    expect([off.text, off.hidden.found, off.warnings.map((w) => w.code)]).toEqual(['A', false, ['PART_SKIPPED']])
+  })
 })

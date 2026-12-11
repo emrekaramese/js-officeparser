@@ -8,7 +8,7 @@ import { partKey, relsPartFor } from '../../opc/part-name'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { clip } from '../../xml/tokenizer'
-import { type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
+import { type FooterSink, type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState } from './slide'
 
 /**
  * Reads a presentation (spec §8.2): the slides in `p:sldIdLst` order, each numbered by its 1-based position in that
@@ -25,7 +25,8 @@ import { type HiddenScope, readNotes, readSlide, type SlideCtx, type SlideState 
  * its path (see readSlideNotes). A slide whose blocks or notes add a block is a unit (`stats.slides`). The footers
  * (include.headersFooters) of the slides that are not excluded, those of hidden shapes only with include.hidden, come
  * after the last slide (see Footers). Every footer of hidden content is seen for the hidden counts all the same: its
- * hidden slide or outermost hidden shape counts when no visible footer has its text (spec §8.6).
+ * hidden slide or outermost hidden shape counts when no visible footer has its text (spec §8.6). The footers of a
+ * slide that cannot be read are dropped with its content.
  */
 export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   const ids = await readSlideIds(pkg, mainPart)
@@ -37,7 +38,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
   const { include } = opts
   const seen = new Set<string>()
   const probed = new Set<string>()
-  const footers = new Footers(limits)
+  const footers = new Footers(limits, include.hidden)
   for (let i = 0; i < ids.length; i++) {
     if (out.stopped) break
     // A long list of ids that lead nowhere reads no part, so nothing else would yield or check the signal.
@@ -57,12 +58,12 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
 
     const ctx: SlideCtx = { slide: i + 1, include, seen, probed }
     const m = out.mark()
-    const state: SlideState = { hidden: false, title: undefined, footers: [], probeFound: false }
+    const state: SlideState = { hidden: false, title: undefined, footers, probeFound: false }
     const ok = await readSecondary(out, shownPart(pkg, part), () => readSlide(pkg, part, ctx, out, state))
     if (!ok) {
       // Rolled-back content gives no path and no footer.
       state.title = undefined
-      state.footers = []
+      footers.drop()
     }
     const excluded = state.hidden && !include.hidden
     // An excluded slide whose own probe found text is counted already: its notes cannot change that.
@@ -80,39 +81,9 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
       }
     }
     if (counted) out.countHidden('slides')
-    if (include.headersFooters)
-      seeFooters(footers, state, ctx.slide, { excluded, counted, include: include.hidden }, out)
+    footers.endSlide(ctx.slide, state.hidden, counted, out)
   }
   footers.output(out)
-}
-
-/**
- * Gives `footers` the footers of slide `slide` (see readPptx): to output, unless the slide is `excluded`, those of
- * hidden shapes only when hidden content is `include`d; and every one to see for the hidden counts, with its owner (the
- * slide when it is hidden, `counted` when it is counted already; else its outermost hidden shape, if any).
- */
-function seeFooters(
-  footers: Footers,
-  state: SlideState,
-  slide: number,
-  how: { excluded: boolean; counted: boolean; include: boolean },
-  out: ResultBuilder,
-): void {
-  const slideOwner: FooterOwner | undefined = state.hidden ? { kind: 'slides', counted: how.counted } : undefined
-  const shapeOwners = new Map<HiddenScope, FooterOwner>()
-  for (const { text, scope } of state.footers) {
-    if (!how.excluded && (scope === undefined || how.include)) footers.add(text, slide, state.hidden)
-    let owner = slideOwner
-    if (owner === undefined && scope !== undefined) {
-      owner = shapeOwners.get(scope)
-      if (owner === undefined) {
-        // A hidden shape that produced text was counted when it ended (see SlideReader).
-        owner = { kind: 'shapes', counted: scope.text }
-        shapeOwners.set(scope, owner)
-      }
-    }
-    footers.see(text, owner, out)
-  }
 }
 
 /**
@@ -174,9 +145,16 @@ interface FooterOwner {
  * nothing. What that holds is bounded alike: the visible texts up to the output limits (past them the output is cut,
  * so the counts are incomplete anyway), and the owners waiting for the end up to maxBlocks entries and maxOutputChars
  * characters; past that an owner counts at once, even if a visible footer has its text later.
+ *
+ * A slide's footers are seen as it is read (FooterSink) but take effect once it is read (endSlide), when whether its
+ * owners are counted is known, or not at all when it cannot be read (drop). Until then the slide holds what they would
+ * add to the above, bounded the same way with what is held already, so that a slide holds no more than the deck could:
+ * an owner whose footer would not fit among those waiting counts at once.
  */
-class Footers {
+class Footers implements FooterSink {
   readonly #limits: Limits
+  /** include.hidden: the footers of hidden shapes are output too. */
+  readonly #include: boolean
   /** Footer text → the source of its block. */
   readonly #first = new Map<string, Source>()
   /** The length of the texts held joined with '\n\n'. */
@@ -191,47 +169,139 @@ class Footers {
   /** The texts and owners in #pending, and the length of its texts. */
   #pendingEntries = 0
   #pendingChars = 0
+  /** The slide being read. */
+  #slide = slideFooters()
 
-  constructor(limits: Limits) {
+  constructor(limits: Limits, include: boolean) {
     this.#limits = limits
+    this.#include = include
   }
 
-  /** Adds `text` (normalized, not empty) seen on slide `slide`, unless it was seen before or the list is full. */
-  add(text: string, slide: number, hidden: boolean): void {
+  /** Sees `text` (normalized, not empty), a footer of the slide being read in hidden `scope`, if any (FooterSink). */
+  see(text: string, scope: HiddenScope | undefined, hiddenSlide: boolean): void {
+    const s = this.#slide
+    const { maxBlocks, maxOutputChars } = this.#limits
+    // To output: on a slide that is not excluded, those of hidden shapes only with include.hidden (see #add).
+    if (this.#include || (scope === undefined && !hiddenSlide)) {
+      if (!this.#full && !s.full && !this.#first.has(text) && !s.first.has(text)) {
+        s.first.add(text)
+        const size = this.#first.size + s.first.size
+        s.chars += (size > 1 ? 2 : 0) + text.length
+        s.full = size > maxBlocks || this.#chars + s.chars > maxOutputChars
+      }
+    }
+    // Its owner: the slide when it is hidden, else its outermost hidden shape; none for visible content.
+    const owner = hiddenSlide ? s.owner : scope
+    if (owner !== s.last) {
+      // The hidden shape before has ended. Counted for its text, it waits for nothing: what it added to `pending`
+      // last of all is taken back.
+      if (s.last?.text) {
+        for (const text of s.added) {
+          const owners = s.pending.get(text) as HiddenScope[]
+          owners.pop()
+          s.entries--
+          if (owners.length > 0) continue
+          s.pending.delete(text)
+          // The text's own entry, unless it is the deck's.
+          if (this.#waiting(text)) continue
+          s.entries--
+          s.pendingChars -= text.length
+        }
+      }
+      s.last = owner
+      s.added = []
+    }
+    if (owner === undefined) {
+      // Visible: no owner waits for this text any longer, in the deck or on this slide.
+      const owners = s.pending.get(text)
+      const before = this.#waiting(text) ? this.#pending.get(text) : undefined
+      if (owners !== undefined || before !== undefined) {
+        s.pending.delete(text)
+        if (before !== undefined) s.taken.add(text)
+        s.entries -= 1 + (owners?.length ?? 0) + (before?.length ?? 0)
+        s.pendingChars -= text.length
+      }
+      if (this.#visible.has(text) || s.visible.has(text)) return
+      if (this.#visible.size + s.visible.size > maxBlocks) return
+      if (this.#visibleChars + s.visibleChars > maxOutputChars) return
+      s.visible.add(text)
+      s.visibleChars += text.length
+      return
+    }
+    // A shape counted for its text, or an owner counted at once, needs nothing more; nor does a text shown visible.
+    if (owner.text || s.atOnce.has(owner) || this.#visible.has(text) || s.visible.has(text)) return
+    const owners = s.pending.get(text)
+    const waits = owners !== undefined || this.#waiting(text)
+    const entries = s.entries + (waits ? 1 : 2)
+    const chars = s.pendingChars + (waits ? 0 : text.length)
+    if (this.#pendingEntries + entries > maxBlocks || this.#pendingChars + chars > maxOutputChars) {
+      // Counted at once (see endSlide), it waits for nothing: it takes up no room.
+      s.atOnce.add(owner)
+      return
+    }
+    if (owners === undefined) s.pending.set(text, [owner])
+    else owners.push(owner)
+    s.added.push(text)
+    s.entries = entries
+    s.pendingChars = chars
+  }
+
+  /** Whether owners in the deck wait for `text`, unless a visible footer of the slide being read took it back. */
+  #waiting(text: string): boolean {
+    return this.#pending.has(text) && !this.#slide.taken.has(text)
+  }
+
+  /** The slide being read cannot be read: its footers are dropped. */
+  drop(): void {
+    this.#slide = slideFooters()
+  }
+
+  /**
+   * The slide `slide` is read, `hidden` or not, and `counted` (for a hidden one) or not: its footers take effect (see
+   * the class). Its hidden shapes are counted when they produced text, their SmartArt frames' included.
+   */
+  endSlide(slide: number, hidden: boolean, counted: boolean, out: ResultBuilder): void {
+    const s = this.#slide
+    this.#slide = slideFooters()
+    for (const text of s.taken) {
+      this.#pendingEntries -= 1 + (this.#pending.get(text) as FooterOwner[]).length
+      this.#pendingChars -= text.length
+      this.#pending.delete(text)
+    }
+    for (const text of s.visible) {
+      this.#visible.add(text)
+      this.#visibleChars += text.length
+    }
+    const owners = new Map<HiddenScope, FooterOwner>()
+    const ownerOf = (scope: HiddenScope): FooterOwner => {
+      let owner = owners.get(scope)
+      if (owner === undefined) {
+        owner = scope === s.owner ? { kind: 'slides', counted } : { kind: 'shapes', counted: scope.text }
+        owners.set(scope, owner)
+      }
+      return owner
+    }
+    for (const [text, scopes] of s.pending) {
+      const waiting = scopes.map(ownerOf).filter((owner) => !owner.counted)
+      if (waiting.length === 0) continue
+      const before = this.#pending.get(text)
+      if (before === undefined) {
+        this.#pending.set(text, waiting)
+        this.#pendingEntries++
+        this.#pendingChars += text.length
+      } else for (const owner of waiting) before.push(owner)
+      this.#pendingEntries += waiting.length
+    }
+    for (const scope of s.atOnce) count(ownerOf(scope), out)
+    for (const text of s.first) this.#add(text, slide, hidden)
+  }
+
+  /** Adds `text` seen on slide `slide`, unless it was seen before or the list is full. */
+  #add(text: string, slide: number, hidden: boolean): void {
     if (this.#full || this.#first.has(text)) return
     this.#chars += (this.#first.size > 0 ? 2 : 0) + text.length
     this.#first.set(text, { format: 'pptx', slide, hidden, part: 'footer' })
     this.#full = this.#first.size > this.#limits.maxBlocks || this.#chars > this.#limits.maxOutputChars
-  }
-
-  /** Sees `text` (normalized, not empty), a footer of `owner`, or of visible content when undefined (see the class). */
-  see(text: string, owner: FooterOwner | undefined, out: ResultBuilder): void {
-    const { maxBlocks, maxOutputChars } = this.#limits
-    if (owner === undefined) {
-      const owners = this.#pending.get(text)
-      if (owners !== undefined) {
-        this.#pending.delete(text)
-        this.#pendingEntries -= 1 + owners.length
-        this.#pendingChars -= text.length
-      }
-      if (this.#visible.has(text) || this.#visible.size > maxBlocks || this.#visibleChars > maxOutputChars) return
-      this.#visible.add(text)
-      this.#visibleChars += text.length
-      return
-    }
-    if (owner.counted || this.#visible.has(text)) return
-    const owners = this.#pending.get(text)
-    const entries = this.#pendingEntries + (owners === undefined ? 2 : 1)
-    const chars = this.#pendingChars + (owners === undefined ? text.length : 0)
-    if (entries > maxBlocks || chars > maxOutputChars) {
-      // Counted now, it waits for nothing: it takes up no room.
-      count(owner, out)
-      return
-    }
-    if (owners === undefined) this.#pending.set(text, [owner])
-    else owners.push(owner)
-    this.#pendingEntries = entries
-    this.#pendingChars = chars
   }
 
   /**
@@ -245,6 +315,48 @@ class Footers {
     for (const [text, source] of this.#first) {
       if (out.add({ kind: 'paragraph', text, path: [], source }) === 'stopped') return
     }
+  }
+}
+
+/** What the footers of the slide being read add to those of the deck (see Footers). */
+interface SlideFooters {
+  /** The owner of the footers of a hidden slide, which no shape is. */
+  readonly owner: HiddenScope
+  /** The texts to output that the deck does not have, in order; and their length joined, from the deck's. */
+  readonly first: Set<string>
+  chars: number
+  full: boolean
+  /** The visible texts the deck does not have, and their length. */
+  readonly visible: Set<string>
+  visibleChars: number
+  /** The texts waiting in the deck that a visible footer takes back. */
+  readonly taken: Set<string>
+  /** The owners waiting for each text, as in the deck; then entries and characters added to the deck's (or taken). */
+  readonly pending: Map<string, HiddenScope[]>
+  entries: number
+  pendingChars: number
+  /** The owners to count at once. */
+  readonly atOnce: Set<HiddenScope>
+  /** The owner of the footer seen last, and the texts it added to `pending`, in order. */
+  last: HiddenScope | undefined
+  added: string[]
+}
+
+function slideFooters(): SlideFooters {
+  return {
+    owner: { depth: -1, text: false },
+    first: new Set(),
+    chars: 0,
+    full: false,
+    visible: new Set(),
+    visibleChars: 0,
+    taken: new Set(),
+    pending: new Map(),
+    entries: 0,
+    pendingChars: 0,
+    atOnce: new Set(),
+    last: undefined,
+    added: [],
   }
 }
 
