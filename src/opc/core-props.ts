@@ -1,5 +1,6 @@
 import type { Metadata } from '../api/types'
 import { isSkippable } from '../core/part-policy'
+import { detach, StringJoiner } from '../core/strings'
 import { NS } from '../xml/namespaces'
 import type { XmlHandler, XmlName } from '../xml/parse'
 import type { OpcPackage } from './package'
@@ -38,6 +39,11 @@ const CORE_PART = 'docProps/core.xml'
 const APP_PART = 'docProps/app.xml'
 /** A non-negative integer as xsd:int writes it. */
 const COUNT = /^\+?[0-9]+$/
+/**
+ * The most UTF-16 code units of a field that are kept (see Metadata). Metadata is not counted by any output limit,
+ * so this bounds what a field can add to the result, however large its part decompresses to.
+ */
+const MAX_FIELD_CHARS = 65_536
 
 /** The field a child of the core properties root fills. */
 function coreField(name: XmlName): Field | undefined {
@@ -81,7 +87,8 @@ function appField(name: XmlName): Field | undefined {
 /**
  * Reads the metadata of the package from its core properties (docProps/core.xml) and extended properties
  * (docProps/app.xml) parts, found through the package relationships or, failing that, at those standard paths.
- * Texts are trimmed and counts must be non-negative integers; empty or invalid values are left out.
+ * Texts keep at most their first MAX_FIELD_CHARS characters, cut between code points, and are then trimmed; counts
+ * must be non-negative integers; empty or invalid values are left out.
  *
  * Metadata is not content (spec §5.3): a part that cannot be read for a skippable reason (see isSkippable) leaves
  * its fields out, without a warning, and the other part is still read; package relationships that cannot be read
@@ -142,7 +149,10 @@ async function readProps(
   return reader.values
 }
 
-/** Collects the text of the root's children that fill a field (with their descendants); the first one wins. */
+/**
+ * Collects the text of the root's children that fill a field (with their descendants), up to MAX_FIELD_CHARS
+ * characters each; the first one wins.
+ */
 class PropsReader implements XmlHandler {
   readonly values: Map<Field, string> = new Map()
   private readonly fieldOf: (name: XmlName) => Field | undefined
@@ -150,7 +160,9 @@ class PropsReader implements XmlHandler {
   private depth = 0
   /** The field being read, from a child of the root. */
   private field: Field | undefined
-  private buffer = ''
+  private readonly buffer = new StringJoiner()
+  /** Whether the field being read reached MAX_FIELD_CHARS: the rest of its text is dropped. */
+  private full = false
 
   constructor(fieldOf: (name: XmlName) => Field | undefined) {
     this.fieldOf = fieldOf
@@ -165,14 +177,26 @@ class PropsReader implements XmlHandler {
 
   end(): void {
     if (this.depth === 2 && this.field !== undefined) {
-      this.values.set(this.field, this.buffer)
+      this.values.set(this.field, this.buffer.take())
       this.field = undefined
-      this.buffer = ''
+      this.full = false
     }
     this.depth--
   }
 
   text(text: string): void {
-    if (this.field !== undefined) this.buffer += text
+    if (this.field === undefined || this.full) return
+    const room = MAX_FIELD_CHARS - this.buffer.length
+    if (text.length <= room) {
+      // A whole event already owns its memory (parseXml detaches what it delivers).
+      this.buffer.append(text)
+      return
+    }
+    this.full = true
+    // Events end between code points, so only the cut can split a surrogate pair: it then ends before the pair.
+    const c = text.charCodeAt(room - 1)
+    const end = c >= 0xd800 && c <= 0xdbff ? room - 1 : room
+    // A copy: a slice of the event would keep all of it alive.
+    this.buffer.append(detach(text.slice(0, end)))
   }
 }

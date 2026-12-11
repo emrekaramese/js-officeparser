@@ -324,6 +324,27 @@ it('maps every metadata field; blank values and invalid counts are left out', as
   ] as const)
     expect(await readMetadata(await openPackage(...(await zipOf({ 'docProps/app.xml': counts(v) }))))).toEqual(expected)
 })
+it('keeps at most the first 65,536 characters of a metadata text field, without splitting a surrogate pair', async () => {
+  const MAX = 65_536
+  const core =
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"' +
+    ' xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    `<dc:title>${'a'.repeat(2 ** 20)}</dc:title><dc:creator>${'b'.repeat(MAX - 1)}😀c</dc:creator>` +
+    `<dc:subject>${'s'.repeat(MAX)}</dc:subject><cp:keywords>k</cp:keywords>` +
+    '</cp:coreProperties>'
+  const app =
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">' +
+    `<Application>${'x'.repeat(MAX + 1)}</Application><Slides>3</Slides></Properties>`
+  const pkg = await openPackage(...(await zipOf({ 'docProps/core.xml': core, 'docProps/app.xml': app })))
+  const metadata = await readMetadata(pkg)
+  // Compared field by field: a failing toEqual would print megabytes.
+  expect(Object.keys(metadata)).toEqual(['title', 'subject', 'author', 'keywords', 'application', 'slides'])
+  expect(metadata.title === 'a'.repeat(MAX)).toBe(true)
+  expect(metadata.author === 'b'.repeat(MAX - 1)).toBe(true)
+  expect(metadata.subject === 's'.repeat(MAX)).toBe(true)
+  expect(metadata.application === 'x'.repeat(MAX)).toBe(true)
+  expect([metadata.keywords, metadata.slides]).toEqual(['k', 3])
+})
 it('metadata falls back to docProps when the package rels lack it or are broken; Strict kinds are found', async () => {
   const none = await openPackage(...(await zipOf({ 'docProps/core.xml': CORE('a', 'b') })))
   expect(await readMetadata(none)).toEqual({ title: 'a', author: 'b' })

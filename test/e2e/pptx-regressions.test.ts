@@ -103,7 +103,8 @@ it('A3: a long text, which the parser sends in pieces of 16 Ki characters, reads
   const r = await read(dataModel)
   expect(r.status).toBe('ok')
   expect(texts(r)).toEqual(['long', [['long', '1 other characters']], 'long', 'long', 'long'])
-  expect(shown(r.metadata.title ?? '')).toBe('long')
+  // A metadata field keeps its first 65,536 characters, joined from several pieces.
+  expect(r.metadata.title === long.slice(0, 65_536)).toBe(true)
 
   const drawing = await read(smartArtDeck({ data: [{ type: 'doc' }, { text: 'model' }], drawing: [long] }))
   expect(texts(drawing)).toEqual(['long'])
@@ -156,12 +157,13 @@ const include = { notes: true, headersFooters: true }
 describe('A3: a text is held only as far as an output could show it', () => {
   /**
    * Extracts the deck `spec` with a signal that is never aborted but, at every 64th check of it (the parser checks it
-   * per chunk), measures the memory retained after a full garbage collection: the most the reading held at once.
+   * per chunk), measures the memory retained after a full garbage collection: the most the reading held at once
+   * (`held`). `kept` is what is still retained once the result is returned: about what the result holds.
    */
   const heldWhileReading = async (
     spec: PptxSpec,
     options: ExtractOptions = {},
-  ): Promise<{ held: number; checks: number; r: ExtractSuccess }> => {
+  ): Promise<{ held: number; kept: number; checks: number; r: ExtractSuccess }> => {
     const bytes = buildPptx(spec)
     let checks = 0
     let held = 0
@@ -176,9 +178,10 @@ describe('A3: a text is held only as far as an output could show it', () => {
       },
     }
     const r = asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal }))
+    const kept = retainedBytes() - base
     // The deck's text stays reachable to the end, so that freeing it while reading does not hide what reading held.
     expect(spec.slides.length).toBeGreaterThan(0)
-    return { held, checks, r }
+    return { held, kept, checks, r }
   }
   /** A deck of one slide with one text box whose only paragraph is `p`, written as given. */
   const deckWith = (p: string): PptxSpec => ({
@@ -217,6 +220,18 @@ describe('A3: a text is held only as far as an output could show it', () => {
     expect(checks).toBeGreaterThan(64 * 10)
     expect(held).toBeLessThan(8 * MiB)
     expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
+  })
+  it('a metadata title of 16M characters, which no output limit counts, keeps its first 65,536', async () => {
+    // Kept whole, the title held 16 MiB while its part was read, and as much in the result.
+    const { held, kept, checks, r } = await heldWhileReading({
+      slides: [{ shapes: '' }],
+      core: CORE('a'.repeat(16 * MiB), 'b'),
+    })
+    expect(checks).toBeGreaterThan(64 * 3)
+    expect(held).toBeLessThan(4 * MiB)
+    expect(kept).toBeLessThan(4 * MiB)
+    expect(r.metadata.title === 'a'.repeat(65_536)).toBe(true)
+    expect([r.metadata.author, r.status]).toEqual(['b', 'empty'])
   })
 })
 

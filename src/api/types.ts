@@ -215,7 +215,11 @@ export type Source =
       lastColumn?: number
     }
 
-/** From core.xml and app.xml. Flat and JSON-safe; dates are ISO text as stored. */
+/**
+ * From core.xml and app.xml. Flat and JSON-safe; dates are ISO text as stored. Texts are trimmed, and a blank one is
+ * left out. No output limit counts metadata: instead, each text field keeps at most its first 65,536 characters
+ * (UTF-16 code units, never half a surrogate pair), without a warning.
+ */
 export interface Metadata {
   title?: string
   subject?: string

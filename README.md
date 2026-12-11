@@ -155,7 +155,8 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
 - **`stats.slides`**: how many slides made it into the output.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).
 - **`metadata`**: the title, author, dates and other properties stored in the file. `application` and the counts are
-  written by the program that last saved the file and may be stale.
+  written by the program that last saved the file and may be stale. Each text property keeps at most its first
+  65,536 characters.
 - **`warnings`**: what could not be read in full.
   - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read.
   - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart or an OLE object, with its `kind` and
@@ -221,6 +222,8 @@ Every extraction runs under limits. Pass some of them in `options.limits` to cha
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
   `status: 'partial'` and an `OUTPUT_TRUNCATED` warning. The cut is made between blocks, and inside a table between
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too.
+- **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
+  first 65,536 characters, without a warning.
 
 For untrusted files, pass lower limits and a time limit:
 
