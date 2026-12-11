@@ -2,9 +2,10 @@
 
 # js-officeparser
 
-Extracts the text of Office documents in plain JavaScript, with zero dependencies. The same code runs in Node.js, Bun,
-Deno, browsers and edge runtimes. A result holds the plain text and a flat list of blocks (headings, paragraphs, list
-items and tables), each with its source. It also holds the document metadata, warnings and a summary of hidden content.
+Extracts the text of Office documents in plain JavaScript, with zero dependencies. The same code is written to run in
+Node.js, Bun, Deno, browsers and edge runtimes; [Supported environments](#supported-environments) says which of them
+are tested. A result holds the plain text and a flat list of blocks (headings, paragraphs, list items and tables), each
+with its source. It also holds the document metadata, warnings and a summary of hidden content.
 
 **2.0.0-alpha.0 reads PowerPoint (PPTX) files only.** DOCX support arrives in 2.0.0-alpha.1 and XLSX in 2.0.0-alpha.2.
 A LibreOffice converter for legacy and OpenDocument files (PPT, ODP, DOC, …) arrives in 2.0.0-alpha.3.
@@ -387,6 +388,8 @@ const result = await extract(bytes, {
 - A result whose length differs from `declaredSize` makes the part corrupt. An error thrown by the function gives an
   `INTERNAL` result, with the error as its `cause`.
 - When the option is given, it is used for every compressed part, even where `DecompressionStream` exists.
+- `detectFormat` takes no `inflateRaw` option: it needs `DecompressionStream('deflate-raw')` to read a compressed
+  `[Content_Types].xml`, and rejects without it.
 
 **Memory:** `DecompressionStream` decodes a part chunk by chunk, but `inflateRaw` decompresses each part into memory
 all at once. Peak memory then grows by the size of the largest part read. Keep `maxEntryBytes` and `maxTotalBytes` at

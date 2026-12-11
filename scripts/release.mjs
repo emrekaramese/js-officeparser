@@ -2,7 +2,8 @@
 // `pnpm release <version>`: publishes js-officeparser from the developer's machine (spec §13). Log in first with
 // `npm login`; no npm token is created or stored. The steps, in order:
 //
-//   1. stop unless the working tree is clean and npm has a logged-in user;
+//   1. stop unless the working tree is clean, `main` is checked out and, after git fetch, in sync with its upstream,
+//      the tag v<version> exists neither locally nor on the remote, and npm has a logged-in user;
 //   2. pnpm verify: lint, types, tests, build, package checks, size and the smoke tests;
 //   3. bumpp: writes the version to package.json, commits it as `release: v<version>`, tags it `v<version>` and pushes;
 //   4. npm publish --tag <distTag(version)>: npm asks for the 2FA code, so this script runs interactively;
@@ -18,6 +19,8 @@ import { distTag } from './dist-tag.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const NAME = 'js-officeparser'
+/** The only branch releases are made from. */
+const BRANCH = 'main'
 /** How often, and how many seconds apart, step 5 asks the registry before it gives up. */
 const VIEW_ATTEMPTS = 6
 const VIEW_DELAY_S = 10
@@ -40,9 +43,43 @@ async function main(args) {
   const status = capture('git', ['status', '--porcelain'])
   if (status.status !== 0) return fail('git status failed')
   if (status.stdout.trim() !== '') return fail(`the working tree is not clean:\n${status.stdout}`)
+  const branch = capture('git', ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branch.status !== 0) return fail('git rev-parse failed')
+  if (branch.stdout.trim() !== BRANCH)
+    return fail(
+      `releases are made from ${BRANCH}, but ${branch.stdout.trim()} is checked out; run git switch ${BRANCH}`,
+    )
+  const upstream = capture('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  if (upstream.status !== 0 || upstream.stdout.trim() === '')
+    return fail(`${BRANCH} has no upstream branch, so bumpp could not push; set one with git push -u`)
+  const remoteBranch = upstream.stdout.trim()
+  if (!run('git', ['fetch'])) return fail('git fetch failed')
+  const ahead = capture('git', ['rev-list', '--count', '@{u}..HEAD'])
+  const behind = capture('git', ['rev-list', '--count', 'HEAD..@{u}'])
+  if (ahead.status !== 0 || behind.status !== 0) return fail(`cannot compare ${BRANCH} with ${remoteBranch}`)
+  if (ahead.stdout.trim() !== '0' || behind.stdout.trim() !== '0')
+    return fail(
+      `${BRANCH} is not in sync with ${remoteBranch}: ${ahead.stdout.trim()} commit(s) ahead, ` +
+        `${behind.stdout.trim()} behind; push or pull first`,
+    )
+  const tagName = `v${version}`
+  const localTag = capture('git', ['tag', '--list', tagName])
+  if (localTag.status !== 0) return fail('git tag --list failed')
+  if (localTag.stdout.trim() !== '') return fail(`the tag ${tagName} already exists locally`)
+  // Without a repository argument, ls-remote asks the remote of the branch's upstream, as git fetch does above.
+  const remoteTags = capture('git', ['ls-remote', '--tags'])
+  if (remoteTags.status !== 0) return fail('git ls-remote --tags failed')
+  const tagRef = `refs/tags/${tagName}`
+  const onRemote = remoteTags.stdout.split('\n').some((line) => {
+    const ref = line.split('\t')[1]?.trim()
+    return ref === tagRef || ref === `${tagRef}^{}`
+  })
+  if (onRemote) return fail(`the tag ${tagName} already exists on the remote`)
   const user = capture('npm', ['whoami'])
   if (user.status !== 0) return fail('npm has no logged-in user; run npm login first')
-  console.log(`working tree clean; npm user ${user.stdout.trim()}`)
+  console.log(
+    `working tree clean; ${BRANCH} in sync with ${remoteBranch}; ${tagName} is new; npm user ${user.stdout.trim()}`,
+  )
 
   step('2. pnpm verify')
   if (!run('pnpm', ['verify'])) return fail('pnpm verify failed; nothing was released')
