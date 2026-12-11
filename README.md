@@ -35,14 +35,14 @@ npm install js-officeparser
 Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-officeparser`.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed,
-2.0.0-alpha.0 takes 543.6 kB unpacked, in 17 files (a 161.2 kB download), as `npm pack` reports: both builds,
+2.0.0-alpha.0 takes 559.6 kB unpacked, in 17 files (a 166.2 kB download), as `npm pack` reports: both builds,
 unminified and with their types, the command-line tool, this README and the changelog. What an import adds to a
 bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 27.98 kB |
-| `js-officeparser/pptx` | 27.76 kB |
+| `js-officeparser`      | 28.69 kB |
+| `js-officeparser/pptx` | 28.46 kB |
 
 The command-line tool adds 2.08 kB on top of the root entry. On Node.js, version 22.12 or later is required.
 
@@ -163,7 +163,9 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
   65,536 characters.
 - **`warnings`**: what could not be read in full.
-  - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read.
+  - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read. `part` names it (its first 1,024 characters).
+    The first 1,000 such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were
+    skipped.
   - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart or an OLE object, with its `kind` and
     `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
