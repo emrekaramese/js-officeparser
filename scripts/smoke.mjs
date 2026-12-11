@@ -6,7 +6,10 @@
 //                                   behaves the same on every supported Node version
 //   node scripts/smoke.mjs          both
 //
-// The run exits 1 when any check fails.
+// The run exits 1 when any check fails. The ESM project also runs on Bun and Deno when they are on PATH; a missing
+// one is reported as `skipped`. SMOKE_REQUIRE (comma-separated runtime names, e.g. `SMOKE_REQUIRE=bun,deno`) makes
+// a listed runtime mandatory: when it is missing or its `--version` probe fails, the run fails instead of skipping it.
+// CI that installs both should set it, so a broken install cannot pass as a skip.
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,7 +46,9 @@ function pack() {
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
   for (const name of PROJECTS) {
     cpSync(join(ROOT, 'test', 'smoke', name), project(name), { recursive: true })
-    mustSucceed(`npm install (${name})`, exec('npm', ['install', '--no-audit', '--no-fund'], project(name)))
+    // Neither the tarball nor the pinned tools need install scripts, so the unlocked dependency tree runs none.
+    const install = ['install', '--ignore-scripts', '--no-audit', '--no-fund']
+    mustSucceed(`npm install (${name})`, exec('npm', install, project(name)))
   }
   console.log(`packed ${TARBALL} and installed ${PROJECTS.join(', ')}`)
 }
@@ -90,8 +95,15 @@ function pptx(paragraphs) {
 
 let failures = 0
 
+/** The other runtimes the ESM project runs on, with their arguments. */
+const RUNTIMES = {
+  bun: ['smoke.mjs', DECK],
+  deno: ['run', '-A', 'smoke.mjs', DECK],
+}
+
 async function runAll() {
   if (!existsSync(TARBALL)) throw new Error('nothing is packed; run node scripts/smoke.mjs --pack first')
+  const required = requiredRuntimes()
   console.log(`smoke checks with Node ${process.version}`)
 
   check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK], project('esm'))))
@@ -110,13 +122,13 @@ async function runAll() {
 
   await checkBin()
 
-  for (const [runtime, args] of [
-    ['bun', ['smoke.mjs', DECK]],
-    ['deno', ['run', '-A', 'smoke.mjs', DECK]],
-  ]) {
+  for (const [runtime, args] of Object.entries(RUNTIMES)) {
     const probe = exec(runtime, ['--version'], project('esm'))
-    if (probe.status !== 0) console.log(`skipped: ${runtime} not installed`)
-    else check(`${runtime} ESM import`, smokeOk(exec(runtime, args, project('esm'))))
+    const name = `${runtime} ESM import`
+    const missing = `SMOKE_REQUIRE lists ${runtime}, but \`${runtime} --version\` failed`
+    if (probe.status === 0) check(name, smokeOk(exec(runtime, args, project('esm'))))
+    else if (required.has(runtime)) check(name, `${missing}\n${failure(probe)}`)
+    else console.log(`skipped: ${runtime} not installed`)
   }
 
   if (failures > 0) {
@@ -125,15 +137,27 @@ async function runAll() {
   } else console.log('\nall smoke checks passed')
 }
 
+/** The runtimes SMOKE_REQUIRE names. An unknown name is an error, so a typo cannot turn the requirement off. */
+function requiredRuntimes() {
+  const names = (process.env.SMOKE_REQUIRE ?? '').split(',').map((s) => s.trim())
+  const required = new Set(names.filter((s) => s !== ''))
+  const unknown = [...required].filter((name) => !Object.hasOwn(RUNTIMES, name)).join(', ')
+  const known = Object.keys(RUNTIMES).join(', ')
+  if (unknown !== '') throw new Error(`SMOKE_REQUIRE names an unknown runtime: ${unknown} (known: ${known})`)
+  return required
+}
+
 /**
  * Runs the Jest project and reads Jest's own verdict from its JSON report: every suite passed, with at least one test.
- * Watchman is off: the project sits inside this repository, which watchman would crawl.
+ * Watchman is off: the project sits inside this repository, which watchman would crawl. `npx --no` runs only the
+ * installed jest; without it, npx would download one when the local install is missing. The `--` ends npx's own
+ * options: npx reads `--no jest` as an option with a value and would then take Jest's flags as npm's.
  */
 function jestPassed() {
   const dir = project('jest-cjs')
   const report = join(dir, 'jest-report.json')
   rmSync(report, { force: true })
-  const args = ['jest', '--ci', '--no-watchman', '--json', `--outputFile=${report}`]
+  const args = ['--no', '--', 'jest', '--ci', '--no-watchman', '--json', `--outputFile=${report}`]
   const r = exec('npx', args, dir, { SMOKE_DECK: DECK })
   if (r.status !== 0 || !existsSync(report)) return failure(r)
   const { success, numTotalTests, numPassedTests, testResults } = readJson(report)

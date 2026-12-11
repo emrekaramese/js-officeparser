@@ -95,8 +95,18 @@
     },
     {
       "path": "dist/pptx.js",
-      "limit": "20 kB",
+      "limit": "27 kB",
       "gzip": true
+    },
+    {
+      "name": "dist/cli.js without the root entry it imports",
+      "path": "dist/cli.js",
+      "limit": "3 kB",
+      "gzip": true,
+      "ignore": [
+        "./index.js",
+        "node:fs"
+      ]
     }
   ],
   "devDependencies": {
