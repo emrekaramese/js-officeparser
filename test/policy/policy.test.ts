@@ -11,7 +11,7 @@ it('has no runtime dependencies and no install scripts (Ek A O2)', () => {
 })
 
 it('has a one-line description and the keywords of spec §13', () => {
-  // Without a description npm takes the README's first paragraph, the alpha banner, as the package description.
+  // Without a description npm takes the README's first paragraph as the package description.
   expect(typeof pkg.description).toBe('string')
   expect(pkg.description).toMatch(/^[A-Z][^\n]{30,200}[.]$/)
   expect(pkg.description).not.toMatch(/alpha|[>*`#[\]]/i)

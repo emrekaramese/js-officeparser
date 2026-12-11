@@ -21,16 +21,16 @@ it('js-officeparser/pptx offers extract and extractText only (spec §6)', async 
 })
 
 describe('A1: the format comes from the content alone', () => {
-  it('a DOCX or XLSX (whatever its name was) is named as such, with the pre-release that reads it', async () => {
+  it('a DOCX or XLSX (whatever its name was) is named as such, with the release that reads it', async () => {
     expect(await extract(minimalDocx())).toMatchObject({
       status: 'error',
       format: 'docx',
-      error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.0.0-alpha.1') },
+      error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.1.0') },
     })
     expect(await extract(minimalXlsx())).toMatchObject({
       status: 'error',
       format: 'xlsx',
-      error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.0.0-alpha.2') },
+      error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.2.0') },
     })
   })
   it('a PPTX given as bare bytes is read by both entry points', async () => {

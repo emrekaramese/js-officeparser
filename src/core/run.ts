@@ -43,10 +43,10 @@ export const NATURAL_TARGET: Readonly<Record<ConvertibleFormat, OfficeFormat>> =
 
 const ROOT: EntryName = 'js-officeparser'
 
-/** The pre-release that brings each format still missing from the root entry point. */
+/** The minor release that brings each format still missing from the root entry point. */
 const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({
-  docx: '2.0.0-alpha.1',
-  xlsx: '2.0.0-alpha.2',
+  docx: '2.1.0',
+  xlsx: '2.2.0',
 })
 
 const INTERNAL_MESSAGE =
@@ -124,7 +124,7 @@ class Run {
       return this.#fail(
         format,
         'UNSUPPORTED_FORMAT',
-        'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+        `PDF is not supported. ${this.#entry} reads ${listOf(Object.keys(this.#readers).map(upper))} files.`,
       )
     return this.#fail(format, 'UNSUPPORTED_FORMAT', 'Unrecognized file format.')
   }
@@ -185,7 +185,7 @@ class Run {
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',
-        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.0.0-alpha.3).`,
+        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).`,
       )
     const file: Parameters<Converter>[0] = {
       bytes: await source.read(0, source.size),
@@ -236,7 +236,7 @@ class Run {
     const planned = PLANNED[format]
     return planned === undefined
       ? `This entry point cannot read ${upper(format)} files.`
-      : `${upper(format)} support is not available yet in this pre-release; it is planned for ${planned}.`
+      : `${upper(format)} support is not available yet in this version; it is planned for ${planned}.`
   }
 
   #fail(format: DetectedFormat, code: FailureError['code'], message: string): ExtractFailure {
@@ -265,6 +265,10 @@ const isOffice = (format: DetectedFormat): format is OfficeFormat =>
 const isConvertible = (format: DetectedFormat): format is ConvertibleFormat => Object.hasOwn(NATURAL_TARGET, format)
 
 const upper = (format: string): string => format.toUpperCase()
+
+/** An English list: 'PPTX', 'XLSX and PPTX', 'DOCX, XLSX and PPTX'. */
+const listOf = (items: readonly string[]): string =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 
 /** The one format a subpath entry point reads: the last segment of its name. */
 const entryFormat = (entry: EntryName): string => entry.slice(entry.lastIndexOf('/') + 1)

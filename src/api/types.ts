@@ -65,7 +65,10 @@ export interface ExtractOptions {
   limits?: Partial<Limits>
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
-  /** Converter hook for other formats. Without it only docx, xlsx and pptx are read. */
+  /**
+   * Converter hook for legacy and OpenDocument files (PPT and ODP in 2.0): it turns them into an OOXML file this entry
+   * point reads. Without it they give UNSUPPORTED_FORMAT.
+   */
   convert?: Converter
   /**
    * Raw DEFLATE decoder for runtimes without DecompressionStream('deflate-raw').

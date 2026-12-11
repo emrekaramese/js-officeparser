@@ -123,7 +123,7 @@ it('the usage claims only PPTX and says which format each DOCX or XLSX option ap
   expect(text).toMatch(/^Usage: js-officeparser <file\|-> \[--json\] \[--hidden\] \[--comments\] \[--no-notes\] /)
   expect(text).toContain(
     '\nPrints the text of a PPTX file. "-" reads the file from stdin.\n' +
-      'DOCX and XLSX arrive in later 2.0 pre-releases; the options for them are already accepted.\n',
+      'DOCX and XLSX support is planned for 2.1.0 and 2.2.0; the options for them are already accepted.\n',
   )
   expect(text).not.toMatch(/DOCX, XLSX or PPTX/)
   expect(text).toContain(
@@ -208,9 +208,7 @@ it('a document error prints one error line and nothing on stdout', async () => {
   const x = io({ 'a.pdf': enc('%PDF-1.4') })
   expect(await runCli(['a.pdf'], x.io)).toBe(1)
   expect(x.out.stdout).toBe('')
-  expect(x.out.stderr).toBe(
-    'error: UNSUPPORTED_FORMAT: PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.\n',
-  )
+  expect(x.out.stderr).toBe('error: UNSUPPORTED_FORMAT: PDF is not supported. js-officeparser reads PPTX files.\n')
 })
 it('--json prints the whole result and leaves stderr empty', async () => {
   const x = io({

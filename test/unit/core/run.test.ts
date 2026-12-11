@@ -45,7 +45,7 @@ it('maps unregistered office formats to UNSUPPORTED_FORMAT with a version hint',
   expect(r).toMatchObject({
     status: 'error',
     format: 'docx',
-    error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.0.0-alpha.1') },
+    error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.1.0') },
   })
   expect(asFailure(await runExtract(minimalDocx(), {}, R, 'js-officeparser/pptx')).error).toMatchObject({
     message: expect.stringContaining('reads only PPTX'),
@@ -396,9 +396,7 @@ describe('convert hook', () => {
     })
     expect(
       asFailure(await runExtract(cfb({ WordDocument: fib(false) }), { convert }, R, 'js-officeparser')).error.message,
-    ).toBe(
-      'DOC files are converted to DOCX, which this entry point cannot read. DOCX support is planned for 2.0.0-alpha.1.',
-    )
+    ).toBe('DOC files are converted to DOCX, which this entry point cannot read. DOCX support is planned for 2.1.0.')
     expect(convert).not.toHaveBeenCalled()
   })
   it.each([
@@ -412,9 +410,9 @@ describe('convert hook', () => {
     expect(convert).not.toHaveBeenCalled()
   })
   it('without convert, a readable legacy target asks for options.convert', async () => {
-    expect(asFailure(await runExtract(ppt(), {}, R, 'js-officeparser')).error.message).toContain(
-      'Pass options.convert to read it',
-    )
+    const { message } = asFailure(await runExtract(ppt(), {}, R, 'js-officeparser')).error
+    expect(message).toContain('Pass options.convert to read it')
+    expect(message).toContain('js-officeparser/libreoffice, is planned for 2.3.0')
   })
   it('rejects with signal.reason when the converter throws after an abort', async () => {
     const c = new AbortController()
@@ -480,10 +478,21 @@ it('the root entry point exposes extract and extractText', async () => {
     format: 'pdf',
     error: {
       code: 'UNSUPPORTED_FORMAT',
-      message: 'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+      message: 'PDF is not supported. js-officeparser reads PPTX files.',
     },
   })
   await expect(extractText(minimalDocx())).rejects.toMatchObject({ name: 'ExtractError', format: 'docx' })
+})
+it.each([
+  [{ pptx: fake }, 'js-officeparser/pptx', 'PDF is not supported. js-officeparser/pptx reads PPTX files.'],
+  [{ xlsx: fake, pptx: fake }, 'js-officeparser', 'PDF is not supported. js-officeparser reads XLSX and PPTX files.'],
+  [
+    { docx: fake, xlsx: fake, pptx: fake },
+    'js-officeparser',
+    'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+  ],
+] as const)('the PDF message names the formats the entry point reads (%#)', async (readers, entry, message) => {
+  expect(asFailure(await runExtract(enc('%PDF-1.4'), {}, readers, entry)).error.message).toBe(message)
 })
 it('parallel calls share no state', async () => {
   const inputs = Array.from({ length: 8 }, () => buildPptx({ slides: [{ shapes: '' }] }))

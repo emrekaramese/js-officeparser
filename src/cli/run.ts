@@ -30,7 +30,7 @@ const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] 
        js-officeparser --help | --version
 
 Prints the text of a PPTX file. "-" reads the file from stdin.
-DOCX and XLSX arrive in later 2.0 pre-releases; the options for them are already accepted.
+DOCX and XLSX support is planned for 2.1.0 and 2.2.0; the options for them are already accepted.
 
   --json                   print the whole result as JSON
   --hidden                 include hidden slides and shapes (XLSX: sheets, rows, columns; DOCX: text)
