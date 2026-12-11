@@ -1,8 +1,5 @@
 {
   "name": "js-officeparser-smoke-esm",
   "private": true,
-  "type": "module",
-  "dependencies": {
-    "js-officeparser": "file:../js-officeparser.tgz"
-  }
+  "type": "module"
 }

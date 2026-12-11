@@ -2,9 +2,6 @@
   "name": "js-officeparser-smoke-types",
   "private": true,
   "type": "module",
-  "dependencies": {
-    "js-officeparser": "file:../js-officeparser.tgz"
-  },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261201.1",
     "@types/node": "24.19.4",

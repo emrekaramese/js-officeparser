@@ -1,7 +1,8 @@
 // Tests the packed tarball the way consumers install it (spec §10 and §11). Run `pnpm build` first.
 //
 //   node scripts/smoke.mjs --pack   packs dist/ into .tmp/smoke/js-officeparser.tgz, writes the test decks there,
-//                                   copies each smoke project (test/smoke/*) beside them and installs it with npm
+//                                   copies each smoke project (test/smoke/*) beside them and installs it with npm:
+//                                   its tools from its committed package-lock.json, then the tarball
 //   node scripts/smoke.mjs --run    runs the installed projects and the installed bin; it never installs, so it
 //                                   behaves the same on every supported Node version
 //   node scripts/smoke.mjs          both
@@ -10,9 +11,16 @@
 // one is reported as `skipped`. SMOKE_REQUIRE (comma-separated runtime names, e.g. `SMOKE_REQUIRE=bun,deno`) makes
 // a listed runtime mandatory: when it is missing or its `--version` probe fails, the run fails instead of skipping it.
 // CI that installs both should set it, so a broken install cannot pass as a skip.
+//
+// The smoke projects' tools (Jest, TypeScript and their dependencies) run on the developer's machine, beside the
+// dist/ that `pnpm release` publishes. So they are installed exactly as each project's committed package-lock.json
+// lists them, with no install scripts. To update a lockfile, run in test/smoke/<project>, with the date of a week ago:
+//   npm install --package-lock-only --ignore-scripts --before=<YYYY-MM-DD>
+// The committed manifests leave js-officeparser out, so the lockfiles never hold the tarball, which changes with each
+// build.
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
@@ -20,6 +28,8 @@ import { strToU8, zipSync } from 'fflate'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SMOKE = join(ROOT, '.tmp', 'smoke')
 const PROJECTS = ['esm', 'cjs', 'jest-cjs', 'types']
+/** The package under test. */
+const PACKAGE = 'js-officeparser'
 const TARBALL = join(SMOKE, 'js-officeparser.tgz')
 /** One slide with one text box: "Merhaba". */
 const DECK = join(SMOKE, 'deck.pptx')
@@ -45,12 +55,40 @@ function pack() {
   writeFileSync(BIG_DECK, pptx(lines))
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
   for (const name of PROJECTS) {
-    cpSync(join(ROOT, 'test', 'smoke', name), project(name), { recursive: true })
-    // Neither the tarball nor the pinned tools need install scripts, so the unlocked dependency tree runs none.
-    const install = ['install', '--ignore-scripts', '--no-audit', '--no-fund']
-    mustSucceed(`npm install (${name})`, exec('npm', install, project(name)))
+    const dir = project(name)
+    cpSync(join(ROOT, 'test', 'smoke', name), dir, { recursive: true })
+    const flags = ['--ignore-scripts', '--no-audit', '--no-fund']
+    // The tools exactly as the committed lockfile lists them; npm ci fails rather than resolve anything afresh.
+    mustSucceed(`npm ci (${name})`, exec('npm', ['ci', ...flags], dir))
+    // Then the package under test, not saved, so the lockfile is never rewritten with the tarball.
+    const tarball = relative(dir, TARBALL)
+    mustSucceed(`npm install ${tarball} (${name})`, exec('npm', ['install', '--no-save', ...flags, tarball], dir))
+    const unlocked = unlockedPackages(dir)
+    if (unlocked.length > 0)
+      throw new Error(`npm installed packages that ${name}/package-lock.json does not lock: ${unlocked.join(', ')}`)
+    // List it in the copy's manifest, as a consumer's project does: runtimes such as Deno read the dependencies there.
+    const manifest = readJson(join(dir, 'package.json'))
+    manifest.dependencies = { ...manifest.dependencies, [PACKAGE]: `file:${tarball}` }
+    writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   }
   console.log(`packed ${TARBALL} and installed ${PROJECTS.join(', ')}`)
+}
+
+/**
+ * The packages installed in `dir` (npm's record of node_modules, node_modules/.package-lock.json) other than the
+ * package under test that the project's package-lock.json does not list at the same version and integrity. A
+ * package the lockfile lists may be missing: an optional dependency for another platform is not installed.
+ */
+function unlockedPackages(dir) {
+  const locked = readJson(join(dir, 'package-lock.json')).packages
+  const installed = readJson(join(dir, 'node_modules', '.package-lock.json')).packages
+  return Object.entries(installed)
+    .filter(([path, pkg]) => {
+      if (path === `node_modules/${PACKAGE}`) return false
+      const lock = locked[path]
+      return lock === undefined || lock.version !== pkg.version || lock.integrity !== pkg.integrity
+    })
+    .map(([path, pkg]) => `${path}@${pkg.version}`)
 }
 
 const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
