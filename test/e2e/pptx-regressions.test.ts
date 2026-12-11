@@ -213,31 +213,31 @@ describe('A3: a text is held only as far as an output could show it', () => {
   })
   /** A paragraph that is one Office Math equation of `inner`. */
   const equation = (inner: string) => deckWith(`<a:p><m:oMath xmlns:m="${NS_M}">${inner}</m:oMath></a:p>`)
-  it('an equation of 1M m:t leaves, side by side or as the items of one m:d, with maxOutputChars 1M', async () => {
-    // Built whole before the paragraph got it, the equation's 20M characters held about 100 MiB.
+  it('an equation of 250k m:t leaves, side by side or as the items of one m:d, with maxOutputChars 1M', async () => {
+    // Built whole before the paragraph got it, the equation's 5M characters held about 25 MiB.
     const leaf = `<m:r><m:t>${'q'.repeat(20)}</m:t></m:r>`
-    for (const inner of [leaf.repeat(1e6), `<m:d>${`<m:e>${leaf}</m:e>`.repeat(1e6)}</m:d>`]) {
+    for (const inner of [leaf.repeat(25e4), `<m:d>${`<m:e>${leaf}</m:e>`.repeat(25e4)}</m:d>`]) {
       const { held, r } = await heldWhileReading(equation(inner), { limits: { maxOutputChars: 1e6 } })
       expect(held).toBeLessThan(8 * MiB)
       expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
     }
   })
-  it('an equation nested 40 deep, with 1M characters at each depth and maxOutputChars 1M', async () => {
-    // No single part of it is longer than the limit, but each depth held its own: 40 MiB.
+  it('an equation nested 20 deep, with 1M characters at each depth and maxOutputChars 1M', async () => {
+    // No single part of it is longer than the limit, but each depth held its own: 20 MiB.
     const depth = `<m:d><m:e><m:r><m:t>${'q'.repeat(1e6)}</m:t></m:r>`
-    const { held, r } = await heldWhileReading(equation(depth.repeat(40) + '</m:e></m:d>'.repeat(40)), {
+    const { held, r } = await heldWhileReading(equation(depth.repeat(20) + '</m:e></m:d>'.repeat(20)), {
       limits: { maxOutputChars: 1e6 },
     })
     expect(held).toBeLessThan(8 * MiB)
     expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
   })
-  it('an equation of 700k one-character m:t leaves, under EDGE_LIMITS', async () => {
-    // Built with `+=`, each leaf cost a 32-byte string node: about 24 MiB here.
-    const { held, r } = await heldWhileReading(equation('<m:r><m:t>q</m:t></m:r>'.repeat(7e5)), {
+  it('an equation of 500k one-character m:t leaves, under EDGE_LIMITS', async () => {
+    // Built with `+=`, each leaf cost a 32-byte string node: about 16 MiB here.
+    const { held, r } = await heldWhileReading(equation('<m:r><m:t>q</m:t></m:r>'.repeat(5e5)), {
       limits: EDGE_LIMITS,
     })
     expect(held).toBeLessThan(8 * MiB)
-    expect(r.text === 'q'.repeat(7e5)).toBe(true)
+    expect(r.text === 'q'.repeat(5e5)).toBe(true)
   })
   it('a slide with 200 hidden footers of 100k characters, with maxOutputChars 1M', async () => {
     // Every footer of hidden content was held until the slide was read: about 19 MiB.

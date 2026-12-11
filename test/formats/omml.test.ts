@@ -149,19 +149,26 @@ it('nests delimiters without copying their inner text once per level', () => {
   nestDelimiters(small, 3, 'x')
   expect(small.text()).toBe('(((x|0)|1)|2)')
 
-  // Joining the items made a flat copy of the whole inner text at every level: 250 × 64 MiB here, about 2 s.
-  // Built as a rope it takes well under a millisecond.
+  // Joining the items made a flat copy of the whole inner text at every level: 250 × 64 MiB here, about 2 s more
+  // than the text alone. Passed up whole it costs next to nothing. Reading the text itself (a few hundred ms, more
+  // when the engine has seen other kinds of strings, or other tests run alongside) is the same either way, so the
+  // text is read alone first and nesting is measured against it.
   const levels = 250
   const inner = 'x'.repeat(64 * 1024 * 1024)
-  const math = new OmmlLinearizer(Infinity, 'block')
-  const started = performance.now()
-  nestDelimiters(math, levels, inner)
-  const text = math.text()
-  const ms = performance.now() - started
+  const read = (depth: number): { text: string; ms: number } => {
+    const math = new OmmlLinearizer(Infinity, 'block')
+    const started = performance.now()
+    nestDelimiters(math, depth, inner)
+    const text = math.text()
+    return { text, ms: performance.now() - started }
+  }
+  const alone = read(0)
+  const nested = read(levels)
   let tail = 0
   for (let i = 0; i < levels; i++) tail += `|${i})`.length
-  expect(text.length).toBe(levels + inner.length + tail)
-  expect(ms).toBeLessThan(1_000)
+  expect(alone.text.length).toBe(inner.length)
+  expect(nested.text.length).toBe(levels + inner.length + tail)
+  expect(nested.ms - alone.ms).toBeLessThan(1_000)
 })
 
 it('handles deep nesting without recursion', () => {
