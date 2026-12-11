@@ -146,9 +146,12 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   - `'empty'`: nothing was lost, but the document has no text.
   - `'error'`: see [Errors](#errors).
 - **`text`**: the texts of the blocks, joined with a blank line (`'\n\n'`).
-- **`blocks`**: a flat list in reading order. Each block has a `kind` (`'heading'`, `'paragraph'`, `'list-item'` or
+- **`blocks`**: a flat list in document order: slide by slide, and on each slide in the order of its shape tree
+  (z-order, back to front), which is not always the visual reading order (see
+  [Known limitations](#known-limitations)). Each block has a `kind` (`'heading'`, `'paragraph'`, `'list-item'` or
   `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
+  - Slide footers come after the last slide, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line and the cells are joined with `' | '`.

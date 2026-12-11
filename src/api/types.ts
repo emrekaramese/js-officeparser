@@ -95,7 +95,10 @@ export interface ExtractSuccess extends ResultBase {
   format: OfficeFormat
   /** The plain texts of the blocks joined with '\n\n'. */
   text: string
-  /** A flat list in reading order. */
+  /**
+   * A flat list in document order. In a PPTX file: slide by slide, and on each slide in the order of its shape tree
+   * (z-order, back to front), which is not always the visual reading order.
+   */
   blocks: Block[]
   /** slides/sheets: how many made it into the output. */
   stats: { blocks: number; chars: number; slides?: number; sheets?: number }

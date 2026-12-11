@@ -73,6 +73,20 @@ describe('README: the fflate inflateRaw recipe', () => {
   })
 })
 
+describe('README and types: the order of the blocks', () => {
+  // A slide's shapes come in the order of its shape tree (z-order, back to front), not in visual reading order
+  // (spec §8.2): the Result section and the IntelliSense tooltip must not promise reading order.
+  it('says document order, which on a slide is the z-order of the shape tree', () => {
+    const bullet = README.match(/^- \*\*`blocks`\*\*: ([\s\S]*?)\n {2}-/m)?.[1]
+    expect(bullet).toMatch(/^a flat list in document order: .*\bz-order\b/s)
+    expect(bullet).toMatch(/not always the visual reading order/)
+    const types = readFileSync(new URL('../../src/api/types.ts', import.meta.url), 'utf8')
+    const doc = types.match(/\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*blocks: Block\[\]/)?.[1]
+    expect(doc).toMatch(/document order[\s\S]*\bz-order\b/)
+    expect(doc).not.toMatch(/in reading order/)
+  })
+})
+
 describe('CHANGELOG', () => {
   it('claims the convert hook only for the formats whose converted file the root entry reads', async () => {
     const targets: Array<[string, Uint8Array]> = [
