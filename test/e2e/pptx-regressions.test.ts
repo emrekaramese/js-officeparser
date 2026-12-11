@@ -245,12 +245,13 @@ describe('A3: a text is held only as far as an output could show it', () => {
   })
   it('an m:d of 1,500 items of 60k line breaks each, under the default limits', async () => {
     // Held raw between an m:d's separator markers and counted for nothing (5ce1a5c, reverted), its line breaks held
-    // about 60 MiB, for a deck of 116 KB whose output is ''.
+    // about 60 MiB, for a deck of 116 KB whose output is ''. Only `held` (after full collections) is asserted: the
+    // afterGC peak also counts old-generation garbage that a minor collection leaves, which depends on the platform
+    // (about 2 MiB on macOS, 20 MiB on Linux with Node 24).
     const item = `<m:e><m:r><m:t>${'\n'.repeat(6e4)}</m:t></m:r></m:e>`
-    const { held, peak, r } = await heldWhileReading(
+    const { held, r } = await heldWhileReading(
       equation(`<m:d><m:e><m:r><m:t>q</m:t></m:r></m:e>${item.repeat(1500)}</m:d>`),
     )
-    expect(peak).toBeLessThan(8 * MiB)
     expect(held).toBeLessThan(8 * MiB)
     expect([r.text, r.warnings]).toMatchObject(['', [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }]])
   })
