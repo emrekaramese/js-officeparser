@@ -1,4 +1,4 @@
-import { deflateSync } from 'fflate'
+import { deflateSync, inflateSync } from 'fflate'
 import { DocError, InputReadError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import type { InflateRaw } from '../../../src/api/types.ts'
@@ -6,6 +6,7 @@ import { createCtx } from '../../../src/core/context.ts'
 import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { readZip, type ZipArchive, type ZipEntry } from '../../../src/zip/archive.ts'
 import { inflateEntry, readEntryBytes } from '../../../src/zip/inflate.ts'
+import { concat } from '../../helpers/common.ts'
 import { rawZip } from '../../helpers/raw-zip.ts'
 import { zip } from '../../helpers/zip.ts'
 
@@ -229,6 +230,54 @@ it('cancels the stream when reading stops early', async () => {
     expect(cancelled).toBe(2)
   } finally {
     vi.unstubAllGlobals()
+  }
+})
+it('hands the output of inflateRaw on in views of at most 64 KiB, with a tick before each', async () => {
+  const data = Uint8Array.from({ length: 200_000 }, (_, i) => (i * 7919) % 251)
+  let out: Uint8Array | undefined
+  const inflateRaw = (c: Uint8Array, size: number) => {
+    out = inflateSync(c, { out: new Uint8Array(size) })
+    return out
+  }
+  const { z, ctx } = await open(zip({ 'a.bin': data }, { level: 6 }), { inflateRaw })
+  const tick = vi.spyOn(ctx.scheduler, 'tick')
+  const chunks: Uint8Array[] = []
+  const ticks: number[] = []
+  for await (const chunk of inflateEntry(z, entry(z, 'a.bin'), ctx)) {
+    chunks.push(chunk)
+    ticks.push(tick.mock.calls.length)
+  }
+  expect(chunks.map((c) => c.length)).toEqual([65_536, 65_536, 65_536, 3_392])
+  // Views of the one buffer inflateRaw returned, never copies.
+  for (const [i, c] of chunks.entries()) expect([c.buffer, c.byteOffset]).toEqual([out?.buffer, i * 65_536])
+  expect(concat(...chunks)).toEqual(data)
+  // Every chunk is preceded by a tick of its own, so a large part is parsed between yields.
+  expect(ticks[0]).toBeGreaterThan(0)
+  for (let i = 1; i < ticks.length; i++) expect(ticks[i]).toBeGreaterThan(ticks[i - 1] as number)
+})
+it('checks the signal right before and right after calling inflateRaw', async () => {
+  const reason = new Error('stop')
+  const inflate = (c: Uint8Array, size: number) => inflateSync(c, { out: new Uint8Array(size) })
+  const files = zip({ 'a.xml': '<a/>', 'empty.xml': '' }, { level: 6 })
+  // Aborted while the part was opened (Blob reads are asynchronous, so a timer can fire there): never called.
+  const before = vi.fn(inflate)
+  const c1 = new AbortController()
+  const r1 = await open(files, { inflateRaw: before, signal: c1.signal })
+  c1.abort(reason)
+  await expect(readEntryBytes(r1.z, entry(r1.z, 'a.xml'), r1.ctx)).rejects.toBe(reason)
+  expect(before).not.toHaveBeenCalled()
+  // Aborted during the call: nothing is handed on, not even for an empty part.
+  for (const name of ['a.xml', 'empty.xml']) {
+    const c2 = new AbortController()
+    const r2 = await open(files, {
+      inflateRaw: (c: Uint8Array, size: number) => {
+        c2.abort(reason)
+        return inflate(c, size)
+      },
+      signal: c2.signal,
+    })
+    const gen = inflateEntry(r2.z, entry(r2.z, name), r2.ctx)
+    await expect(gen.next()).rejects.toBe(reason)
   }
 })
 it('passes inflateRaw exceptions through unchanged', async () => {

@@ -4,6 +4,7 @@
 // (test/formats/pptx/slides.test.ts, notes-footers.test.ts), P3's notes and SmartArt halves
 // (test/formats/pptx/notes-footers.test.ts, smartart.test.ts), P4 (notes-footers.test.ts), P6
 // (test/formats/pptx/slides.test.ts), O2 (test/policy, size-limit) and O3 (no-network.test.ts).
+import { inflateSync } from 'fflate'
 import type { ExtractOptions, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
@@ -301,10 +302,48 @@ it('A10: UTF-16LE parts with a byte order mark are read as UTF-16', async () => 
   expect(r.metadata).toMatchObject({ title: 'Sunum — çğ', author: 'Tester' })
 })
 
-it('A11: a timeout fires during a long extraction: it rejects with the TimeoutError', async () => {
+describe('A11: a timeout fires during a long extraction: it rejects with the TimeoutError', () => {
   const body = (i: number) => shape.body(Array.from({ length: 500 }, (_, k) => `slide ${i} paragraph ${k}`))
-  const deck = buildPptx({ slides: Array.from({ length: 300 }, (_, i) => ({ shapes: body(i) })) })
-  await expect(extract(deck, { signal: AbortSignal.timeout(10) })).rejects.toMatchObject({ name: 'TimeoutError' })
+  const slides = Array.from({ length: 300 }, (_, i) => ({ shapes: body(i) }))
+  const inflateRaw = (c: Uint8Array, size: number) => inflateSync(c, { out: new Uint8Array(size) })
+  const timesOut = (deck: Uint8Array, options: ExtractOptions = {}) =>
+    expect(extract(deck, { ...options, signal: AbortSignal.timeout(10) })).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+
+  it('deflated deck, read with DecompressionStream', async () => {
+    await timesOut(buildPptx({ slides }))
+  })
+  // In the two decks below nothing in the reading itself waits for a macrotask: the stored data is a view of the
+  // input, and inflateRaw (here fflate's inflateSync) is synchronous. Only the scheduler's yield lets the timer fire.
+  it('stored deck (level 0)', async () => {
+    await timesOut(buildPptx({ slides, level: 0 }))
+  })
+  it('deflated deck, read with a synchronous options.inflateRaw', async () => {
+    await timesOut(buildPptx({ slides }), { inflateRaw })
+  })
+  it('with inflateRaw, inside one large part: the part is parsed slice by slice, not in one go', async () => {
+    const big = buildPptx({
+      slides: [{ shapes: shape.textBox(Array.from({ length: 150_000 }, (_, i) => `paragraph ${i}`)) }],
+    })
+    let start = performance.now()
+    expect((await extract(big, { inflateRaw })).status).toBe('ok')
+    const whole = performance.now() - start
+    start = performance.now()
+    await timesOut(big, { inflateRaw }) // the timer fires at the first yield after 10 ms
+    const stopped = performance.now() - start
+    // Yields come about every 50 ms of work; without them inside the part, the timer could only fire after it.
+    expect(stopped).toBeLessThan(whole / 3)
+  })
+  it('with a slow inflateRaw, the abort is noticed right after the call during which it fired', async () => {
+    const slow = vi.fn((c: Uint8Array, size: number) => {
+      const until = performance.now() + 60 // longer than the scheduler's time slice
+      while (performance.now() < until);
+      return inflateRaw(c, size)
+    })
+    await timesOut(buildPptx({ slides: slides.slice(0, 20) }), { inflateRaw: slow })
+    expect(slow.mock.calls.length).toBeLessThanOrEqual(1)
+  })
 })
 
 it('P1: body placeholder paragraphs are list items without a bullet of their own', async () => {

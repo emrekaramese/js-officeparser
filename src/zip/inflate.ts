@@ -16,8 +16,11 @@ const FLAG_ENCRYPTED = 0x0001
  * for deflate) and let the byte budget stop a zip bomb early.
  */
 const DEFLATE_SLICE = 4096
-/** Bytes read from the source at a time for a stored entry. */
-const STORED_SLICE = 64 * 1024
+/**
+ * Bytes handed on at a time when no stream paces the output: read from the source for a stored entry, or cut from the
+ * result of `inflateRaw`. inflateEntry ticks after each slice, so a large part is parsed between yields (spec §5.2).
+ */
+const PART_SLICE = 64 * 1024
 
 /**
  * Yields the decompressed bytes of an entry, chunk by chunk (spec §5.2). Every chunk is charged to `ctx.bytes`, so a
@@ -122,14 +125,8 @@ async function openEntry(source: ByteSource, entry: ZipEntry): Promise<number> {
 
 async function* readStored(source: ByteSource, offset: number, entry: ZipEntry): AsyncGenerator<Uint8Array> {
   const size = entry.compressedSize
-  for (let at = 0; at < size; at += STORED_SLICE)
-    yield await readAt(
-      source,
-      offset + at,
-      Math.min(STORED_SLICE, size - at),
-      `The data of "${entry.name}"`,
-      entry.name,
-    )
+  for (let at = 0; at < size; at += PART_SLICE)
+    yield await readAt(source, offset + at, Math.min(PART_SLICE, size - at), `The data of "${entry.name}"`, entry.name)
 }
 
 /**
@@ -188,7 +185,9 @@ async function* inflateStream(
 
 /**
  * Inflates with the `inflateRaw` option, which decompresses the whole entry at once. The declared size is checked
- * against the byte limits first, so the function is never asked for more than `maxBytes`.
+ * against the byte limits first, so the function is never asked for more than `maxBytes`. A call cannot be
+ * interrupted, so the scheduler ticks right before and right after it; the result is then handed on in views of
+ * PART_SLICE bytes (no copies), so that a timeout can fire within a large part too (spec §5.2).
  */
 async function* inflateWith(
   inflateRaw: InflateRaw,
@@ -196,6 +195,8 @@ async function* inflateWith(
   entry: ZipEntry,
   ctx: Ctx,
 ): AsyncGenerator<Uint8Array> {
+  // An abort while the part was opened (a Blob read, say) never starts a decompression that may take long.
+  await ctx.scheduler.tick()
   const part = entry.name
   const { maxEntryBytes, maxTotalBytes } = ctx.limits
   const remaining = maxTotalBytes - ctx.bytes.totalBytes
@@ -214,9 +215,11 @@ async function* inflateWith(
     )
   // Errors of inflateRaw itself pass through unchanged.
   const out: unknown = await inflateRaw(compressed, entry.uncompressedSize, maxBytes)
+  // An abort during the call is noticed before anything is handed on, even for an empty part (no slice, no tick).
+  await ctx.scheduler.tick()
   if (!isUint8Array(out)) throw new TypeError('The inflateRaw option must return a Uint8Array')
   if (out.length > maxBytes || out.length !== entry.uncompressedSize) throw sizeMismatch(entry, out.length)
-  yield out
+  for (let at = 0; at < out.length; at += PART_SLICE) yield out.subarray(at, at + PART_SLICE)
 }
 
 function sizeMismatch(entry: ZipEntry, size: number): DocError {

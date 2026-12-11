@@ -390,6 +390,8 @@ const result = await extract(bytes, {
 - A result whose length differs from `declaredSize` makes the part corrupt. An error thrown by the function gives an
   `INTERNAL` result, with the error as its `cause`.
 - When the option is given, it is used for every compressed part, even where `DecompressionStream` exists.
+- A call cannot be interrupted. With a `signal`, js-officeparser checks it right before and right after each call, so
+  a timeout can take effect up to one call late: the time your function takes to decompress the largest part.
 - `detectFormat` takes no `inflateRaw` option: it needs `DecompressionStream('deflate-raw')` to read a compressed
   `[Content_Types].xml`, and rejects without it.
 
