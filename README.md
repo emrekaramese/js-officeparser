@@ -382,16 +382,20 @@ import { inflateSync } from 'fflate'
 import { extract } from 'js-officeparser'
 
 const result = await extract(bytes, {
-  inflateRaw: (compressed, declaredSize) => inflateSync(compressed, { out: new Uint8Array(declaredSize) }),
+  inflateRaw: (compressed, declaredSize) => inflateSync(compressed, { out: new Uint8Array(declaredSize + 1) }),
 })
 ```
 
-- The function receives `(compressed, declaredSize, maxBytes)` and must not return more than `maxBytes` bytes.
+- The function receives `(compressed, declaredSize, maxBytes)` and must not decompress much more than `maxBytes`
+  bytes.
 - js-officeparser calls it only when the part's declared size is within the limits:
   `declaredSize ≤ maxBytes`, where `maxBytes` is the smaller of `maxEntryBytes` and what is left of `maxTotalBytes`.
-  The buffer allocated above therefore stays within your limits, and fflate never writes past its end.
-- A result whose length differs from `declaredSize` makes the part corrupt. An error thrown by the function gives an
-  `INTERNAL` result, with the error as its `cause`.
+  The buffer allocated above therefore stays within your limits plus one byte, and fflate never writes past its end.
+- A result whose length differs from `declaredSize`, or is longer than `maxBytes`, makes the part corrupt. This is
+  why the buffer has one spare byte: fflate stops without an error when its buffer is full, so with a buffer of
+  exactly `declaredSize` bytes a part that holds more data than its header declares would come back cut to the
+  declared size and be read as sound.
+- An error thrown by the function gives an `INTERNAL` result, with the error as its `cause`.
 - When the option is given, it is used for every compressed part, even where `DecompressionStream` exists.
 - A call cannot be interrupted. With a `signal`, js-officeparser checks it right before and right after each call, so
   a timeout can take effect up to one call late: the time your function takes to decompress the largest part.

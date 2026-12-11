@@ -1,0 +1,72 @@
+import { readFileSync } from 'node:fs'
+import { inflateSync } from 'fflate'
+import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
+import { extract } from '../../src/index.ts'
+import { asSuccess, enc } from '../helpers/common.ts'
+import { buildFiles, shape } from '../helpers/pptx.ts'
+import { rawZip } from '../helpers/raw-zip.ts'
+
+const README = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+
+/** The first ```js block of the README section headed `heading`. */
+function codeBlock(heading: string): string {
+  const section = README.split(/^## /m).find((s) => s.startsWith(heading))
+  const block = section?.match(/^```js\n([\s\S]*?)^```$/m)?.[1]
+  if (block === undefined) throw new Error(`no js code block under "## ${heading}"`)
+  return block
+}
+
+/**
+ * The README's fflate recipe for runtimes without DecompressionStream: the function its example passes as
+ * `inflateRaw`, evaluated as written, with fflate's inflateSync in scope.
+ */
+function readmeInflateRaw(): NonNullable<ExtractOptions['inflateRaw']> {
+  const code = codeBlock('Runtimes without DecompressionStream')
+  expect(code).toContain("import { inflateSync } from 'fflate'")
+  const expression = code.match(/^\s*inflateRaw: (.+),$/m)?.[1]
+  if (expression === undefined) throw new Error('the recipe passes no inflateRaw')
+  return new Function('inflateSync', `return (${expression})`)(inflateSync)
+}
+
+const SLIDE = 'ppt/slides/slide1.xml'
+
+/** `result` without its warning messages, which word the same size problem differently on the two paths. */
+function outcome(result: ExtractResult) {
+  return { ...result, warnings: result.warnings.map(({ message: _, ...warning }) => warning) }
+}
+
+/**
+ * A one-slide "Hello" deck, every part deflated, whose slide part inflates to `extra` more bytes than its headers
+ * declare (a trailing XML comment), or fewer when `extra` is negative (the declared size is larger).
+ */
+function deckWithSlideSizeOff(extra: number): Uint8Array {
+  const files = buildFiles({ slides: [{ shapes: shape.textBox(['Hello']) }] })
+  const entries = Object.entries(files).map(([name, content]) => {
+    const data = typeof content === 'string' ? enc(content) : content
+    if (name !== SLIDE || extra === 0) return { name, data, method: 8 }
+    if (extra < 0) return { name, data, method: 8, declaredSize: data.length - extra }
+    const padded = enc(`${new TextDecoder().decode(data)}<!--${'z'.repeat(extra - 7)}-->`)
+    return { name, data: padded, method: 8, declaredSize: data.length }
+  })
+  return rawZip(entries)
+}
+
+describe('README: the fflate inflateRaw recipe', () => {
+  it('reads a sound deck as DecompressionStream does', async () => {
+    const deck = deckWithSlideSizeOff(0)
+    const viaStream = asSuccess(await extract(deck))
+    expect(viaStream).toMatchObject({ status: 'ok', text: 'Hello' })
+    expect(await extract(deck, { inflateRaw: readmeInflateRaw() })).toEqual(viaStream)
+  })
+
+  it.each([
+    ['longer', 500],
+    ['shorter', -1],
+  ])('marks a part that inflates %s than its declared size corrupt, as DecompressionStream does', async (_, extra) => {
+    const deck = deckWithSlideSizeOff(extra)
+    const viaStream = asSuccess(await extract(deck))
+    expect(viaStream.status).toBe('partial')
+    expect(viaStream.warnings).toEqual([expect.objectContaining({ code: 'PART_SKIPPED', part: SLIDE })])
+    expect(outcome(await extract(deck, { inflateRaw: readmeInflateRaw() }))).toEqual(outcome(viaStream))
+  })
+})

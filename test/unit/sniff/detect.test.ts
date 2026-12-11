@@ -133,7 +133,7 @@ describe('detectFormat', () => {
     try {
       await expect(detectFormat(buildPptx({ slides: [] }))).rejects.toThrow(TypeError)
       // detectFormat takes no inflateRaw option (README): a working one passed with extract's options is not used.
-      const inflateRaw = (c: Uint8Array, size: number) => inflateSync(c, { out: new Uint8Array(size) })
+      const inflateRaw = (c: Uint8Array, size: number) => inflateSync(c, { out: new Uint8Array(size + 1) })
       await expect(detectFormat(buildPptx({ slides: [] }), { inflateRaw } as never)).rejects.toThrow(TypeError)
     } finally {
       vi.unstubAllGlobals()
