@@ -85,8 +85,8 @@ it('A4: never throws on mutated slide XML', async () => {
 // ── Generated decks ──
 // A deck is generated as a structure, then rendered to XML with a fresh token per text: 'v<n>' for visible content,
 // 'h<n>' for hidden content (on a hidden slide, or in a hidden shape, group or frame), so a block's text tells which
-// it is; SmartArt text is 'vS<n>' / 'hS<n>'. Footers are 'vF<k>' / 'hF<k>' with k in 0–1, so that they repeat. Date and slide-number placeholders and the
-// text boxes of notes slides say 'dropped': they are never read.
+// it is; SmartArt text is 'vS<n>' / 'hS<n>'. Footers are 'vF<k>' / 'hF<k>' with k in 0–1, so that they repeat. Date
+// and slide-number placeholders and the text boxes of notes slides say 'dropped': they are never read.
 
 /**
  * A paragraph or cell text: a token, a token and LONG (so that an output limit can fall inside one text), or text that

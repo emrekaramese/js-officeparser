@@ -45,9 +45,11 @@ export interface TableInput {
 }
 
 /**
- * - added: the block (or at least one of the blocks) is in the output.
+ * - added: the block (or at least one of the blocks) is in the output, and the output has not stopped.
  * - empty: its normalized text is empty (a table: every cell empty or null); nothing was added or charged.
- * - stopped: the output budget is full (truncate mode), now or earlier; the reader throws StopReading.
+ * - stopped: the output is cut (truncate mode), by this call or before it; the reader throws StopReading. The call
+ *   may still have placed something before the cut: a table cut at a row (addTable), or some or all of the blocks of
+ *   a fill, which may also have evicted the entries added after its slot to make room (see ResultBuilder.fill).
  */
 export type AddResult = 'added' | 'empty' | 'stopped'
 
