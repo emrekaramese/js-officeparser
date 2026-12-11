@@ -8,10 +8,11 @@ import { extract } from '../index'
 /** What the command reads and writes; src/cli.ts gives the Node streams and files, tests give fakes. */
 export interface CliIo {
   /**
-   * Writes `s` to stdout. A promise in return means stdout is backed up: runCli writes nothing more until it settles
-   * (src/cli.ts settles it once stdout drains, closes or fails).
+   * Writes `s` to stdout. False in return means stdout has failed: runCli writes nothing more (src/cli/stdout.ts
+   * reports the failure). A promise means stdout is backed up: runCli writes nothing more until it settles, and stops
+   * if it settles to false.
    */
-  stdout(s: string): void | Promise<void>
+  stdout(s: string): void | boolean | Promise<void> | Promise<boolean>
   stderr(s: string): void
   readFile(path: string): Promise<Uint8Array>
   readStdin(): Promise<Uint8Array>
@@ -99,10 +100,12 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
   return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
 }
 
-/** Writes `s` to stdout and, when stdout is backed up, waits until it can take more. */
-async function write(io: CliIo, s: string): Promise<void> {
-  const backedUp = io.stdout(s)
-  if (backedUp !== undefined) await backedUp
+/**
+ * Writes `s` to stdout and, when stdout is backed up, waits until it can take more. False once stdout has failed: the
+ * rest of the output is dropped.
+ */
+async function write(io: CliIo, s: string): Promise<boolean> {
+  return (await io.stdout(s)) !== false
 }
 
 /**
@@ -160,31 +163,36 @@ function parse(argv: readonly string[]): Command | string {
 }
 
 /**
- * --json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece: each
- * top-level field, and each block on its own. The JSON is not bounded by the output limits, because every block
- * repeats its path and source: a small deck inside every default limit can give more JSON than an engine can hold in
- * one string. Each piece waits while stdout is backed up, so the memory used stays about one block, not the result.
+ * --json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece. The JSON
+ * is not bounded by the output limits, because every block repeats its path and source: a small deck inside every
+ * default limit can give more JSON than an engine can hold in one string. Each piece waits while stdout is backed up,
+ * so the memory used stays about one block, not the result. Once stdout has failed, nothing more is serialized.
  */
 async function printJson(result: ExtractResult, io: CliIo): Promise<void> {
+  for (const piece of jsonPieces(result)) if (!(await write(io, piece))) return
+}
+
+/** The JSON of `result` (see printJson), made one piece at a time: each top-level field, and each block on its own. */
+function* jsonPieces(result: ExtractResult): Generator<string, void, undefined> {
   let separator = '{\n  '
   for (const [key, value] of Object.entries(result)) {
     if (key === 'blocks' && Array.isArray(value) && value.length > 0) {
-      await write(io, `${separator}"blocks": [`)
+      yield `${separator}"blocks": [`
       let itemSeparator = '\n    '
       for (const block of value) {
-        await write(io, `${itemSeparator}${indent(JSON.stringify(block, null, 2), '    ')}`)
+        yield `${itemSeparator}${indent(JSON.stringify(block, null, 2), '    ')}`
         itemSeparator = ',\n    '
       }
-      await write(io, '\n  ]')
+      yield '\n  ]'
     } else {
       // JSON.stringify leaves out a field whose value has no JSON form, such as undefined.
       const json: string | undefined = JSON.stringify(value, null, 2)
       if (json === undefined) continue
-      await write(io, `${separator}${JSON.stringify(key)}: ${indent(json, '  ')}`)
+      yield `${separator}${JSON.stringify(key)}: ${indent(json, '  ')}`
     }
     separator = ',\n  '
   }
-  await write(io, separator === '{\n  ' ? '{}\n' : '\n}\n')
+  yield separator === '{\n  ' ? '{}\n' : '\n}\n'
 }
 
 /**
@@ -195,7 +203,10 @@ function indent(json: string, pad: string): string {
   return json.replaceAll('\n', `\n${pad}`)
 }
 
-/** Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. */
+/**
+ * Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. The text
+ * is a single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow.
+ */
 async function printText(result: ExtractResult, io: CliIo): Promise<void> {
   if (result.status === 'error') {
     io.stderr(`error: ${result.error.code}: ${oneLine(result.error.message)}\n`)
