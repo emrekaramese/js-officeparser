@@ -254,7 +254,7 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   },
   "metadata": { "title": "Q3 review", "author": "Jane Doe", "application": "Microsoft Office PowerPoint", "slides": 2 },
   "warnings": [],
-  "version": 1
+  "version": 2
 }
 ```
 

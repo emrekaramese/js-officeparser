@@ -16,6 +16,10 @@
   block, a space in the text of a table row.
 - XML line ends are normalized as XML 1.0 requires: a CRLF or CR written in text is one line break, and a CRLF written
   in an attribute value is one space instead of two.
+- A part whose root element is in a namespace its own `mc:Ignorable` names is no longer read as empty: a main part
+  gives `CORRUPT` and any other part `PART_SKIPPED`.
+- Leading whitespace in a document property no longer counts towards the 65,536-character limit of a metadata field.
+- The warning about more than 1,000 skipped parts writes the number as "1,000".
 
 ## 2.0.0
 

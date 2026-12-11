@@ -370,7 +370,7 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
     expect(r.warnings[0]?.part).toBe(`ppt/diagrams/${'x'.repeat(1011)}…`)
     expect(r.warnings[1000]).toEqual({
       code: 'PART_SKIPPED',
-      message: 'More parts could not be read and were skipped; only the first 1000 are named',
+      message: 'More parts could not be read and were skipped; only the first 1,000 are named',
     })
     expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
     expect(kept).toBeLessThan(6 * MiB)

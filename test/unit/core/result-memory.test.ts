@@ -126,6 +126,6 @@ it('thousands of distinct skipped parts with long names: the first 1,000 are nam
   expect(r.status).toBe('partial')
   expect(r.warnings.slice(0, 1000).map((w) => w.part)).toEqual(names.slice(0, 1000).map((n) => `${n.slice(0, 1024)}…`))
   expect(r.warnings.slice(1000)).toEqual([
-    { code: 'PART_SKIPPED', message: 'More parts could not be read and were skipped; only the first 1000 are named' },
+    { code: 'PART_SKIPPED', message: 'More parts could not be read and were skipped; only the first 1,000 are named' },
   ])
 })

@@ -163,6 +163,8 @@ class PropsReader implements XmlHandler {
   private readonly buffer = new StringJoiner()
   /** Whether the field being read reached MAX_FIELD_CHARS: the rest of its text is dropped. */
   private full = false
+  /** Whether the field being read has had a character that is not white space: the blanks before it are dropped. */
+  private started = false
 
   constructor(fieldOf: (name: XmlName) => Field | undefined) {
     this.fieldOf = fieldOf
@@ -180,12 +182,21 @@ class PropsReader implements XmlHandler {
       this.values.set(this.field, this.buffer.take())
       this.field = undefined
       this.full = false
+      this.started = false
     }
     this.depth--
   }
 
-  text(text: string): void {
+  text(event: string): void {
     if (this.field === undefined || this.full) return
+    // White space before the first other character is neither counted towards the cap nor kept (the value is trimmed
+    // anyway, with the same definition of white space).
+    let text = event
+    if (!this.started) {
+      text = event.trimStart()
+      if (text === '') return
+      this.started = true
+    }
     const room = MAX_FIELD_CHARS - this.buffer.length
     if (text.length <= room) {
       // A whole event already owns its memory (parseXml detaches what it delivers).

@@ -270,7 +270,8 @@ class PartReader implements TokenSink {
       } else {
         role = SKIP
       }
-    } else if (ignorable.has(name.ns)) {
+    } else if (parent !== undefined && ignorable.has(name.ns)) {
+      // Never the root: a root skipped as ignorable would read as an empty part, and the readers' root checks would not run.
       role = SKIP
     } else if (isMc(name, 'AlternateContent')) {
       role = ALTERNATES

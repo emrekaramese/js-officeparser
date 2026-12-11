@@ -334,7 +334,20 @@ describe('warnings quote what the document names only clipped (spec §9: a small
   })
 })
 
+const IGNORABLE_ROOT = (local: string) =>
+  `<x:${local} xmlns:x="urn:example:x" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x"><x:cSld/></x:${local}>`
 describe('root elements', () => {
+  it('a slide whose root is ignorable is skipped, not read as empty (D06)', async () => {
+    const r = await readDeck({
+      slides: [{ shapes: shape.textBox(['Merhaba']) }],
+      extra: { 'ppt/slides/slide1.xml': IGNORABLE_ROOT('sld') },
+    })
+    expect(r).toMatchObject({ status: 'partial', warnings: [{ code: 'PART_SKIPPED', part: 'ppt/slides/slide1.xml' }] })
+  })
+  it('a main part whose root is ignorable is CORRUPT (D06)', async () => {
+    const r = await readDeck({ slides: [], extra: { 'ppt/presentation.xml': IGNORABLE_ROOT('presentation') } })
+    expect(r).toMatchObject({ status: 'error', error: { code: 'CORRUPT', part: 'ppt/presentation.xml' } })
+  })
   const PML = 'http://schemas.openxmlformats.org/presentationml/2006/main'
   const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
   /** `xml` with the Transitional PresentationML, DrawingML and relationship namespaces swapped for Strict ones. */

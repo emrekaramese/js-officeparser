@@ -112,6 +112,12 @@ it('sends text joined from many pieces in consecutive pieces of 16 Ki characters
   expect(pieces.join('')).toBe(`${'a<'.repeat(50_000)}b`)
 })
 
+it('never skips the root element as ignorable (D06)', async () => {
+  expect(
+    await run(`<z:root xmlns:z="urn:zz" ${MC} mc:Ignorable="z"><z:b>gone</z:b><p:c ${P}>kept</p:c></z:root>`),
+  ).toBe('+urn:zz:root +p:c "kept" -c -root')
+})
+
 describe('namespace table', () => {
   it('maps Transitional and Strict URIs to one key and leaves unknown URIs as they are', () => {
     expect(canonicalNs('http://schemas.openxmlformats.org/drawingml/2006/main')).toBe(NS.a)

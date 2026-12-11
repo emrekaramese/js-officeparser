@@ -125,6 +125,17 @@ it('relKind uses the last path segment (Transitional, Strict, Microsoft)', () =>
   expect(relKind('http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument')).toBe('officeDocument')
   expect(relKind('http://schemas.microsoft.com/office/2007/relationships/diagramDrawing')).toBe('diagramDrawing')
 })
+it('does not count leading whitespace towards the metadata field cap (D14)', async () => {
+  const core =
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"' +
+    ' xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    `<dc:title>${' '.repeat(70_000)}Başlık</dc:title>` +
+    `<dc:subject>${'\n'.repeat(70_000)}${'s'.repeat(65_536)}x</dc:subject>` +
+    '</cp:coreProperties>'
+  const metadata = await readMetadata(await openPackage(...(await zipOf({ 'docProps/core.xml': core }))))
+  expect(metadata.title).toBe('Başlık')
+  expect(metadata.subject === 's'.repeat(65_536)).toBe(true)
+})
 it('reads rels, content types and metadata; missing rels are empty', async () => {
   const pkg = await openPackage(
     ...(await zipOf({

@@ -116,6 +116,7 @@ const MAX_PATH_ELEMENT = 200
 const MAX_PART = 1024
 
 /** The most PART_SKIPPED warnings that name a part (see skipPart). */
+// The warning past this bound writes the number as "1,000" (keep the two in step).
 const MAX_SKIPPED = 1000
 
 /** A placeholder: an ordered place in the output, filled once. */
@@ -432,7 +433,7 @@ export class ResultBuilder implements BlockSink {
       this.#skippedMore = true
       this.#warnings.push({
         code: 'PART_SKIPPED',
-        message: `More parts could not be read and were skipped; only the first ${MAX_SKIPPED} are named`,
+        message: `More parts could not be read and were skipped; only the first 1,000 are named`,
       })
       return
     }
