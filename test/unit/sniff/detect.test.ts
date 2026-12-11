@@ -1,3 +1,4 @@
+import { DocError } from '../../../src/api/errors.ts'
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { detectFormat } from '../../../src/index.ts'
 import { type ByteSource, toSource } from '../../../src/io/source.ts'
@@ -5,7 +6,8 @@ import { detect } from '../../../src/sniff/detect.ts'
 import { sniffMagic } from '../../../src/sniff/magic.ts'
 import { cfb, fib } from '../../helpers/cfb.ts'
 import { ctFor, ctx, DOCX_MAIN, enc, MANIFEST_ENCRYPTED, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
-import { buildPptx, PKG_RELS, PRES_EMPTY } from '../../helpers/pptx.ts'
+import { buildPptx, CT_PPTX, PKG_RELS, PRES_EMPTY } from '../../helpers/pptx.ts'
+import { rawZip } from '../../helpers/raw-zip.ts'
 import { zip } from '../../helpers/zip.ts'
 
 const PPTX_MAIN = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
@@ -17,6 +19,13 @@ const officeDocumentRels = (target: string) =>
   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
   `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${target}"/>` +
   '</Relationships>'
+/** A pptx whose `_rels/.rels` has a local header naming another entry: a structural ZIP problem of that entry. */
+const brokenRelsHeader = () =>
+  rawZip([
+    { name: '[Content_Types].xml', data: enc(CT_PPTX) },
+    { name: '_rels/.rels', data: enc(PKG_RELS), localName: '_rels/.relz' },
+    { name: 'ppt/presentation.xml', data: enc(PRES_EMPTY) },
+  ])
 
 describe('detectFormat', () => {
   it.each([
@@ -94,6 +103,8 @@ describe('detectFormat', () => {
     await expect(detect(await toSource(deep, 1e9), ctx(), true)).rejects.toMatchObject({
       code: 'LIMIT_EXCEEDED',
       limit: 'maxXmlDepth',
+      part: '[Content_Types].xml',
+      format: 'zip', // the container is known
     })
     expect(await detectFormat(deep)).toBe('zip')
   })
@@ -312,14 +323,97 @@ describe('detect', () => {
     expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
   })
 
-  it('rethrows package relationship errors that are not skippable', async () => {
+  it('rethrows package relationship errors that are not skippable, naming the declared format', async () => {
     const tooDeep = buildPptx({ slides: [], extra: { '_rels/.rels': deepXml('Relationships') } })
-    await expect(detectBytes(tooDeep)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' })
+    await expect(detectBytes(tooDeep)).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxXmlDepth',
+      part: '_rels/.rels',
+      format: 'pptx',
+    })
     const tooBig = buildPptx({ slides: [], extra: { '_rels/.rels': `${PKG_RELS}${' '.repeat(5000)}` } })
     await expect(detectBytes(tooBig, true, { limits: { maxEntryBytes: 4096 } })).rejects.toMatchObject({
       code: 'LIMIT_EXCEEDED',
       limit: 'maxEntryBytes',
+      part: '_rels/.rels',
+      format: 'pptx',
     })
+    await expect(detectBytes(tooBig, true, { limits: { maxTotalBytes: 4096 } })).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxTotalBytes',
+      part: '_rels/.rels',
+      format: 'pptx',
+    })
+    // A structural ZIP problem keeps its format.
+    await expect(detectBytes(brokenRelsHeader())).rejects.toMatchObject({
+      code: 'CORRUPT',
+      part: '_rels/.rels',
+      format: 'zip',
+    })
+  })
+
+  it('reads the package relationships only for extract, so detectFormat reads only what spec §6 lists', async () => {
+    const tooDeep = buildPptx({ slides: [], extra: { '_rels/.rels': deepXml('Relationships') } })
+    expect(await detectFormat(tooDeep)).toBe('pptx')
+    const tooBig = buildPptx({ slides: [], extra: { '_rels/.rels': `${PKG_RELS}${' '.repeat(5000)}` } })
+    expect(await detectFormat(tooBig, { limits: { maxEntryBytes: 4096 } })).toBe('pptx')
+    expect(await detectFormat(brokenRelsHeader())).toBe('pptx')
+    // Without the relationships, the main part is the one [Content_Types].xml declares.
+    expect(await detectBytes(tooDeep, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/presentation.xml' })
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      `<Override PartName="/ppt/a.xml" ContentType="${PPTX_MAIN}"/>` +
+      `<Override PartName="/ppt/b.xml" ContentType="${PPTX_MAIN}"/>` +
+      '</Types>'
+    const twoMains = zip({
+      '[Content_Types].xml': ct,
+      'ppt/a.xml': PRES_EMPTY,
+      'ppt/b.xml': PRES_EMPTY,
+      '_rels/.rels': officeDocumentRels('/ppt/b.xml'),
+    })
+    expect(await detectBytes(twoMains, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/a.xml' })
+    expect(await detectBytes(twoMains, true)).toMatchObject({ format: 'pptx', mainPart: 'ppt/b.xml' })
+  })
+
+  it('names the most specific format known in a DocError that has none', async () => {
+    // [Content_Types].xml and mimetype are read when only the container is known.
+    const pptx = buildPptx({ slides: [] })
+    for (const limit of ['maxEntryBytes', 'maxTotalBytes'] as const)
+      await expect(detectBytes(pptx, true, { limits: { [limit]: 100 } })).rejects.toMatchObject({
+        code: 'LIMIT_EXCEEDED',
+        limit,
+        part: '[Content_Types].xml',
+        format: 'zip',
+      })
+    const odt = zip(
+      { mimetype: ODT, 'META-INF/manifest.xml': `${MANIFEST_ENCRYPTED}${' '.repeat(5000)}` },
+      { level: 0 },
+    )
+    for (const limit of ['maxEntryBytes', 'maxTotalBytes'] as const)
+      await expect(detectBytes(odt, true, { limits: { [limit]: 10 } })).rejects.toMatchObject({
+        code: 'LIMIT_EXCEEDED',
+        limit,
+        part: 'mimetype',
+        format: 'zip',
+      })
+    // The manifest is read once the mimetype has named the format.
+    for (const limit of ['maxEntryBytes', 'maxTotalBytes'] as const)
+      await expect(detectBytes(odt, true, { limits: { [limit]: 4096 } })).rejects.toMatchObject({
+        code: 'LIMIT_EXCEEDED',
+        limit,
+        part: 'META-INF/manifest.xml',
+        format: 'odt',
+      })
+    // The rest of the error is kept: a DocError the inflateRaw hook throws stands for any such error.
+    const cause = new Error('inner')
+    const inflateRaw = () => {
+      throw new DocError('LIMIT_EXCEEDED', 'boom', { part: 'p', limit: 'maxEntryBytes', cause })
+    }
+    const err = await detectBytes(pptx, true, { inflateRaw }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DocError)
+    expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', message: 'boom', part: 'p', limit: 'maxEntryBytes' })
+    expect(err).toMatchObject({ format: 'zip' })
+    expect((err as DocError).cause).toBe(cause)
   })
 
   it.each([
@@ -357,7 +451,12 @@ describe('detect', () => {
     expect(await detectBytes(encrypted, false)).toEqual({ format: 'odt', encrypted: false })
     expect(await detectFormat(encrypted)).toBe('odt')
     const deep = zip({ mimetype: ODT, 'META-INF/manifest.xml': deepXml('m') })
-    await expect(detectBytes(deep)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' })
+    await expect(detectBytes(deep)).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxXmlDepth',
+      part: 'META-INF/manifest.xml',
+      format: 'odt', // named by the mimetype
+    })
     expect(await detectBytes(deep, false)).toEqual({ format: 'odt', encrypted: false })
     expect(await detectFormat(deep)).toBe('odt')
   })

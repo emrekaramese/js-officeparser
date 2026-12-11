@@ -1,4 +1,5 @@
-import type { DetectedFormat } from '../api/types'
+import { DocError } from '../api/errors'
+import type { DetectedFormat, Limits } from '../api/types'
 import type { Ctx } from '../core/context'
 import { isSkippable } from '../core/part-policy'
 import type { ByteSource } from '../io/source'
@@ -21,7 +22,11 @@ export interface Detection {
   readonly encrypted: boolean
   /** The package of an OOXML file (docx, xlsx, pptx, xlsb). */
   readonly pkg?: OpcPackage
-  /** The main part of an OOXML file: its stored entry name, or the declared name when the archive lacks it. */
+  /**
+   * The main part of an OOXML file: its stored entry name, or the declared name when the archive lacks it. Only a
+   * detection with `checkEncryption` (extract's) consults the package's officeDocument relationship; otherwise it is
+   * the main part `[Content_Types].xml` declares, or the one at the standard path.
+   */
   readonly mainPart?: string
 }
 
@@ -94,18 +99,24 @@ const mimetypeDecoder = new TextDecoder()
  *   names one; else 'zip';
  * - a compound file is classified by the names under its root storage (see classifyCfb).
  *
- * Password checks of doc, xls, ppt and ODF files are made only with `checkEncryption`: extract asks for them,
- * detectFormat does not, so it never reads the ODF manifest. A secondary part (package relationships, `mimetype`,
- * the manifest) that cannot be read for a skippable reason (see isSkippable) counts as missing.
+ * `checkEncryption` is true for extract and false for detectFormat. With it, the password checks of doc, xls, ppt and
+ * ODF files are made (the ODF manifest is read), and the main part of an OOXML file is taken from the package's
+ * officeDocument relationship when that names a declared main part. Without it, only what spec §6 lists for
+ * detectFormat is read: the central directory, `[Content_Types].xml` and, when needed, `mimetype`; the main part is
+ * then the declared one. A secondary part (package relationships, `mimetype`, the manifest) that cannot be read for a
+ * skippable reason (see isSkippable) counts as missing.
  *
  * Rejects with the DocError of a structural problem (a broken ZIP archive or compound file, `[Content_Types].xml`
- * over a security limit, …); errors that are not document problems (input read errors, aborts) pass through.
+ * over a security limit, …); errors that are not document problems (input read errors, aborts) pass through. A
+ * DocError found once the container is known names the most specific format known by then (spec §5.3): 'zip' or
+ * 'cfb' for the container, else the format `[Content_Types].xml` or `mimetype` has named. One that already names a
+ * format keeps it, so a structural ZIP problem stays 'zip'.
  */
 export async function detect(source: ByteSource, ctx: Ctx, checkEncryption: boolean): Promise<Detection> {
   const kind = await readMagic(source)
   switch (kind) {
     case 'zip':
-      return detectZip(await readZip(source, ctx), ctx, checkEncryption)
+      return knownAs('zip', async () => detectZip(await readZip(source, ctx), ctx, checkEncryption))
     case 'cfb': {
       const { format, encrypted } = await classifyCfb(await openCfb(source, ctx), checkEncryption)
       return { format, encrypted }
@@ -119,16 +130,38 @@ async function detectZip(zip: ZipArchive, ctx: Ctx, checkEncryption: boolean): P
   const pkg = await openPackage(zip, ctx)
   const declared = declaredMain(pkg)
   if (declared !== undefined) {
-    const mainPart = (await startPart(pkg, declared.format)) ?? declared.part
-    return { format: declared.format, encrypted: false, pkg, mainPart }
+    const { format, part } = declared
+    // detectFormat reads only what spec §6 lists, and has no use for the main part: the relationships are for extract.
+    const mainPart = checkEncryption ? ((await knownAs(format, () => startPart(pkg, format))) ?? part) : part
+    return { format, encrypted: false, pkg, mainPart }
   }
   for (const [path, format] of STANDARD_PATHS) {
     const entry = zip.get(path)
     if (entry !== undefined) return { format, encrypted: false, pkg, mainPart: entry.name }
   }
   const odf = await odfFormat(zip, ctx)
-  if (odf !== undefined) return { format: odf, encrypted: checkEncryption && (await isOdfEncrypted(zip, ctx)) }
+  if (odf !== undefined)
+    return { format: odf, encrypted: checkEncryption && (await knownAs(odf, () => isOdfEncrypted(zip, ctx))) }
   return { format: 'zip', encrypted: false }
+}
+
+/**
+ * Runs a step of detection taken once the file is known to be `format`. A DocError it rejects with that names no
+ * format (an XML or byte-budget limit, say) is rethrown naming `format`, with its code, message, part, limit and
+ * cause, so the failure is reported with the most specific format known (spec §5.3). Other errors, and a DocError
+ * that names a format, pass through unchanged.
+ */
+async function knownAs<T>(format: DetectedFormat, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step()
+  } catch (err) {
+    if (!(err instanceof DocError) || err.format !== undefined) throw err
+    const details: { part?: string; limit?: keyof Limits; format: DetectedFormat; cause?: unknown } = { format }
+    if (err.part !== undefined) details.part = err.part
+    if (err.limit !== undefined) details.limit = err.limit
+    if ('cause' in err) details.cause = err.cause
+    throw new DocError(err.code, err.message, details)
+  }
 }
 
 function mainFormat(contentType: string | undefined): OoxmlFormat | undefined {
