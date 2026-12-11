@@ -164,18 +164,26 @@ export type TextKind = 'block' | 'cell'
  *
  * A buffer can take in another (absorb) without reading its text again: a text joined from buffers nested to any
  * depth (OMML structures) costs one pass over its characters.
+ *
+ * A marker (appendMarker) is a string of characters no document text holds, that the owner of the text replaces once
+ * it is taken (an OMML separator, which a later property can change). It counts for nothing, and the characters not
+ * kept next to it are held as they would be at an edge, uncounted, so that whatever replaces it joins them as it
+ * would have joined the raw text. The output length is then a lower bound: a text is full only when no output can show
+ * it, and it holds at most its markers and the characters around them more than the bound above.
  */
 export class TextBuffer {
   readonly #max: number
   readonly #cell: boolean
-  /** The text held from the first kept character on (see #leadSpace). */
+  /** The text held from the first kept character or marker on (see #lead). */
   readonly #out = new StringJoiner()
   /**
-   * What is held before the first kept character, once one is: a space when it starts with one, then #leadBreaks line
-   * breaks (see #separate).
+   * The characters not kept before the first kept character or marker, once one is held and there are any: what #skip
+   * made of them (see the pending characters below, the arguments of #join), their line breaks as many as are held.
    */
-  #leadSpace = false
-  #leadBreaks = 0
+  #lead: [lf: boolean, breaks: number, blank: boolean, cr: boolean] | undefined = undefined
+  /** Whether what was held first is a marker, and whether what was held last is (see appendMarker). */
+  #firstMarker = false
+  #lastMarker = false
   /** The output length (see the class) of the text held, up to its last kept character. */
   #length = 0
   #full = false
@@ -244,6 +252,26 @@ export class TextBuffer {
   }
 
   /**
+   * Appends the marker `marker` (see the class), which counts for nothing: the characters not kept before it and
+   * after it are held as at an edge.
+   */
+  appendMarker(marker: string): void {
+    if (this.#full) return
+    this.#separate(true)
+    this.#out.append(marker)
+  }
+
+  /**
+   * Drops the text held, which no output can show where it is: the buffer is full and holds nothing, so that a buffer
+   * taking it in (absorb) is full too.
+   */
+  drop(): void {
+    this.take()
+    this.#started = true
+    this.#full = true
+  }
+
+  /**
    * Appends the text `b` holds as appending the text appended to `b` would, without reading it again: only the counts
    * at its edges are joined with this buffer's. Once that is past `max` (or `b` is full), this buffer is full, with all
    * of `b`'s text held. `b` is not to be used again.
@@ -251,10 +279,11 @@ export class TextBuffer {
   absorb(b: TextBuffer): void {
     if (this.#full) return
     if (b.#started) {
-      if (b.#leadSpace || b.#leadBreaks > 0) this.#join(!b.#leadSpace, b.#leadBreaks, b.#leadSpace, false)
-      this.#separate()
+      if (b.#lead) this.#join(...b.#lead)
+      this.#separate(b.#firstMarker)
       this.#out.absorb(b.#out)
       this.#length += b.#length
+      this.#lastMarker = b.#lastMarker
       if (b.#full || this.#length > this.#max) {
         this.#full = true
         return
@@ -266,9 +295,17 @@ export class TextBuffer {
   /** Returns the text held (see the class) and starts again empty. */
   take(): string {
     if (!this.#full) this.#out.append(this.#edge())
-    const text = `${this.#leadSpace ? ' ' : ''}${'\n'.repeat(this.#leadBreaks)}${this.#out.take()}`
-    this.#leadSpace = false
-    this.#leadBreaks = 0
+    let lead = ''
+    if (this.#lead) {
+      const [lf, breaks, blank] = this.#lead
+      // Before a marker, held as at an edge; before a kept character, a LF stays first and the rest is trimmed.
+      if (this.#firstMarker) lead = edge(...this.#lead)
+      else lead = `${(breaks > 0 ? !lf : blank) ? ' ' : ''}${'\n'.repeat(breaks)}`
+    }
+    const text = `${lead}${this.#out.take()}`
+    this.#lead = undefined
+    this.#firstMarker = false
+    this.#lastMarker = false
     this.#length = 0
     this.#full = false
     this.#started = false
@@ -317,14 +354,15 @@ export class TextBuffer {
     }
   }
 
-  /** A kept character comes: the characters not held yet are held before it (see the class). */
-  #separate(): void {
+  /** A kept character comes, or a marker: the characters not held yet are held before it (see the class). */
+  #separate(marker = false): void {
     if (this.#pending) {
       const breaks = this.#heldBreaks()
       if (!this.#started) {
-        // The edge before the first kept character, which is not counted: an edge is trimmed. A LF stays first.
-        this.#leadSpace = breaks > 0 ? !this.#firstLf : this.#blank
-        this.#leadBreaks = breaks
+        // The edge before the first kept character or marker, which is not counted: an edge is trimmed (see take).
+        this.#lead = [this.#firstLf, breaks, this.#blank, this.#cr]
+      } else if (marker || this.#lastMarker) {
+        this.#out.append(edge(this.#firstLf, breaks, this.#blank, this.#cr))
       } else if (breaks > 0) {
         this.#out.append('\n'.repeat(breaks))
         this.#length += this.#cell ? 1 : breaks
@@ -334,16 +372,17 @@ export class TextBuffer {
       }
       this.#clear()
     }
+    if (!this.#started) this.#firstMarker = marker
     this.#started = true
+    this.#lastMarker = marker
   }
 
   /** The characters not held yet, once nothing follows them (see the class): a CR stays last, a LF first. */
   #edge(): string {
     if (!this.#pending) return ''
-    const breaks = this.#heldBreaks()
-    if (breaks === 0) return this.#blank ? ' ' : SOFT_HYPHEN
-    const first = this.#started || this.#firstLf ? '' : ' '
-    return `${first}${'\n'.repeat(breaks - 1)}${this.#cr ? '\r' : '\n'}`
+    // After a kept character no LF can join a CR before them; after a marker one can.
+    const lf = this.#firstLf || (this.#started && !this.#lastMarker)
+    return edge(lf, this.#heldBreaks(), this.#blank, this.#cr)
   }
 
   /** The line breaks not held yet, as many as are held for them (see the class). */
@@ -358,6 +397,17 @@ export class TextBuffer {
     this.#blank = false
     this.#cr = false
   }
+}
+
+/**
+ * A run of characters that are not kept, held as at an edge of a text (see TextBuffer): its `breaks` line breaks, the
+ * last a CR when `cr`, after a space unless `lf` (it starts with a LF, or nothing it is joined after can end with a
+ * CR); with none, one space when `blank`, else one soft hyphen, which normalizing deletes but which keeps a CR before
+ * it and a LF after it two line breaks.
+ */
+function edge(lf: boolean, breaks: number, blank: boolean, cr: boolean): string {
+  if (breaks === 0) return blank ? ' ' : SOFT_HYPHEN
+  return `${lf ? '' : ' '}${'\n'.repeat(breaks - 1)}${cr ? '\r' : '\n'}`
 }
 
 function isLowSurrogate(c: number): boolean {
