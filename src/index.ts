@@ -1,7 +1,8 @@
 import { DocError, InputReadError } from './api/errors'
 import { assertInput, resolveOptions } from './api/options'
-import type { DetectedFormat, Input, Limits } from './api/types'
+import type { DetectedFormat, ExtractOptions, ExtractResult, Input, Limits } from './api/types'
 import { createCtx } from './core/context'
+import { type Readers, runExtract, runExtractText } from './core/run'
 import { toSource } from './io/source'
 import { detect } from './sniff/detect'
 import { type MagicKind, readMagic } from './sniff/magic'
@@ -33,6 +34,31 @@ export type {
   Warning,
 } from './api/types'
 export { EXTRACTOR_VERSION } from './api/version'
+
+/** The formats the root entry point reads. */
+const READERS: Readers = {}
+
+/**
+ * Extracts the text, blocks and metadata of a document (spec §6). A broken, encrypted, unsupported or oversized
+ * document, and an internal error, resolve to `status: 'error'`; it never rejects for those.
+ *
+ * It rejects only
+ * - with a TypeError for a wrong input or option (a RangeError for a negative or NaN limit);
+ * - with the caller's own read error when reading the input fails (a failing stream or Blob);
+ * - with `signal.reason` when the signal is aborted.
+ */
+export function extract(input: Input, options?: ExtractOptions): Promise<ExtractResult> {
+  return runExtract(input, options, READERS, 'js-officeparser')
+}
+
+/**
+ * Shortcut: the plain text of a successful result (ok, partial or empty); a failed one rejects with an ExtractError.
+ * It is lossy: the partial status, the truncation warning and the hidden content summary are dropped. Use extract
+ * when completeness matters. Rejects like extract otherwise.
+ */
+export function extractText(input: Input, options?: ExtractOptions): Promise<string> {
+  return runExtractText(input, options, READERS, 'js-officeparser')
+}
 
 /**
  * Recognises the format of a file from its content (spec §8.5); the file name plays no part. In a ZIP archive it

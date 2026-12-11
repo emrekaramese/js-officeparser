@@ -1,0 +1,291 @@
+import { DocError, ExtractError, InputReadError } from '../api/errors'
+import { assertInput, isUint8Array, resolveOptions } from '../api/options'
+import type {
+  Conversion,
+  Converter,
+  ConvertibleFormat,
+  DetectedFormat,
+  ExtractFailure,
+  ExtractResult,
+  OfficeFormat,
+} from '../api/types'
+import { EXTRACTOR_VERSION } from '../api/version'
+import { type ByteSource, toSource } from '../io/source'
+import { readMetadata } from '../opc/core-props'
+import type { OpcPackage } from '../opc/package'
+import { type Detection, detect } from '../sniff/detect'
+import { type Ctx, createCtx } from './context'
+import { ResultBuilder, StopReading } from './result'
+
+// One extract call (spec §5.1, §6, §6.1): input → detection → reader or converter → result, with every error mapped
+// by the throwing rule of spec §6.
+
+/** Reads the document whose main part is `mainPart` into `out`. May throw StopReading once the output is full. */
+export type FormatReader = (pkg: OpcPackage, mainPart: string, out: ResultBuilder) => Promise<void>
+
+/** The readers an entry point bundles; a format without one is not read by that entry point. */
+export type Readers = Readonly<Partial<Record<OfficeFormat, FormatReader>>>
+
+/** The package entry point a call came through; it words the UNSUPPORTED_FORMAT messages. */
+export type EntryName = 'js-officeparser' | 'js-officeparser/pptx'
+
+/** The format a converter turns each convertible format into (spec §6.1). */
+export const NATURAL_TARGET: Readonly<Record<ConvertibleFormat, OfficeFormat>> = Object.freeze({
+  doc: 'docx',
+  rtf: 'docx',
+  odt: 'docx',
+  xls: 'xlsx',
+  xlsb: 'xlsx',
+  ods: 'xlsx',
+  ppt: 'pptx',
+  odp: 'pptx',
+})
+
+const ROOT: EntryName = 'js-officeparser'
+
+/** The pre-release that brings each format still missing from the root entry point. */
+const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({
+  docx: '2.0.0-alpha.1',
+  xlsx: '2.0.0-alpha.2',
+})
+
+const INTERNAL_MESSAGE =
+  'Internal error in js-officeparser; please report it at https://github.com/emrekaramese/js-officeparser/issues: '
+
+type FailureError = ExtractFailure['error']
+
+/**
+ * Extracts the text of `input` (spec §6). Rejects only with a TypeError or RangeError for a wrong input or option,
+ * with the caller's own error when reading the input fails, and with `signal.reason` once the signal is aborted;
+ * every other problem, a bug included, resolves to a failed result.
+ */
+export async function runExtract(
+  input: unknown,
+  options: unknown,
+  readers: Readers,
+  entry: EntryName,
+): Promise<ExtractResult> {
+  assertInput(input)
+  const opts = resolveOptions(options)
+  const ctx = createCtx(opts)
+  // An aborted signal rejects before the input is touched.
+  ctx.scheduler.check()
+  const run = new Run(ctx, readers, entry)
+  try {
+    const source = await toSource(input, opts.limits.maxInputBytes, opts.signal)
+    return await run.read(source)
+  } catch (err) {
+    // After an abort, whatever failed reports the abort: the converter's own AbortError, a stream error, ….
+    if (opts.signal?.aborted) throw opts.signal.reason
+    // A transport problem, not a document problem: the caller gets its own error back.
+    if (err instanceof InputReadError) throw err.original
+    return run.failed(err)
+  }
+}
+
+/** runExtract for extractText: the text of a successful result; a failed result rejects with an ExtractError. */
+export async function runExtractText(
+  input: unknown,
+  options: unknown,
+  readers: Readers,
+  entry: EntryName,
+): Promise<string> {
+  const result = await runExtract(input, options, readers, entry)
+  if (result.status === 'error') throw new ExtractError(result)
+  return result.text
+}
+
+/** The state of one call that its failed result depends on. */
+class Run {
+  readonly #ctx: Ctx
+  readonly #readers: Readers
+  readonly #entry: EntryName
+  /** The format detected last: the input's, then the converted file's. Undefined before the first detection. */
+  #format: DetectedFormat | undefined = undefined
+  /** Set once the converter returned a file or threw; every later result carries it (spec §6.1). */
+  #conversion: Conversion | undefined = undefined
+
+  constructor(ctx: Ctx, readers: Readers, entry: EntryName) {
+    this.#ctx = ctx
+    this.#readers = readers
+    this.#entry = entry
+  }
+
+  /** Detects the input and reads it, converts it, or tells why it cannot. */
+  async read(source: ByteSource): Promise<ExtractResult> {
+    const detection = await detect(source, this.#ctx, true)
+    const { format } = detection
+    this.#format = format
+    // An encrypted file never goes to the converter (spec §6.1).
+    if (detection.encrypted) return this.#fail(format, 'ENCRYPTED', 'The document is password-protected.')
+    if (isOffice(format)) return this.#readOffice(detection, format, this.#ctx)
+    if (isConvertible(format)) return this.#convert(source, format)
+    if (format === 'pdf')
+      return this.#fail(
+        format,
+        'UNSUPPORTED_FORMAT',
+        'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+      )
+    return this.#fail(format, 'UNSUPPORTED_FORMAT', 'Unrecognized file format.')
+  }
+
+  /**
+   * The failed result `err` becomes: a DocError keeps its code, message, part and limit (never its cause) and names
+   * its own format, else the format detected last; anything else is a bug (or a failing inflateRaw hook) and becomes
+   * INTERNAL with `err` as its hidden cause.
+   */
+  failed(err: unknown): ExtractFailure {
+    if (err instanceof DocError) {
+      const error: FailureError = { code: err.code, message: err.message }
+      if (err.part !== undefined) error.part = err.part
+      if (err.limit !== undefined) error.limit = err.limit
+      return this.#result(err.format ?? this.#format ?? 'unknown', error)
+    }
+    return this.#result(
+      this.#format ?? 'unknown',
+      withCause({ code: 'INTERNAL', message: INTERNAL_MESSAGE + messageOf(err) }, err),
+    )
+  }
+
+  /** Reads an OOXML file with the reader registered for `format`: metadata first, then the content. */
+  async #readOffice(detection: Detection, format: OfficeFormat, ctx: Ctx): Promise<ExtractResult> {
+    const reader = this.#readers[format]
+    if (reader === undefined) return this.#fail(format, 'UNSUPPORTED_FORMAT', this.#unreadable(format))
+    const { pkg, mainPart } = detection
+    if (pkg === undefined || mainPart === undefined) throw new Error(`The ${format} detection has no package`)
+    const out = new ResultBuilder(format, ctx.opts)
+    // Metadata is read before the content: once the output stops (spec §9) no part is read.
+    const metadata = await readMetadata(pkg)
+    try {
+      await reader(pkg, mainPart, out)
+    } catch (err) {
+      ctx.scheduler.check()
+      // The output budget is full: a normal end.
+      if (!(err instanceof StopReading)) throw err
+    }
+    return out.finish(metadata, this.#conversion)
+  }
+
+  /** Hands a convertible file to the converter, at most once, and reads what it returns (spec §6.1). */
+  async #convert(source: ByteSource, from: ConvertibleFormat): Promise<ExtractResult> {
+    const to = NATURAL_TARGET[from]
+    if (this.#readers[to] === undefined) {
+      const planned = this.#entry === ROOT ? PLANNED[to] : undefined
+      const hint = planned === undefined ? '' : ` ${upper(to)} support is planned for ${planned}.`
+      return this.#fail(
+        from,
+        'UNSUPPORTED_FORMAT',
+        `${upper(from)} files are converted to ${upper(to)}, which this entry point cannot read.${hint}`,
+      )
+    }
+    const { opts, limits, scheduler } = this.#ctx
+    // Read into a local: the hook is called as a plain function, never as a method of the options.
+    const convert = opts.convert
+    if (convert === undefined)
+      return this.#fail(
+        from,
+        'UNSUPPORTED_FORMAT',
+        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.0.0-alpha.3).`,
+      )
+    const file: Parameters<Converter>[0] = {
+      bytes: await source.read(0, source.size),
+      from,
+      to,
+      maxBytes: limits.maxInputBytes,
+    }
+    if (opts.signal !== undefined) file.signal = opts.signal
+    let output: unknown
+    try {
+      output = await convert(file)
+    } catch (err) {
+      // After an abort, the converter's failure (its own AbortError, say) reports the abort.
+      scheduler.check()
+      this.#conversion = { from, to }
+      const message = `The converter failed to convert the ${upper(from)} file.`
+      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, err))
+    }
+    // An abort while the converter ran rejects, whatever it returned.
+    scheduler.check()
+    if (output === null)
+      return this.#fail(from, 'UNSUPPORTED_FORMAT', `The converter could not convert the ${upper(from)} file.`)
+    this.#conversion = { from, to }
+    if (!isUint8Array(output)) {
+      const message = 'The converter returned neither a file nor null.'
+      const cause = new TypeError(`The converter must return a Uint8Array or null, got ${typeName(output)}`)
+      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
+    }
+    // The converted file is untrusted input: the same limits, detection and part policy, with a fresh byte budget.
+    const ctx = createCtx(opts)
+    const detection = await detect(await toSource(output, limits.maxInputBytes, opts.signal), ctx, true)
+    this.#format = detection.format
+    if (detection.format !== to)
+      return this.#fail(
+        from,
+        'CONVERSION_FAILED',
+        `The converter returned a file that is not ${upper(to)} (detected format: '${detection.format}').`,
+      )
+    return this.#readOffice(detection, to, ctx)
+  }
+
+  /** Why this entry point does not read a `format` file. */
+  #unreadable(format: OfficeFormat): string {
+    if (this.#entry !== ROOT)
+      return `This entry point (${this.#entry}) reads only ${upper(entryFormat(this.#entry))} files; the input is ${upper(format)}.`
+    const planned = PLANNED[format]
+    return planned === undefined
+      ? `This entry point cannot read ${upper(format)} files.`
+      : `${upper(format)} support is not available yet in this pre-release; it is planned for ${planned}.`
+  }
+
+  #fail(format: DetectedFormat, code: FailureError['code'], message: string): ExtractFailure {
+    return this.#result(format, { code, message })
+  }
+
+  #result(format: DetectedFormat, error: FailureError): ExtractFailure {
+    const result: ExtractFailure = {
+      status: 'error',
+      format,
+      error,
+      text: '',
+      blocks: [],
+      metadata: {},
+      warnings: [],
+      version: EXTRACTOR_VERSION,
+    }
+    if (this.#conversion !== undefined) result.conversion = this.#conversion
+    return result
+  }
+}
+
+const isOffice = (format: DetectedFormat): format is OfficeFormat =>
+  format === 'docx' || format === 'xlsx' || format === 'pptx'
+
+const isConvertible = (format: DetectedFormat): format is ConvertibleFormat => Object.hasOwn(NATURAL_TARGET, format)
+
+const upper = (format: string): string => format.toUpperCase()
+
+/** The one format a subpath entry point reads: the last segment of its name. */
+const entryFormat = (entry: EntryName): string => entry.slice(entry.lastIndexOf('/') + 1)
+
+/** Adds `cause` to `error` as a non-enumerable property, so it stays out of JSON and logs (spec §7). */
+function withCause(error: FailureError, cause: unknown): FailureError {
+  Object.defineProperty(error, 'cause', { value: cause, writable: true, configurable: true, enumerable: false })
+  return error
+}
+
+/** The message of a thrown value, for the INTERNAL message; never throws. */
+function messageOf(err: unknown): string {
+  try {
+    if (typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string')
+      return err.message
+    return String(err)
+  } catch {
+    return 'unknown error'
+  }
+}
+
+function typeName(value: unknown): string {
+  if (value === null) return 'null'
+  if (typeof value !== 'object') return typeof value
+  return Object.prototype.toString.call(value).slice(8, -1)
+}

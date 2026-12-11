@@ -1,0 +1,413 @@
+import { DocError } from '../../../src/api/errors.ts'
+import { resolveOptions } from '../../../src/api/options.ts'
+import type { Converter, ExtractResult } from '../../../src/api/types.ts'
+import { readSecondary } from '../../../src/core/part-policy.ts'
+import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
+import { type FormatReader, NATURAL_TARGET, runExtract, runExtractText } from '../../../src/core/run.ts'
+import { extract, extractText } from '../../../src/index.ts'
+import { cfb, currentUser, fib } from '../../helpers/cfb.ts'
+import { asFailure, enc, minimalDocx } from '../../helpers/common.ts'
+import { buildPptx } from '../../helpers/pptx.ts'
+
+const fake: FormatReader = async (_p, main, out) => {
+  out.add({
+    kind: 'paragraph',
+    text: main,
+    path: [],
+    source: { format: 'pptx', slide: 1, hidden: false, part: 'slide' },
+  })
+}
+
+const R = { pptx: fake }
+
+/** The smallest maxTotalBytes with which reading `input` does not fail with LIMIT_EXCEEDED. */
+async function leastBudget(input: Uint8Array): Promise<number> {
+  const fits = (r: ExtractResult) => r.status !== 'error' || r.error.code !== 'LIMIT_EXCEEDED'
+  let low = 0
+  let high = 1 << 20
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (fits(await runExtract(input, { limits: { maxTotalBytes: mid } }, R, 'js-officeparser'))) high = mid
+    else low = mid + 1
+  }
+  return low
+}
+
+it('reads registered formats', async () => {
+  const r = await runExtract(buildPptx({ slides: [{ shapes: '' }] }), {}, R, 'js-officeparser')
+  expect([r.status, r.text]).toEqual(['ok', 'ppt/presentation.xml'])
+})
+it('maps unregistered office formats to UNSUPPORTED_FORMAT with a version hint', async () => {
+  const r = await runExtract(minimalDocx(), {}, R, 'js-officeparser')
+  expect(r).toMatchObject({
+    status: 'error',
+    format: 'docx',
+    error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.0.0-alpha.1') },
+  })
+  expect(asFailure(await runExtract(minimalDocx(), {}, R, 'js-officeparser/pptx')).error).toMatchObject({
+    message: expect.stringContaining('reads only PPTX'),
+  })
+})
+it('throws programmer errors and rethrows I/O and abort errors unchanged', async () => {
+  await expect(runExtract('a.pptx', {}, R, 'js-officeparser')).rejects.toThrow(TypeError)
+  await expect(runExtract(new Uint8Array(1), { limits: { maxBlocks: -1 } }, R, 'js-officeparser')).rejects.toThrow(
+    RangeError,
+  )
+  const boom = new Error('reset')
+  let n = 0
+  const half = new ReadableStream({
+    pull(c) {
+      if (n++ === 0) c.enqueue(new Uint8Array(10))
+      else c.error(boom)
+    },
+  })
+  await expect(runExtract(half, {}, R, 'js-officeparser')).rejects.toBe(boom)
+  const reason = new Error('timeout')
+  await expect(
+    runExtract(buildPptx({ slides: [{ shapes: '' }] }), { signal: AbortSignal.abort(reason) }, R, 'js-officeparser'),
+  ).rejects.toBe(reason)
+  const pull = vi.fn() // aborted beforehand: the input is never read
+  await expect(
+    runExtract(
+      new ReadableStream({ pull }, { highWaterMark: 0 }),
+      { signal: AbortSignal.abort(reason) },
+      R,
+      'js-officeparser',
+    ),
+  ).rejects.toBe(reason)
+  expect(pull).not.toHaveBeenCalled()
+})
+it('a StopReading escaping the reader is a normal end', async () => {
+  const r = await runExtract(
+    buildPptx({ slides: [{ shapes: '' }] }),
+    {},
+    {
+      pptx: async (_p, m, out) => {
+        out.add({
+          kind: 'paragraph',
+          text: m,
+          path: [],
+          source: { format: 'pptx', slide: 1, hidden: false, part: 'slide' },
+        })
+        throw new StopReading()
+      },
+    },
+    'js-officeparser',
+  )
+  expect(r.status).toBe('ok')
+})
+it('turns reader bugs into INTERNAL with a hidden cause', async () => {
+  const bug = new RangeError('oops')
+  const r = await runExtract(
+    buildPptx({ slides: [{ shapes: '' }] }),
+    {},
+    {
+      pptx: async () => {
+        throw bug
+      },
+    },
+    'js-officeparser',
+  )
+  expect(r).toMatchObject({
+    status: 'error',
+    error: { code: 'INTERNAL', message: expect.stringContaining('please report it') },
+  })
+  expect(asFailure(r).error.cause).toBe(bug)
+  expect(Object.keys(asFailure(r).error)).not.toContain('cause') // non-enumerable: stays out of JSON and logs
+})
+it('maps document errors to their own format, else the detected one, and never carries their cause', async () => {
+  const pptx = buildPptx({ slides: [{ shapes: '' }] })
+  const throwing = (err: DocError) => ({
+    pptx: async () => {
+      throw err
+    },
+  })
+  const part = 'ppt/slides/slide1.xml'
+  const corrupt = asFailure(
+    await runExtract(
+      pptx,
+      {},
+      throwing(new DocError('CORRUPT', 'bad', { part, cause: new Error('x') })),
+      'js-officeparser',
+    ),
+  )
+  expect(corrupt).toMatchObject({ format: 'pptx', error: { code: 'CORRUPT', message: 'bad', part } })
+  expect('cause' in corrupt.error).toBe(false)
+  const zipError = new DocError('CORRUPT', 'overlap', { part, format: 'zip' })
+  expect(await runExtract(pptx, {}, throwing(zipError), 'js-officeparser')).toMatchObject({ format: 'zip' })
+  const limit = new DocError('LIMIT_EXCEEDED', 'too big', { limit: 'maxTotalBytes' })
+  expect(asFailure(await runExtract(pptx, {}, throwing(limit), 'js-officeparser')).error).toEqual({
+    code: 'LIMIT_EXCEEDED',
+    message: 'too big',
+    limit: 'maxTotalBytes',
+  })
+})
+it('A5: the result never reflects options or hooks', async () => {
+  const r = await runExtract(
+    buildPptx({ slides: [{ shapes: '' }] }),
+    { convert: async () => null, include: { hidden: true } },
+    R,
+    'js-officeparser',
+  )
+  expect(Object.keys(r).sort()).toEqual([
+    'blocks',
+    'format',
+    'hidden',
+    'metadata',
+    'stats',
+    'status',
+    'text',
+    'version',
+    'warnings',
+  ])
+})
+it('readSecondary rolls back skipped parts, treats StopReading as done, never skips ZIP-structural or limit errors', async () => {
+  const out = new ResultBuilder('pptx', resolveOptions({}))
+  const para = (text: string) => ({
+    kind: 'paragraph' as const,
+    text,
+    path: [],
+    source: { format: 'pptx' as const, slide: 1, hidden: false, part: 'slide' as const },
+  })
+  expect(
+    await readSecondary(out, 'p0', async () => {
+      out.add(para('kalır'))
+    }),
+  ).toBe(true)
+  expect(
+    await readSecondary(out, 'p1', async () => {
+      out.add(para('yarım'))
+      throw new DocError('CORRUPT', 'bad xml', { part: 'p1' })
+    }),
+  ).toBe(false)
+  expect(
+    await readSecondary(out, 'p4', async () => {
+      throw new StopReading()
+    }),
+  ).toBe(true)
+  await expect(
+    readSecondary(out, 'p2', async () => {
+      throw new DocError('CORRUPT', 'overlap', { part: 'p2', format: 'zip' })
+    }),
+  ).rejects.toMatchObject({ format: 'zip' })
+  await expect(
+    readSecondary(out, 'p3', async () => {
+      throw new DocError('LIMIT_EXCEEDED', 'x', { limit: 'maxEntryBytes' })
+    }),
+  ).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+  const s2 = new ResultBuilder('pptx', resolveOptions({ limits: { maxBlocks: 1 } }))
+  s2.add(para('a'))
+  s2.add(para('b'))
+  const fn = vi.fn(async () => {})
+  expect(await readSecondary(s2, 'pX', fn)).toBe(true)
+  expect(fn).not.toHaveBeenCalled() // once the output has stopped, no part is read
+  const r = out.finish({})
+  expect(r.text).toBe('kalır')
+  expect(r.warnings).toEqual([{ code: 'PART_SKIPPED', message: expect.stringContaining('bad xml'), part: 'p1' }])
+})
+it('readSecondary rejects with signal.reason once the signal is aborted, whatever the part threw', async () => {
+  const c = new AbortController()
+  const reason = new Error('timeout')
+  const out = new ResultBuilder('pptx', resolveOptions({ signal: c.signal }))
+  await expect(
+    readSecondary(out, 'p1', async () => {
+      c.abort(reason)
+      throw new DocError('CORRUPT', 'bad xml', { part: 'p1' })
+    }),
+  ).rejects.toBe(reason)
+  expect(out.finish({}).warnings).toEqual([])
+})
+it('maps pdf, encrypted and unknown inputs', async () => {
+  expect(asFailure(await runExtract(enc('%PDF-1.4'), {}, R, 'js-officeparser')).error).toMatchObject({
+    code: 'UNSUPPORTED_FORMAT',
+  })
+  expect(
+    await runExtract(
+      cfb({ EncryptionInfo: new Uint8Array(4), EncryptedPackage: new Uint8Array(4) }),
+      {},
+      R,
+      'js-officeparser',
+    ),
+  ).toMatchObject({ format: 'encrypted-ooxml', error: { code: 'ENCRYPTED' } })
+  expect(await runExtract(new Uint8Array([1, 2, 3]), {}, R, 'js-officeparser')).toMatchObject({
+    format: 'unknown',
+    error: { code: 'UNSUPPORTED_FORMAT', message: 'Unrecognized file format.' },
+  })
+})
+it('maps every convertible format to its natural target', () => {
+  expect(NATURAL_TARGET).toEqual({
+    doc: 'docx',
+    rtf: 'docx',
+    odt: 'docx',
+    xls: 'xlsx',
+    xlsb: 'xlsx',
+    ods: 'xlsx',
+    ppt: 'pptx',
+    odp: 'pptx',
+  })
+})
+describe('convert hook', () => {
+  const ppt = () => cfb({ 'PowerPoint Document': new Uint8Array(10), CurrentUser: currentUser(0xe391c05f) })
+  it('calls the converter once with the natural target and maxBytes', async () => {
+    const convert = vi.fn<Converter>(async () => buildPptx({ slides: [{ shapes: '' }] }))
+    const r = await runExtract(ppt(), { convert }, R, 'js-officeparser')
+    expect(convert).toHaveBeenCalledTimes(1)
+    expect(convert.mock.calls[0]?.[0]).toMatchObject({ from: 'ppt', to: 'pptx', maxBytes: 104857600 })
+    expect(r).toMatchObject({ status: 'ok', format: 'pptx', conversion: { from: 'ppt', to: 'pptx' } })
+  })
+  it('passes the original bytes, and the signal only when one is given', async () => {
+    const input = ppt()
+    const convert = vi.fn<Converter>(async () => null)
+    await runExtract(input, { convert }, R, 'js-officeparser')
+    const signal = new AbortController().signal
+    await runExtract(input, { convert, signal }, R, 'js-officeparser')
+    expect(convert.mock.calls[0]?.[0].bytes).toEqual(input)
+    expect(convert.mock.calls[0]?.[0]).not.toHaveProperty('signal')
+    expect(convert.mock.calls[1]?.[0].signal).toBe(signal)
+  })
+  it.each([
+    ['null', async () => null, { code: 'UNSUPPORTED_FORMAT' }, 'ppt'],
+    [
+      'throws',
+      async () => {
+        throw new Error('soffice died')
+      },
+      { code: 'CONVERSION_FAILED' },
+      'ppt',
+    ],
+    ['wrong format', async () => minimalDocx(), { code: 'CONVERSION_FAILED' }, 'ppt'],
+    ['corrupt output', async () => buildPptx({ slides: [{ shapes: '' }] }).subarray(0, 50), { code: 'CORRUPT' }, 'zip'],
+  ])('maps converter result: %s', async (_, convert, error, format) => {
+    const r = await runExtract(ppt(), { convert }, R, 'js-officeparser')
+    expect(r).toMatchObject({ status: 'error', format, error })
+    if (error.code === 'UNSUPPORTED_FORMAT') expect(r).not.toHaveProperty('conversion')
+    else expect(r).toMatchObject({ conversion: { from: 'ppt', to: 'pptx' } })
+  })
+  it('keeps the error the converter threw as a hidden cause', async () => {
+    const died = new Error('soffice died')
+    const r = asFailure(
+      await runExtract(
+        ppt(),
+        {
+          convert: async () => {
+            throw died
+          },
+        },
+        R,
+        'js-officeparser',
+      ),
+    )
+    expect(r.error.cause).toBe(died)
+    expect(Object.keys(r.error)).not.toContain('cause')
+    expect(JSON.stringify(r)).not.toContain('soffice died')
+  })
+  it('fails the conversion when the converter returns something other than bytes or null', async () => {
+    const convert = async () => undefined as unknown as null
+    const r = asFailure(await runExtract(ppt(), { convert }, R, 'js-officeparser'))
+    expect(r).toMatchObject({
+      format: 'ppt',
+      error: { code: 'CONVERSION_FAILED' },
+      conversion: { from: 'ppt', to: 'pptx' },
+    })
+    expect(r.error.cause).toBeInstanceOf(TypeError)
+  })
+  it('rejects converter output larger than maxInputBytes', async () => {
+    const input = ppt()
+    const convert = vi.fn<Converter>(async () => new Uint8Array(input.length + 1))
+    const r = await runExtract(input, { convert, limits: { maxInputBytes: input.length } }, R, 'js-officeparser')
+    expect(convert).toHaveBeenCalledTimes(1)
+    expect(convert.mock.calls[0]?.[0].maxBytes).toBe(input.length)
+    expect(r).toMatchObject({
+      status: 'error',
+      error: { code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' },
+      conversion: { from: 'ppt', to: 'pptx' },
+    })
+  })
+  it('reads the converted file with a fresh byte budget', async () => {
+    const input = ppt()
+    const pptx = buildPptx({ slides: [{ shapes: '' }] })
+    const cfbNeeds = await leastBudget(input)
+    const pptxNeeds = await leastBudget(pptx)
+    expect(Math.min(cfbNeeds, pptxNeeds)).toBeGreaterThan(0)
+    // A shared budget would need the sum of both.
+    const maxTotalBytes = Math.max(cfbNeeds, pptxNeeds)
+    const r = await runExtract(input, { convert: async () => pptx, limits: { maxTotalBytes } }, R, 'js-officeparser')
+    expect(r.status).toBe('ok')
+  })
+  it('never converts encrypted legacy files or targets the entry cannot read', async () => {
+    const convert = vi.fn<Converter>(async () => null)
+    expect(
+      asFailure(await runExtract(cfb({ WordDocument: fib(true) }), { convert }, R, 'js-officeparser')).error.code,
+    ).toBe('ENCRYPTED')
+    expect(
+      asFailure(await runExtract(cfb({ WordDocument: fib(false) }), { convert }, R, 'js-officeparser/pptx')).error,
+    ).toMatchObject({
+      code: 'UNSUPPORTED_FORMAT',
+      message: 'DOC files are converted to DOCX, which this entry point cannot read.',
+    })
+    expect(
+      asFailure(await runExtract(cfb({ WordDocument: fib(false) }), { convert }, R, 'js-officeparser')).error.message,
+    ).toBe(
+      'DOC files are converted to DOCX, which this entry point cannot read. DOCX support is planned for 2.0.0-alpha.1.',
+    )
+    expect(convert).not.toHaveBeenCalled()
+  })
+  it('without convert, a readable legacy target asks for options.convert', async () => {
+    expect(asFailure(await runExtract(ppt(), {}, R, 'js-officeparser')).error.message).toContain(
+      'Pass options.convert to read it',
+    )
+  })
+  it('rejects with signal.reason when the converter throws after an abort', async () => {
+    const c = new AbortController()
+    const reason = new Error('timeout')
+    const convert = vi.fn<Converter>(async () => {
+      c.abort(reason)
+      throw new DOMException('aborted', 'AbortError')
+    })
+    await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+  })
+  it('rejects with signal.reason when aborted while the converter runs', async () => {
+    const c = new AbortController()
+    const reason = new Error('timeout')
+    const convert = vi.fn<Converter>(async () => {
+      c.abort(reason)
+      return buildPptx({ slides: [{ shapes: '' }] })
+    })
+    await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+  })
+  it('rejects with signal.reason when aborted while the converter runs, even when it returns null', async () => {
+    const c = new AbortController()
+    const reason = new Error('timeout')
+    const convert = vi.fn<Converter>(async () => {
+      c.abort(reason)
+      return null
+    })
+    await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+  })
+})
+it('extractText throws ExtractError on failure', async () => {
+  await expect(runExtractText(enc('%PDF-1.4'), {}, R, 'js-officeparser')).rejects.toMatchObject({
+    name: 'ExtractError',
+    code: 'UNSUPPORTED_FORMAT',
+    format: 'pdf',
+  })
+  expect(await runExtractText(buildPptx({ slides: [{ shapes: '' }] }), {}, R, 'js-officeparser')).toBe(
+    'ppt/presentation.xml',
+  )
+})
+it('the root entry point exposes extract and extractText', async () => {
+  expect(await extract(enc('%PDF-1.4'))).toMatchObject({
+    status: 'error',
+    format: 'pdf',
+    error: {
+      code: 'UNSUPPORTED_FORMAT',
+      message: 'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+    },
+  })
+  await expect(extractText(minimalDocx())).rejects.toMatchObject({ name: 'ExtractError', format: 'docx' })
+})
+it('parallel calls share no state', async () => {
+  const inputs = Array.from({ length: 8 }, () => buildPptx({ slides: [{ shapes: '' }] }))
+  const rs = await Promise.all(inputs.map((i) => runExtract(i, {}, R, 'js-officeparser')))
+  expect(new Set(rs.map((r) => JSON.stringify(r))).size).toBe(1)
+})
