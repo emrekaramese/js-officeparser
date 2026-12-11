@@ -84,11 +84,25 @@ const CONTENT_TYPE = {
 
 const REL_BASE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 
-/** Transitional relationship type URIs. */
-export const REL: { slide: string; slideLayout: string; notesSlide: string } = {
+/** Transitional relationship type URIs, and Microsoft's for the cached drawing of a SmartArt diagram. */
+export const REL: {
+  slide: string
+  slideLayout: string
+  notesSlide: string
+  diagramData: string
+  diagramLayout: string
+  diagramQuickStyle: string
+  diagramColors: string
+  diagramDrawing: string
+} = {
   slide: `${REL_BASE}slide`,
   slideLayout: `${REL_BASE}slideLayout`,
   notesSlide: `${REL_BASE}notesSlide`,
+  diagramData: `${REL_BASE}diagramData`,
+  diagramLayout: `${REL_BASE}diagramLayout`,
+  diagramQuickStyle: `${REL_BASE}diagramQuickStyle`,
+  diagramColors: `${REL_BASE}diagramColors`,
+  diagramDrawing: 'http://schemas.microsoft.com/office/2007/relationships/diagramDrawing',
 }
 const REL_SLIDE_MASTER = `${REL_BASE}slideMaster`
 const REL_OFFICE_DOCUMENT = `${REL_BASE}officeDocument`
@@ -239,6 +253,17 @@ export interface CellSpec {
 /** The `uri` of `a:graphicData` that holds a table. */
 const TABLE_URI = 'http://schemas.openxmlformats.org/drawingml/2006/table'
 
+/** The DrawingML diagram namespace, which is also the `uri` of `a:graphicData` that holds a SmartArt diagram. */
+const NS_DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
+/** The namespace of the cached drawing of a SmartArt diagram (Microsoft's extension). */
+const NS_DSP = 'http://schemas.microsoft.com/office/drawing/2008/diagram'
+
+/**
+ * The Ids of the slide's relationships to the parts of the SmartArt diagram smartArtDeck writes: its data, layout,
+ * quick style and colors (named by the frame's `dgm:relIds`), and its cached drawing (named by the data part).
+ */
+const SMARTART_REL_ID = { dm: 'rId2', lo: 'rId3', qs: 'rId4', cs: 'rId5', drawing: 'rId6' } as const
+
 /** A `p:graphicFrame` whose `a:graphicData` has `uri` and holds `inner`. Its `cNvPr@id` is 0 (see spXml). */
 function graphicFrameXml(uri: string, inner: string, hidden: '1' | 'true' | undefined): string {
   const h = hidden === undefined ? '' : ` hidden="${hidden}"`
@@ -297,6 +322,11 @@ export const shape: {
   table(rows: Array<Array<string | CellSpec>>, o?: { gridCols?: number; hidden?: '1' | 'true' }): string
   /** A graphic frame whose `a:graphicData` has `uri` and holds `inner` (a chart, an OLE object, …). */
   graphicFrame(uri: string, inner: string, o?: { hidden?: '1' | 'true' }): string
+  /**
+   * A SmartArt frame as PowerPoint writes it: its `dgm:relIds` names the data part by `r:dm` (default the relationship
+   * smartArtDeck writes) and the layout, quick style and colors parts by `r:lo`, `r:qs` and `r:cs`.
+   */
+  smartArt(o?: { dm?: string; hidden?: '1' | 'true' }): string
   /** A picture (`p:pic`) whose blip references the relationship `rIdImage1`, which the slide's rels do not have. */
   picture(): string
 } = {
@@ -335,6 +365,13 @@ export const shape: {
   },
   graphicFrame(uri, inner, o = {}) {
     return graphicFrameXml(uri, inner, o.hidden)
+  },
+  smartArt(o = {}) {
+    const { lo, qs, cs } = SMARTART_REL_ID
+    const relIds =
+      `<dgm:relIds xmlns:dgm="${NS_DGM}" r:dm="${esc(o.dm ?? SMARTART_REL_ID.dm)}"` +
+      ` r:lo="${lo}" r:qs="${qs}" r:cs="${cs}"/>`
+    return graphicFrameXml(NS_DGM, relIds, o.hidden)
   },
   picture() {
     return (
@@ -518,4 +555,103 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   const extra = spec.extra ?? {}
   for (const name of Object.keys(extra)) files[name] = extra[name] as string | Uint8Array
   return zip(files, { level: spec.level ?? 6 })
+}
+
+/** A slide with a SmartArt diagram, for smartArtDeck. */
+export interface SmartArtSpec {
+  /** The points of the data model, the modelId of each its index. `type` default 'node' (no attribute written). */
+  data?: Array<{ type?: string; text?: string }>
+  /**
+   * The connections of the data model, between points by index. `type` default 'parOf' (no attribute written);
+   * `srcOrd` is written as given, and not at all when absent.
+   */
+  cxn?: Array<{ src: number; dest: number; srcOrd?: number | string; type?: string }>
+  /** The data part, written as given instead of one built from `data` and `cxn`. */
+  rawData?: string
+  /** The cached drawing: written when given, a text shape per element, and named by the data part. */
+  drawing?: string[]
+  /** Shapes written before and after the frames on the slide. */
+  before?: string
+  after?: string
+  /** The number of frames that show the same data part (`r:dm`); default 1. */
+  frames?: number
+  /** `p:cNvPr@hidden` of each frame. */
+  hidden?: '1' | 'true'
+}
+
+/**
+ * A deck of one slide with a SmartArt diagram as PowerPoint writes it: `before`, the frames, then `after` on the
+ * slide; the data part `ppt/diagrams/data1.xml` and stub layout, quick style and colors parts, each with its
+ * relationship from the slide; and, with `drawing`, the cached drawing `ppt/diagrams/drawing1.xml`, its relationship
+ * from the slide named by the data part's `dsp:dataModelExt@relId`.
+ */
+export function smartArtDeck(spec: SmartArtSpec): PptxSpec {
+  const frame = shape.smartArt(spec.hidden === undefined ? {} : { hidden: spec.hidden })
+  const shapes = (spec.before ?? '') + frame.repeat(spec.frames ?? 1) + (spec.after ?? '')
+  const rels: RelSpec[] = [
+    { id: SMARTART_REL_ID.dm, type: REL.diagramData, target: '../diagrams/data1.xml' },
+    { id: SMARTART_REL_ID.lo, type: REL.diagramLayout, target: '../diagrams/layout1.xml' },
+    { id: SMARTART_REL_ID.qs, type: REL.diagramQuickStyle, target: '../diagrams/quickStyle1.xml' },
+    { id: SMARTART_REL_ID.cs, type: REL.diagramColors, target: '../diagrams/colors1.xml' },
+  ]
+  const extra: Record<string, string> = {
+    'ppt/diagrams/data1.xml': spec.rawData ?? dataModelXml(spec),
+    'ppt/diagrams/layout1.xml': diagramStub('layoutDef'),
+    'ppt/diagrams/quickStyle1.xml': diagramStub('styleDef'),
+    'ppt/diagrams/colors1.xml': diagramStub('colorsDef'),
+  }
+  if (spec.drawing !== undefined) {
+    rels.push({ id: SMARTART_REL_ID.drawing, type: REL.diagramDrawing, target: '../diagrams/drawing1.xml' })
+    extra['ppt/diagrams/drawing1.xml'] = drawingXml(spec.drawing)
+  }
+  return { slides: [{ shapes, rels }], extra }
+}
+
+/** A diagram part that holds only its root element `dgm:<root>` (the layout, quick style and colors parts). */
+function diagramStub(root: string): string {
+  return `${XML_DECL}<dgm:${root} xmlns:dgm="${NS_DGM}" xmlns:a="${NS_A}"/>`
+}
+
+/** The data part of `spec`: its points, its connections and, with a drawing, the `dsp:dataModelExt` naming it. */
+function dataModelXml(spec: SmartArtSpec): string {
+  const pts = (spec.data ?? []).map((pt, i) => {
+    const type = pt.type === undefined ? '' : ` type="${esc(pt.type)}"`
+    const paras = pt.text === undefined ? '<a:p><a:endParaRPr lang="tr-TR" dirty="0"/></a:p>' : paraXml(pt.text)
+    return `<dgm:pt modelId="${i}"${type}><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:lstStyle/>${paras}</dgm:t></dgm:pt>`
+  })
+  const cxns = (spec.cxn ?? []).map((c, k) => {
+    const type = c.type === undefined ? '' : ` type="${esc(c.type)}"`
+    const srcOrd = c.srcOrd === undefined ? '' : ` srcOrd="${esc(String(c.srcOrd))}"`
+    return `<dgm:cxn modelId="c${k}"${type} srcId="${c.src}" destId="${c.dest}"${srcOrd} destOrd="0"/>`
+  })
+  const ext =
+    spec.drawing === undefined
+      ? ''
+      : '<dgm:extLst><a:ext uri="http://schemas.microsoft.com/office/drawing/2008/diagram">' +
+        `<dsp:dataModelExt xmlns:dsp="${NS_DSP}" relId="${SMARTART_REL_ID.drawing}" minVer="${NS_DGM}"/>` +
+        '</a:ext></dgm:extLst>'
+  return (
+    `${XML_DECL}<dgm:dataModel xmlns:dgm="${NS_DGM}" xmlns:a="${NS_A}">` +
+    `<dgm:ptLst>${pts.join('')}</dgm:ptLst><dgm:cxnLst>${cxns.join('')}</dgm:cxnLst><dgm:bg/><dgm:whole/>${ext}` +
+    '</dgm:dataModel>'
+  )
+}
+
+/** A cached drawing: a shape without text (as layouts draw backgrounds and arrows), then a text shape per text. */
+function drawingXml(texts: readonly string[]): string {
+  const sp = (i: number, body: string): string =>
+    `<dsp:sp modelId="{d${i}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr>` +
+    `<dsp:spPr>${XFRM}<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom></dsp:spPr>${body}</dsp:sp>`
+  const textShapes = texts.map((text, i) =>
+    sp(
+      i + 1,
+      `<dsp:txBody><a:bodyPr/><a:lstStyle/>${paraXml(text)}</dsp:txBody>` +
+        '<dsp:txXfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></dsp:txXfrm>',
+    ),
+  )
+  return (
+    `${XML_DECL}<dsp:drawing xmlns:dgm="${NS_DGM}" xmlns:dsp="${NS_DSP}" xmlns:a="${NS_A}"><dsp:spTree>` +
+    '<dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>' +
+    `${sp(0, '')}${textShapes.join('')}</dsp:spTree></dsp:drawing>`
+  )
 }

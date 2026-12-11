@@ -2,6 +2,7 @@ import type { ResolvedOptions, Source, WarningKind } from '../../api/types'
 import {
   type AddResult,
   type BlockSink,
+  type BuilderSlot,
   cellHasText,
   createProbe,
   type ResultBuilder,
@@ -13,11 +14,12 @@ import { normalizeText } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
+import { readSmartArt } from '../drawingml/smartart'
 import { type DmlParagraph, TextBodyReader } from '../drawingml/text-body'
 import { TableReader } from './table'
 
 // One slide or notes slide part (spec §8.2, §8.6): its shapes in shape-tree order become blocks as soon as they are
-// read.
+// read; the text of a SmartArt frame fills the frame's place once the slide is parsed.
 
 /** What a slide is read with. */
 export interface SlideCtx {
@@ -26,7 +28,11 @@ export interface SlideCtx {
   readonly include: ResolvedOptions['include']
   /** Per extraction: the keys (see partKey) of the parts read so far: slides, notes, SmartArt data and drawings. */
   readonly seen: Set<string>
-  /** Per extraction: the keys (see partKey) of the notes slides read into a probe for an excluded hidden slide. */
+  /**
+   * Per extraction: the keys (see partKey) of the parts read only to learn whether they have text: the notes slides
+   * and SmartArt parts read into a probe for an excluded hidden slide, and the SmartArt parts of hidden frames that
+   * are left out.
+   */
   readonly probed: Set<string>
 }
 
@@ -44,9 +50,10 @@ export interface SlideState {
 
 /**
  * Reads the slide `part` and adds its blocks to `out`, each as soon as it is read, with an empty `path` (the caller
- * sets the slide's path once the slide is read). A hidden slide that is not included is read into a probe instead,
- * which stops at the first block that produces text (`state.probeFound`). Throws StopReading when the output (or the
- * probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
+ * sets the slide's path once the slide is read). The text of its SmartArt frames is read once the slide is parsed and
+ * fills the place each frame kept (see SlideReader.resolveSmartArt). A hidden slide that is not included is read into
+ * a probe instead, which stops at the first block that produces text (`state.probeFound`). Throws StopReading when
+ * the output (or the probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
  */
 export async function readSlide(
   pkg: OpcPackage,
@@ -55,7 +62,9 @@ export async function readSlide(
   out: ResultBuilder,
   state: SlideState,
 ): Promise<void> {
-  await pkg.parse(part, new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits.maxCells))
+  const reader = new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits.maxCells)
+  await pkg.parse(part, reader)
+  await reader.resolveSmartArt(pkg, out)
 }
 
 /**
@@ -136,6 +145,23 @@ function unsupportedKind(segment: string | undefined): WarningKind | undefined {
   }
 }
 
+/** The outermost open hidden shape, frame or group (spec §8.6: nested hidden content is counted once, there). */
+interface HiddenScope {
+  readonly depth: number
+  /** Whether it has produced text; set by a SmartArt frame in it too, once the slide is parsed. */
+  text: boolean
+}
+
+/** A SmartArt frame (`dgm:relIds`), whose text is read once the slide is parsed (see SlideReader.resolveSmartArt). */
+interface SmartArtFrame {
+  /** `dgm:relIds@r:dm`: the relationship of the slide to the diagram's data part. */
+  readonly dataRelId: string
+  /** The frame's place in the sink; undefined for a hidden frame the sink leaves out. */
+  readonly slot: BuilderSlot | undefined
+  /** The outermost hidden shape, frame or group the frame is in (or is); undefined when it is not hidden. */
+  readonly hidden: HiddenScope | undefined
+}
+
 /** The open `p:sp`. */
 interface OpenShape {
   readonly depth: number
@@ -149,11 +175,12 @@ interface OpenShape {
 /**
  * Walks `p:sld/p:cSld/p:spTree` in document order (z-order), into `p:grpSp` groups, and reads the text body of each
  * `p:sp` and the table of each `p:graphicFrame` whose `a:graphicData@uri` ends in the path segment `table` (a `table`
- * block, spec §7.1). A frame whose uri ends in `chart` or `chartex` (a chart) or `ole` (an OLE object) adds an
- * UNSUPPORTED_CONTENT warning for the part, unless it is hidden content the sink leaves out; a picture adds nothing.
- * Other shapes and everything outside the tree are skipped; a root other than `p:sld` throws CORRUPT. A state machine
- * over the element depth: it keeps the open shape or frame and the depths of the open groups, never recurses over
- * nesting.
+ * block, spec §7.1). A frame whose uri ends in `diagram` (SmartArt) keeps a place in the sink for the diagram's text,
+ * read once the slide is parsed (see resolveSmartArt). A frame whose uri ends in `chart` or `chartex` (a chart) or
+ * `ole` (an OLE object) adds an UNSUPPORTED_CONTENT warning for the part, unless it is hidden content the sink leaves
+ * out; a picture adds nothing. Other shapes and everything outside the tree are skipped; a root other than `p:sld`
+ * throws CORRUPT. A state machine over the element depth: it keeps the open shape or frame and the depths of the open
+ * groups, never recurses over nesting.
  *
  * A notes slide (`kind` 'notes') is walked the same way from `p:notes/p:cSld/p:spTree` (a root other than `p:notes`
  * throws CORRUPT), but only the text bodies of its `body` placeholders are read (see roleOf); its graphic frames are
@@ -161,9 +188,9 @@ interface OpenShape {
  *
  * Hidden shapes (`p:cNvPr@hidden`; graphic frames too): what is added depends on the sink's includeHidden, not on the
  * options, so a probe sees them. A hidden shape, frame or group that produces text is counted once, when the
- * outermost hidden one ends, except on a hidden slide, where the slide is what is counted (spec §8.6). Date and
- * slide-number placeholders are never read, hidden or not (nor footers when include.headersFooters is off), and a
- * hidden footer is never counted.
+ * outermost hidden one ends, or, when only its SmartArt text shows it has text, once that text is read; never on a
+ * hidden slide, where the slide is what is counted (spec §8.6). Date and slide-number placeholders are never read,
+ * hidden or not (nor footers when include.headersFooters is off), and a hidden footer is never counted.
  */
 class SlideReader implements XmlHandler {
   readonly #part: string
@@ -190,13 +217,15 @@ class SlideReader implements XmlHandler {
   #shape: OpenShape | undefined = undefined
   /** The depth of the open `p:graphicFrame`; 0 when none is open. */
   #frameDepth = 0
+  /** What the open frame's `a:graphicData` holds, when it is read: a table or a SmartArt diagram. */
+  #frameContent: 'table' | 'diagram' | undefined = undefined
   /** The reader of the text body or table being read, which gets the events inside its element, and its depth. */
   #inner: TextBodyReader | TableReader | undefined = undefined
   #innerDepth = 0
-  /** The depth of the outermost open hidden shape, frame or group; 0 when there is none. */
-  #hiddenDepth = 0
-  /** Whether that hidden shape, frame or group has produced text. */
-  #hiddenText = false
+  /** The outermost open hidden shape, frame or group; undefined when there is none. */
+  #hidden: HiddenScope | undefined = undefined
+  /** The SmartArt frames of the slide, in document order. */
+  readonly #smartArt: SmartArtFrame[] = []
 
   constructor(part: string, kind: PartKind, ctx: SlideCtx, sink: BlockSink, state: SlideState, maxCells: number) {
     this.#part = part
@@ -255,7 +284,7 @@ class SlideReader implements XmlHandler {
     else if (depth === this.#groups.at(-1)) this.#groups.pop()
     else if (depth === this.#treeDepth) this.#treeDepth = 0
     else if (depth === this.#cSldDepth) this.#cSldDepth = 0
-    if (depth === this.#hiddenDepth) this.#endHidden()
+    if (depth === this.#hidden?.depth) this.#endHidden(this.#hidden)
   }
 
   text(text: string): void {
@@ -283,6 +312,7 @@ class SlideReader implements XmlHandler {
         case 'graphicFrame':
           if (this.#kind === 'notes') break
           this.#frameDepth = depth
+          this.#frameContent = undefined
           return
         case 'grpSp':
           this.#groups.push(depth)
@@ -303,11 +333,9 @@ class SlideReader implements XmlHandler {
   #startInNv(name: XmlName, attrs: XmlAttrs, depth: number): void {
     if (name.ns !== NS.p) return
     if (name.local === 'cNvPr' && depth === this.#nvDepth + 1) {
-      if (isTrue(attrs.get('hidden')) && this.#hiddenDepth === 0) {
-        // The shape or group that owns these properties.
-        this.#hiddenDepth = this.#nvDepth - 1
-        this.#hiddenText = false
-      }
+      // The shape, frame or group that owns these properties.
+      if (isTrue(attrs.get('hidden')) && this.#hidden === undefined)
+        this.#hidden = { depth: this.#nvDepth - 1, text: false }
     } else if (name.local === 'ph' && depth === this.#nvDepth + 2 && this.#shape !== undefined) {
       // p:nvSpPr/p:nvPr/p:ph
       this.#shape.placeholder = attrs.get('type')?.trim() ?? 'obj'
@@ -335,8 +363,9 @@ class SlideReader implements XmlHandler {
 
   /**
    * Inside the open `p:graphicFrame`: its `p:nvGraphicFramePr`, `a:graphic/a:graphicData`, and `a:tbl` when the
-   * graphicData holds a table. A graphicData that holds a chart or an OLE object is reported (see #warnUnsupported).
-   * Every other element is skipped, so the parent of each element seen here is known from its depth.
+   * graphicData holds a table or `dgm:relIds` when it holds a SmartArt diagram. A graphicData that holds a chart or an
+   * OLE object is reported (see #warnUnsupported). Every other element is skipped, so the parent of each element seen
+   * here is known from its depth.
    */
   #startInFrame(name: XmlName, attrs: XmlAttrs, depth: number): void {
     const frame = this.#frameDepth
@@ -348,16 +377,58 @@ class SlideReader implements XmlHandler {
       if (name.local === 'graphic' && depth === frame + 1) return
       if (name.local === 'graphicData' && depth === frame + 2) {
         const segment = lastSegment(attrs.get('uri'))
-        if (segment === 'table') return
+        if (segment === 'table' || segment === 'diagram') {
+          this.#frameContent = segment
+          return
+        }
         const kind = unsupportedKind(segment)
         if (kind !== undefined) this.#warnUnsupported(kind)
-      } else if (name.local === 'tbl' && depth === frame + 3) {
+      } else if (name.local === 'tbl' && depth === frame + 3 && this.#frameContent === 'table') {
         this.#inner = new TableReader(this.#maxCells)
         this.#innerDepth = depth
         return
       }
+    } else if (name.ns === NS.dgm && name.local === 'relIds' && depth === frame + 3) {
+      if (this.#frameContent === 'diagram') this.#addSmartArt(attrs.get('dm', NS.r))
     }
     this.#skipDepth = depth
+  }
+
+  /**
+   * A SmartArt frame: its place is kept now (sink.placeholder) and filled once the slide is parsed. A hidden frame the
+   * sink leaves out keeps no place; its text is still read then, to count it (spec §8.6).
+   */
+  #addSmartArt(dataRelId: string | undefined): void {
+    if (dataRelId === undefined) return
+    const hidden = this.#hidden
+    const slot = hidden !== undefined && !this.#sink.includeHidden ? undefined : this.#sink.placeholder()
+    this.#smartArt.push({ dataRelId, slot, hidden })
+  }
+
+  /**
+   * Reads the text of each SmartArt frame of the slide (readSmartArt) once the slide is parsed, in document order, and
+   * fills the frame's place with a `paragraph` per paragraph (spec §8.2): the text comes where the frame is, among the
+   * shapes. A read whose text is not output (a probe's, a left-out hidden frame's) does not claim the parts it reads
+   * for the output (`ctx.probed`). Text of a hidden frame counts for the outermost hidden shape, frame or group it is
+   * in, once (see the class). Throws StopReading when the sink stops.
+   */
+  async resolveSmartArt(pkg: OpcPackage, out: ResultBuilder): Promise<void> {
+    const source = this.#source()
+    const { seen, probed } = this.#ctx
+    for (const frame of this.#smartArt) {
+      const probe = this.#probing || frame.slot === undefined
+      const texts = await readSmartArt(pkg, this.#part, frame.dataRelId, out, seen, probe ? probed : undefined)
+      if (frame.slot !== undefined) {
+        const blocks = texts.map((text): TextBlock => ({ kind: 'paragraph', text, path: [], source }))
+        if (this.#sink.fill(frame.slot, blocks) === 'stopped') this.#stop()
+      }
+      const scope = frame.hidden
+      if (scope !== undefined && !scope.text && texts.length > 0) {
+        // Its container has ended without text of its own: this text is what makes it count.
+        scope.text = true
+        if (!this.#state.hidden) this.#sink.countHidden('shapes')
+      }
+    }
   }
 
   #paragraph(shape: OpenShape, p: DmlParagraph): void {
@@ -386,7 +457,7 @@ class SlideReader implements XmlHandler {
       const text = shape.texts.join(' ')
       const result = this.#emit({ kind: 'heading', level: 1, text, path: [], source: this.#source() })
       if (result === 'added' && this.#state.title === undefined) this.#state.title = normalizeText(text)
-    } else if (shape.role === 'footer' && (this.#hiddenDepth === 0 || this.#sink.includeHidden)) {
+    } else if (shape.role === 'footer' && (this.#hidden === undefined || this.#sink.includeHidden)) {
       const text = normalizeText(shape.texts.join('\n'))
       if (text !== '') this.#state.footers.push(text)
     }
@@ -415,16 +486,20 @@ class SlideReader implements XmlHandler {
    * StopReading on 'stopped'.
    */
   #admit(producesText: () => boolean, add: () => AddResult): AddResult | undefined {
-    if (this.#hiddenDepth !== 0) {
-      if (!this.#hiddenText && producesText()) this.#hiddenText = true
+    const hidden = this.#hidden
+    if (hidden !== undefined) {
+      if (!hidden.text && producesText()) hidden.text = true
       if (!this.#sink.includeHidden) return undefined
     }
     const result = add()
-    if (result === 'stopped') {
-      if (this.#probing) this.#state.probeFound = true
-      throw new StopReading()
-    }
+    if (result === 'stopped') this.#stop()
     return result
+  }
+
+  /** The sink stopped: on a probe, that is the text it looked for (`state.probeFound`). */
+  #stop(): never {
+    if (this.#probing) this.#state.probeFound = true
+    throw new StopReading()
   }
 
   /**
@@ -432,14 +507,16 @@ class SlideReader implements XmlHandler {
    * content the sink leaves out is not reported, and a probe reports nothing.
    */
   #warnUnsupported(kind: WarningKind): void {
-    if (this.#hiddenDepth === 0 || this.#sink.includeHidden) this.#sink.warnUnsupported(this.#part, kind)
+    if (this.#hidden === undefined || this.#sink.includeHidden) this.#sink.warnUnsupported(this.#part, kind)
   }
 
-  /** The outermost hidden shape, frame or group ends. */
-  #endHidden(): void {
-    if (this.#hiddenText && !this.#state.hidden) this.#sink.countHidden('shapes')
-    this.#hiddenDepth = 0
-    this.#hiddenText = false
+  /**
+   * The outermost hidden shape, frame or group ends. One without text of its own may still be counted once its
+   * SmartArt text is read (see resolveSmartArt).
+   */
+  #endHidden(scope: HiddenScope): void {
+    if (scope.text && !this.#state.hidden) this.#sink.countHidden('shapes')
+    this.#hidden = undefined
   }
 
   #source(): Source {
