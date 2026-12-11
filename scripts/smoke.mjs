@@ -19,7 +19,18 @@
 // The committed manifests leave js-officeparser out, so the lockfiles never hold the tarball, which changes with each
 // build.
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { devNull } from 'node:os'
 import { join, relative } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -33,7 +44,10 @@ const PACKAGE = 'js-officeparser'
 const TARBALL = join(SMOKE, 'js-officeparser.tgz')
 /** One slide with one text box: "Merhaba". */
 const DECK = join(SMOKE, 'deck.pptx')
-/** 5000 lines of text (about 300 kB), more than a pipe buffer holds: for the closed-pipe check of the bin. */
+/**
+ * 5000 lines of text (about 300 kB), more than a pipe buffer holds: for the closed-pipe checks of the bin. --json
+ * writes each of its 5000 blocks on its own: for the check of a stdout that cannot be written.
+ */
 const BIG_DECK = join(SMOKE, 'big.pptx')
 /** The deck cut in half: a ZIP without its central directory. */
 const CORRUPT_DECK = join(SMOKE, 'corrupt.pptx')
@@ -203,7 +217,10 @@ function jestPassed() {
   return passed && testResults.every((suite) => suite.status === 'passed') ? undefined : failure(r)
 }
 
-/** The installed bin, from the ESM project: exit codes, output streams, --version and a reader that stops early. */
+/**
+ * The installed bin, from the ESM project: exit codes, output streams, --version, a reader that stops early and a
+ * stdout that cannot be written.
+ */
 async function checkBin() {
   const dir = project('esm')
   const installed = join(dir, 'node_modules', 'js-officeparser')
@@ -244,6 +261,31 @@ async function checkBin() {
   )
   const early = await readFirstByte(bin, [BIG_DECK], dir)
   check('bin <big deck> | head -c 1: no stack trace, exit 0', expect(early, { status: 0, stdout: 'L', stderr: '' }))
+  const earlyJson = await readFirstByte(bin, ['--json', BIG_DECK], dir)
+  check(
+    'bin --json <big deck> | head -c 1: no stack trace, exit 0',
+    expect(earlyJson, { status: 0, stdout: '{', stderr: '' }),
+  )
+  const unwritable = writeToReadOnly(binFile, ['--json', BIG_DECK], dir)
+  check(
+    'bin --json <big deck> 1</dev/null: one error line, exit 2',
+    expect(unwritable, { status: 2 }) ??
+      (/^error: cannot write the output: [^\n]*\n$/.test(unwritable.stderr) ? undefined : failure(unwritable)),
+  )
+}
+
+/**
+ * Runs `node bin args 1</dev/null`: stdout is opened read-only, so every write to it fails (EBADF). The first failure
+ * must end the output: one error line, however many writes the output would take.
+ */
+function writeToReadOnly(bin, args, cwd) {
+  const stdout = openSync(devNull, 'r')
+  try {
+    const r = spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', stdout, 'pipe'] })
+    return { status: r.status, stdout: '', stderr: r.error ? r.error.message : (r.stderr ?? '') }
+  } finally {
+    closeSync(stdout)
+  }
 }
 
 /**
