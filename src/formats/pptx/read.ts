@@ -282,18 +282,28 @@ class Footers implements FooterSink {
       return owner
     }
     for (const [text, scopes] of s.pending) {
-      const waiting = scopes.map(ownerOf).filter((owner) => !owner.counted)
-      if (waiting.length === 0) continue
-      const before = this.#pending.get(text)
-      if (before === undefined) {
-        this.#pending.set(text, waiting)
+      // Each entry moves to the deck's as it is read, so that the slide's copy and the deck's are not both held; a new
+      // text's owners start as an array of one (one built by push or filter has room for 17).
+      s.pending.delete(text)
+      let waiting = this.#pending.get(text)
+      for (const scope of scopes) {
+        const owner = ownerOf(scope)
+        if (owner.counted) continue
+        if (waiting === undefined) {
+          waiting = [owner]
+          this.#pending.set(text, waiting)
+          this.#pendingEntries++
+          this.#pendingChars += text.length
+        } else waiting.push(owner)
         this.#pendingEntries++
-        this.#pendingChars += text.length
-      } else for (const owner of waiting) before.push(owner)
-      this.#pendingEntries += waiting.length
+      }
     }
     for (const scope of s.atOnce) count(ownerOf(scope), out)
-    for (const text of s.first) this.#add(text, slide, hidden)
+    for (const text of s.first) {
+      // Released as it is read, as above.
+      s.first.delete(text)
+      this.#add(text, slide, hidden)
+    }
   }
 
   /** Adds `text` seen on slide `slide`, unless it was seen before or the list is full. */

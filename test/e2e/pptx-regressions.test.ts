@@ -266,6 +266,16 @@ describe('A3: a text is held only as far as an output could show it', () => {
     expect(held).toBeLessThan(8 * MiB)
     expect([r.text, r.hidden.shapes]).toEqual(['x', 200])
   })
+  it('a slide with 50k distinct short footers of hidden shapes, under the default limits', async () => {
+    // Each text waiting for the end got the array Array#filter builds, with room for 17 owners (about 224 bytes with
+    // its owner, against 96), while the slide's own copy was still held: 15.1 MiB held as the next slide was read.
+    const footers = Array.from({ length: 5e4 }, (_, i) => shape.ph('ftr', `f${i}`, { hidden: '1' }))
+    const { held, r } = await heldWhileReading({
+      slides: [{ shapes: shape.textBox(['x']) + footers.join('') }, { shapes: shape.textBox(['y'.repeat(1e6)]) }],
+    })
+    expect(held).toBeLessThan(12 * MiB)
+    expect([r.blocks.length, r.hidden.shapes]).toEqual([2, 5e4])
+  })
   it.each(Object.entries(places))('a text of 20M characters in a %s, with maxOutputChars 1M', async (_, deck) => {
     // Joined whole, the text alone held 20 MiB.
     const { held, checks, r } = await heldWhileReading(deck('a'.repeat(2e7)), {
