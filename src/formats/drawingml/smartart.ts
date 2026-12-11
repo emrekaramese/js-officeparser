@@ -29,9 +29,10 @@ const INTEGER = /^[+-]?\d+$/
  *   PART_SKIPPED). It is followed only when it is internal and of kind `diagramData`; otherwise the result is [],
  *   without a warning.
  * - The data part is read in one pass: its points, its `parOf` connections and its `dsp:dataModelExt@relId`.
- * - When that relId names an internal `diagramDrawing` relationship of `hostPart`, the diagram's cached drawing is
- *   read: the paragraphs of each `dsp:sp/dsp:txBody`, in document order (the visual order). Otherwise the text comes
- *   from the data model (see DataModelReader.texts).
+ * - When that relId names an internal `diagramDrawing` relationship of `hostPart` whose target part is in the package,
+ *   the diagram's cached drawing is read: the paragraphs of each `dsp:sp/dsp:txBody`, in document order (the visual
+ *   order). Otherwise (no such relationship, or its part is missing) the text comes from the data model, without a
+ *   warning (see DataModelReader.texts).
  * - A data or drawing part that cannot be read, or whose root element is not `dgm:dataModel` (`dsp:drawing`), is
  *   PART_SKIPPED (readSecondary) and the result is []. Other errors (limits, aborts) are passed on.
  * - Each part is read once (spec §9). `seen` holds the keys (see partKey) of the parts read so far: a data part in it
@@ -61,7 +62,8 @@ export async function readSmartArt(
   const drawingRelId = model.drawingRelId
   const drawing =
     drawingRelId === undefined ? undefined : followed(await pkg.rel(hostPart, drawingRelId), 'diagramDrawing')
-  if (drawing !== undefined && claim(drawing.target, seen, probed)) {
+  // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
+  if (drawing !== undefined && pkg.has(drawing.target) && claim(drawing.target, seen, probed)) {
     const reader = new DrawingReader(drawing.target)
     return (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader))) ? reader.texts : []
   }

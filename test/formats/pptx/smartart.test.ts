@@ -175,6 +175,14 @@ it('a drawing relationship that is external or of another type is not followed: 
     expect([r.status, r.text, r.warnings]).toEqual(['ok', 'model', []])
   }
 })
+it('a drawing relationship whose part is missing is not followed: the data model is read, silently', async () => {
+  const deck = smartArtDeck({ ...tree(['model']), drawing: ['çizim'] })
+  // The data part still names the drawing (dsp:dataModelExt) and the slide keeps the relationship; only the part is gone.
+  const { 'ppt/diagrams/drawing1.xml': _drawing, ...rest } = deck.extra ?? {}
+  deck.extra = rest
+  const r = asSuccess(await read(deck))
+  expect([r.status, r.text, r.warnings]).toEqual(['ok', 'model', []])
+})
 it('a corrupt drawing part is skipped; that SmartArt gives nothing', async () => {
   const deck = smartArtDeck({ ...tree(['model']), drawing: ['çizim'], before: shape.title('Kalır') })
   deck.extra = { ...deck.extra, 'ppt/diagrams/drawing1.xml': '<dsp:drawing' }
