@@ -1,0 +1,530 @@
+import { DocError } from '../api/errors'
+import type {
+  Block,
+  Cell,
+  Conversion,
+  ExtractSuccess,
+  HeadingBlock,
+  HiddenKind,
+  HiddenSummary,
+  Limits,
+  ListItemBlock,
+  Metadata,
+  OfficeFormat,
+  ParagraphBlock,
+  ResolvedOptions,
+  Source,
+  TableBlock,
+  Warning,
+  WarningKind,
+} from '../api/types'
+import { EXTRACTOR_VERSION } from '../api/version'
+import { partKey } from '../opc/part-name'
+import { normalizeText, tableLine } from '../text/normalize'
+import { detach } from './strings'
+
+// The output of one extraction (spec §7, §8.1, §9). Readers add every block as soon as they produce it, so the
+// output budget stops reading at once and memory stays bounded by the output limits. The one sanctioned exception is
+// placeholder/fill (SmartArt ordering), whose pending text is bounded by the byte limits of the parts read.
+
+/** A block made of text: everything except a table. */
+export type TextBlock = HeadingBlock | ParagraphBlock | ListItemBlock
+
+/** A table as a reader produces it; the builder normalizes its cells and derives its text. */
+export interface TableInput {
+  /** Cells as read; string cells are normalized (line breaks kept), null stays null. */
+  rows: Cell[][]
+  /** The text of each cell for the block text; derived from `rows` when absent (null → ''). */
+  display?: string[][]
+  path: string[]
+  source: Source
+  rowNumbers?: number[]
+  columnNumbers?: number[]
+  hiddenRows?: number[]
+  hiddenColumns?: number[]
+}
+
+/**
+ * - added: the block (or at least one of the blocks) is in the output.
+ * - empty: its normalized text is empty (a table: every cell empty or null); nothing was added or charged.
+ * - stopped: the output budget is full (truncate mode), now or earlier; the reader throws StopReading.
+ */
+export type AddResult = 'added' | 'empty' | 'stopped'
+
+/** An opaque position in the output, from ResultBuilder.mark(). */
+export interface BuilderMark {
+  readonly __mark: never
+}
+
+/** An opaque ordered place in the output, from BlockSink.placeholder(). */
+export interface BuilderSlot {
+  readonly __slot: never
+}
+
+/**
+ * Thrown by a reader when an add returns 'stopped'; parseXml passes it through unwrapped. An internal signal that the
+ * output is complete, never a document error.
+ */
+export class StopReading extends Error {
+  override readonly name: 'StopReading' = 'StopReading'
+
+  constructor() {
+    super('The output limit was reached; reading stops')
+  }
+}
+
+/** Where the slide, notes and SmartArt readers write their blocks. */
+export interface BlockSink {
+  /** Whether hidden content is added (include.hidden; always true for a probe). */
+  readonly includeHidden: boolean
+  add(block: TextBlock): AddResult
+  addTable(t: TableInput): AddResult
+  /** Reserves an ordered place at the current end of the output, filled later (SmartArt). Not charged. */
+  placeholder(): BuilderSlot
+  /** Places `blocks` in `slot`, in order and by the rules of `add`. Each slot is filled once. */
+  fill(slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult
+  /** One UNSUPPORTED_CONTENT warning per (part, kind); `count` (default 1) is summed. */
+  warnUnsupported(part: string, kind: WarningKind, count?: number): void
+  countHidden(kind: HiddenKind, n?: number): void
+}
+
+type OutputLimit = 'maxOutputChars' | 'maxBlocks' | 'maxCells'
+
+const UNIT: Readonly<Record<OutputLimit, string>> = {
+  maxOutputChars: 'characters',
+  maxBlocks: 'blocks',
+  maxCells: 'table cells',
+}
+
+const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
+  chart: 'Charts are not extracted',
+  ole: 'Embedded OLE objects are not extracted',
+  altchunk: 'Embedded content in an unsupported format (altChunk) is not extracted',
+  richvalue: 'Rich-value cells are not extracted',
+}
+
+/** Length of the '\n\n' that joins two blocks in `text`. */
+const SEPARATOR = 2
+
+/** Longest `path` element; a longer one keeps its first 199 characters and gets '…'. */
+const MAX_PATH_ELEMENT = 200
+
+/** A placeholder: an ordered place in the output, filled once. */
+class Slot {
+  /** The position of this slot in the builder's entries; a rolled-back slot no longer sits there. */
+  readonly index: number
+  /** Undefined until filled. */
+  blocks: Block[] | undefined = undefined
+
+  constructor(index: number) {
+    this.index = index
+  }
+}
+
+type HiddenCounts = Record<HiddenKind, number>
+
+interface MarkState {
+  readonly entries: number
+  readonly blocks: number
+  readonly chars: number
+  readonly cells: number
+  readonly hidden: Readonly<HiddenCounts>
+}
+
+/** Builds the successful result of one extraction and enforces the output budget (spec §9). */
+export class ResultBuilder implements BlockSink {
+  readonly includeHidden: boolean
+  /** The extraction's abort signal (opts.signal). */
+  readonly signal: AbortSignal | undefined
+  readonly #format: OfficeFormat
+  readonly #limits: Limits
+  readonly #failOnLimit: boolean
+  /** Blocks and placeholders in output order. */
+  readonly #entries: (Block | Slot)[] = []
+  #blocks = 0
+  #chars = 0
+  #cells = 0
+  readonly #hidden: HiddenCounts = { slides: 0, sheets: 0, rows: 0, columns: 0, shapes: 0, paragraphs: 0 }
+  #units = 0
+  #stopped = false
+  /** Whether a PART_SKIPPED or OUTPUT_TRUNCATED warning exists. */
+  #lost = false
+  readonly #warnings: Warning[] = []
+  readonly #skipped = new Set<string>()
+  readonly #unsupported = new Map<string, Warning>()
+
+  constructor(format: OfficeFormat, opts: ResolvedOptions) {
+    this.#format = format
+    this.#limits = opts.limits
+    this.#failOnLimit = opts.onOutputLimit === 'error'
+    this.includeHidden = opts.include.hidden
+    this.signal = opts.signal
+  }
+
+  /** True once the output budget is full: every later add returns 'stopped'. */
+  get stopped(): boolean {
+    return this.#stopped
+  }
+
+  add(block: TextBlock): AddResult {
+    if (this.#stopped) return 'stopped'
+    const made = this.#admit(block)
+    if (typeof made === 'string') return made
+    this.#entries.push(made)
+    return 'added'
+  }
+
+  /**
+   * Adds a table. When it does not fit, truncate mode adds its longest row prefix that fits (none when that prefix
+   * has no text) and stops; error mode throws LIMIT_EXCEEDED and adds nothing.
+   */
+  addTable(t: TableInput): AddResult {
+    if (this.#stopped) return 'stopped'
+    const rows = t.rows.map((row) => row.map(normalizeCell))
+    if (!rows.some(hasText)) return 'empty'
+    const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
+    const lines = rows.map((row, i) => tableLine(t.display?.[i] ?? row.map(displayOf)))
+
+    // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
+    let fit = 0
+    let limit: OutputLimit | undefined
+    if (this.#blocks + 1 > this.#limits.maxBlocks) limit = 'maxBlocks'
+    else {
+      const room = this.#limits.maxOutputChars - this.#chars - this.#separator()
+      let first = -1
+      let last = -1
+      let lineChars = 0
+      for (let k = 0; k < lines.length; k++) {
+        const length = (lines[k] as string).length
+        if (length > 0) {
+          if (first < 0) first = k
+          last = k
+          lineChars += length
+        }
+        const textLength = first < 0 ? 0 : lineChars + (last - first)
+        if (textLength > room) limit = 'maxOutputChars'
+        else if (this.#cells + (k + 1) * width > this.#limits.maxCells) limit = 'maxCells'
+        if (limit !== undefined) break
+        fit = k + 1
+      }
+    }
+    if (limit === undefined) {
+      this.#push(tableBlock(t, rows, lines, rows.length), width * rows.length)
+      return 'added'
+    }
+    if (this.#failOnLimit) this.#fail(limit)
+    const kept = rows.slice(0, fit)
+    if (kept.some(hasText)) this.#push(tableBlock(t, kept, lines, fit), width * fit)
+    return this.#truncate(limit)
+  }
+
+  placeholder(): BuilderSlot {
+    const slot = new Slot(this.#entries.length)
+    this.#entries.push(slot)
+    return slot as unknown as BuilderSlot
+  }
+
+  fill(slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult {
+    const s = slot as unknown as Slot
+    if (this.#entries[s.index] !== s)
+      throw new Error('This placeholder is not in the output: it was rolled back or belongs to another sink')
+    if (s.blocks !== undefined) throw new Error('A placeholder can be filled only once')
+    const placed: Block[] = []
+    s.blocks = placed
+    if (this.#stopped) return 'stopped'
+    for (const block of blocks) {
+      const made = this.#admit(block)
+      if (made === 'stopped') return 'stopped'
+      if (made !== 'empty') placed.push(made)
+    }
+    return placed.length > 0 ? 'added' : 'empty'
+  }
+
+  warnUnsupported(part: string, kind: WarningKind, count = 1): void {
+    // The kind comes first: it never holds '\n', so the key is unambiguous whatever the part name holds.
+    const key = `${kind}\n${partKey(part)}`
+    const known = this.#unsupported.get(key)
+    if (known !== undefined) {
+      known.count = (known.count ?? 0) + count
+      return
+    }
+    const warning: Warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part, kind, count }
+    this.#unsupported.set(key, warning)
+    this.#warnings.push(warning)
+  }
+
+  countHidden(kind: HiddenKind, n = 1): void {
+    this.#hidden[kind] += n
+  }
+
+  /** Captures the entries (placeholders included), the output counters and the hidden counts. */
+  mark(): BuilderMark {
+    const state: MarkState = {
+      entries: this.#entries.length,
+      blocks: this.#blocks,
+      chars: this.#chars,
+      cells: this.#cells,
+      hidden: { ...this.#hidden },
+    }
+    return state as unknown as BuilderMark
+  }
+
+  /**
+   * Returns to `m`: the blocks and placeholders added since are removed and the counters restored; warnings stay
+   * (and so does a stop). Between a mark and its rollback, no placeholder reserved before the mark may be filled.
+   */
+  rollback(m: BuilderMark): void {
+    const state = m as unknown as MarkState
+    this.#entries.length = Math.min(this.#entries.length, state.entries)
+    this.#blocks = state.blocks
+    this.#chars = state.chars
+    this.#cells = state.cells
+    Object.assign(this.#hidden, state.hidden)
+  }
+
+  /** Whether a block was added since `m`, placed by fill() included; empty or unfilled placeholders do not count. */
+  hasBlocksSince(m: BuilderMark): boolean {
+    const entries = this.#entries
+    for (let i = (m as unknown as MarkState).entries; i < entries.length; i++) {
+      const entry = entries[i]
+      if (!(entry instanceof Slot) || (entry.blocks !== undefined && entry.blocks.length > 0)) return true
+    }
+    return false
+  }
+
+  /** Sets the `path` of every non-heading block added since `m` (placed by fill() included) to `path`, capped. */
+  setPathSince(m: BuilderMark, path: readonly string[]): void {
+    const capped = capPath(path)
+    eachBlock(this.#entries, (m as unknown as MarkState).entries, (block) => {
+      if (block.kind !== 'heading') block.path = capped.slice()
+    })
+  }
+
+  /** Adds a PART_SKIPPED warning for `part`, once per part; the result becomes partial. */
+  skipPart(part: string, reason: string): void {
+    this.#lost = true
+    const key = partKey(part)
+    if (this.#skipped.has(key)) return
+    this.#skipped.add(key)
+    this.#warnings.push({
+      code: 'PART_SKIPPED',
+      message: `The part could not be read and was skipped: ${reason}`,
+      part,
+    })
+  }
+
+  /** Counts one unit in the output: a slide (pptx) or a sheet (xlsx). */
+  countUnit(): void {
+    this.#units++
+  }
+
+  /** The successful result: blocks in output order (placeholders resolved), their text, stats and warnings. */
+  finish(metadata: Metadata, conversion?: Conversion): ExtractSuccess {
+    const blocks: Block[] = []
+    eachBlock(this.#entries, 0, (block) => blocks.push(block))
+    const text = blocks.map((block) => block.text).join('\n\n')
+    const stats: ExtractSuccess['stats'] = { blocks: blocks.length, chars: text.length }
+    if (this.#format === 'pptx') stats.slides = this.#units
+    else if (this.#format === 'xlsx') stats.sheets = this.#units
+    const h = this.#hidden
+    const hidden: HiddenSummary = {
+      found: h.slides + h.sheets + h.rows + h.columns + h.shapes + h.paragraphs > 0,
+      included: this.includeHidden,
+      complete: !this.#stopped,
+      slides: h.slides,
+      sheets: h.sheets,
+      rows: h.rows,
+      columns: h.columns,
+      shapes: h.shapes,
+      paragraphs: h.paragraphs,
+    }
+    const result: ExtractSuccess = {
+      status: this.#lost ? 'partial' : blocks.length === 0 ? 'empty' : 'ok',
+      format: this.#format,
+      text,
+      blocks,
+      stats,
+      hidden,
+      metadata,
+      warnings: this.#warnings,
+      version: EXTRACTOR_VERSION,
+    }
+    if (conversion !== undefined) result.conversion = conversion
+    return result
+  }
+
+  /** The block `block` becomes, charged to the budget; 'empty' or 'stopped' (truncate mode) when it is not added. */
+  #admit(block: TextBlock): Block | 'empty' | 'stopped' {
+    const text = normalizeText(block.text)
+    if (text === '') return 'empty'
+    const limit =
+      this.#blocks + 1 > this.#limits.maxBlocks
+        ? 'maxBlocks'
+        : this.#chars + this.#separator() + text.length > this.#limits.maxOutputChars
+          ? 'maxOutputChars'
+          : undefined
+    if (limit !== undefined) {
+      if (this.#failOnLimit) this.#fail(limit)
+      return this.#truncate(limit)
+    }
+    this.#charge(text.length, 0)
+    return textBlock(block, text)
+  }
+
+  #push(block: TableBlock, area: number): void {
+    this.#charge(block.text.length, area)
+    this.#entries.push(block)
+  }
+
+  /** Characters the next block pays for the separator before it. */
+  #separator(): number {
+    return this.#blocks > 0 ? SEPARATOR : 0
+  }
+
+  #charge(textLength: number, area: number): void {
+    this.#chars += this.#separator() + textLength
+    this.#blocks++
+    this.#cells += area
+  }
+
+  #fail(limit: OutputLimit): never {
+    throw new DocError(
+      'LIMIT_EXCEEDED',
+      `The extracted output is larger than ${limit} (${this.#limits[limit]} ${UNIT[limit]})`,
+      { limit },
+    )
+  }
+
+  #truncate(limit: OutputLimit): 'stopped' {
+    this.#stopped = true
+    this.#lost = true
+    this.#warnings.push({
+      code: 'OUTPUT_TRUNCATED',
+      message: `The output was truncated at ${limit} (${this.#limits[limit]} ${UNIT[limit]}); the rest of the document was not read`,
+      limit,
+    })
+    return 'stopped'
+  }
+}
+
+/** A BlockSink that keeps nothing and reports whether any block would produce text (spec §8.6 hidden counts). */
+class Probe implements BlockSink {
+  readonly includeHidden: boolean = true
+  #found = false
+
+  get found(): boolean {
+    return this.#found
+  }
+
+  add(block: TextBlock): AddResult {
+    return this.#see(() => normalizeText(block.text) !== '')
+  }
+
+  addTable(t: TableInput): AddResult {
+    return this.#see(() => t.rows.some((row) => row.some((cell) => isFilled(normalizeCell(cell)))))
+  }
+
+  placeholder(): BuilderSlot {
+    return {} as BuilderSlot
+  }
+
+  fill(_slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult {
+    if (this.#found) return 'stopped'
+    for (const block of blocks) if (this.add(block) === 'stopped') return 'stopped'
+    return 'empty'
+  }
+
+  warnUnsupported(): void {
+    // A probe reports nothing.
+  }
+
+  countHidden(): void {
+    // A probe counts nothing.
+  }
+
+  #see(producesText: () => boolean): AddResult {
+    if (!this.#found && !producesText()) return 'empty'
+    this.#found = true
+    return 'stopped'
+  }
+}
+
+/**
+ * A sink that stores nothing: the first block that produces text sets `found` and returns 'stopped' (before it,
+ * 'empty'). It answers "would this slide add text with include.hidden: true?" (Task 15), so `includeHidden` is true.
+ */
+export function createProbe(): BlockSink & { readonly found: boolean } {
+  return new Probe()
+}
+
+const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normalizeText(cell) : cell)
+
+/** Whether a normalized cell is non-empty: a number or a boolean always is. */
+const isFilled = (cell: Cell): boolean => cell !== null && cell !== ''
+
+/** Whether a row of normalized cells holds a non-empty cell. */
+const hasText = (row: readonly Cell[]): boolean => row.some(isFilled)
+
+/** Calls `fn` for each block of `entries` from index `from` on, in output order, the blocks placed in slots included. */
+function eachBlock(entries: readonly (Block | Slot)[], from: number, fn: (block: Block) => void): void {
+  for (let i = from; i < entries.length; i++) {
+    const entry = entries[i] as Block | Slot
+    if (!(entry instanceof Slot)) fn(entry)
+    else if (entry.blocks !== undefined) for (const block of entry.blocks) fn(block)
+  }
+}
+
+const displayOf = (cell: Cell): string => (cell === null ? '' : String(cell))
+
+/** `s` cut to MAX_PATH_ELEMENT characters with '…' when longer, without splitting a surrogate pair. */
+function capElement(s: string): string {
+  if (s.length <= MAX_PATH_ELEMENT) return s
+  let n = MAX_PATH_ELEMENT - 1
+  const c = s.charCodeAt(n - 1)
+  if (c >= 0xd800 && c <= 0xdbff) n--
+  return detach(`${s.slice(0, n)}…`)
+}
+
+const capPath = (path: readonly string[]): string[] => path.map(capElement)
+
+/** A fresh block with the fixed keys of its kind. */
+function textBlock(block: TextBlock, text: string): TextBlock {
+  const path = capPath(block.path)
+  switch (block.kind) {
+    case 'heading':
+      return { kind: 'heading', level: block.level, text, path, source: block.source }
+    case 'paragraph':
+      return { kind: 'paragraph', text, path, source: block.source }
+    case 'list-item':
+      return { kind: 'list-item', level: block.level, ordered: block.ordered, text, path, source: block.source }
+  }
+}
+
+/**
+ * The table block of the first `count` rows of `t` (`rows` already normalized and cut to them). Its text joins their
+ * lines with '\n', without the empty lines before the first and after the last non-empty one.
+ */
+function tableBlock(t: TableInput, rows: Cell[][], lines: readonly string[], count: number): TableBlock {
+  let first = 0
+  let end = count
+  while (first < end && lines[first] === '') first++
+  while (end > first && lines[end - 1] === '') end--
+  const block: TableBlock = {
+    kind: 'table',
+    text: lines.slice(first, end).join('\n'),
+    path: capPath(t.path),
+    source: t.source,
+    rows,
+  }
+  const cut = count < t.rows.length
+  const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
+  if (rowNumbers !== undefined) block.rowNumbers = rowNumbers
+  if (t.columnNumbers !== undefined) block.columnNumbers = t.columnNumbers
+  if (t.hiddenRows !== undefined) {
+    // hiddenRows lists the hidden rows present in `rows`, so a cut keeps only those still there.
+    const kept = cut && rowNumbers !== undefined ? new Set(rowNumbers) : undefined
+    block.hiddenRows = kept === undefined ? t.hiddenRows : t.hiddenRows.filter((n) => kept.has(n))
+  }
+  if (t.hiddenColumns !== undefined) block.hiddenColumns = t.hiddenColumns
+  return block
+}

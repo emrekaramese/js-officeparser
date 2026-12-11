@@ -1,0 +1,452 @@
+import { DocError } from '../../../src/api/errors.ts'
+import { resolveOptions } from '../../../src/api/options.ts'
+import type { ExtractOptions, TableBlock } from '../../../src/api/types.ts'
+import { EXTRACTOR_VERSION } from '../../../src/api/version.ts'
+import { createProbe, ResultBuilder, StopReading } from '../../../src/core/result.ts'
+
+// Invisible characters are named, as the formatter would write their escapes literally.
+const ZWSP = String.fromCharCode(0x200b)
+const NBSP = String.fromCharCode(0xa0)
+
+const src = { format: 'pptx' as const, slide: 1, hidden: false, part: 'slide' as const }
+const builder = (o = {}) => new ResultBuilder('pptx', resolveOptions(o))
+it('joins blocks, skips empty text, computes status and stats', () => {
+  const b = builder()
+  expect(b.add({ kind: 'heading', level: 1, text: ' Title ', path: [], source: src })).toBe('added')
+  expect(b.add({ kind: 'paragraph', text: `  ${ZWSP} `, path: ['Title'], source: src })).toBe('empty')
+  b.addTable({
+    rows: [
+      ['a', 'b'],
+      ['c', null],
+    ],
+    path: ['Title'],
+    source: src,
+  })
+  b.countUnit()
+  const r = b.finish({})
+  expect(r.text).toBe('Title\n\na | b\nc')
+  expect([r.status, r.stats]).toEqual(['ok', { blocks: 2, chars: 14, slides: 1 }])
+  expect(r.hidden).toEqual({
+    found: false,
+    included: false,
+    complete: true,
+    slides: 0,
+    sheets: 0,
+    rows: 0,
+    columns: 0,
+    shapes: 0,
+    paragraphs: 0,
+  })
+})
+it('truncates at maxOutputChars counting separators; text never exceeds the limit', () => {
+  const b = builder({ limits: { maxOutputChars: 12 } })
+  expect(b.add({ kind: 'paragraph', text: 'hello', path: [], source: src })).toBe('added')
+  expect(b.add({ kind: 'paragraph', text: 'world!', path: [], source: src })).toBe('stopped')
+  expect(b.add({ kind: 'paragraph', text: 'x', path: [], source: src })).toBe('stopped')
+  const r = b.finish({})
+  expect([r.text, r.status, b.stopped, r.hidden.complete]).toEqual(['hello', 'partial', true, false])
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
+})
+it('cuts tables at a row boundary by maxCells area and drops 0-row tables', () => {
+  const b = builder({ limits: { maxCells: 5 } })
+  b.addTable({
+    rows: [
+      ['1', '2'],
+      ['3', '4'],
+      ['5', '6'],
+    ],
+    path: [],
+    source: src,
+  })
+  expect((b.finish({}).blocks[0] as TableBlock).rows).toEqual([
+    ['1', '2'],
+    ['3', '4'],
+  ])
+  const c = builder({ limits: { maxCells: 1 } })
+  c.addTable({ rows: [['1', '2']], path: [], source: src })
+  expect(c.finish({}).blocks).toEqual([])
+})
+it('throws LIMIT_EXCEEDED in error mode', () => {
+  const b = builder({ limits: { maxBlocks: 1 }, onOutputLimit: 'error' })
+  b.add({ kind: 'paragraph', text: 'a', path: [], source: src })
+  expect(() => b.add({ kind: 'paragraph', text: 'b', path: [], source: src })).toThrow(
+    expect.objectContaining({ code: 'LIMIT_EXCEEDED', limit: 'maxBlocks' }),
+  )
+})
+it('partial wins over empty; warnings dedupe with counts', () => {
+  const b = builder()
+  b.skipPart('ppt/slides/slide2.xml', 'Malformed XML')
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+  const r = b.finish({})
+  expect(r.status).toBe('partial')
+  expect(r.warnings.find((w) => w.kind === 'chart')?.count).toBe(2)
+})
+it('caps path elements at 200 chars', () => {
+  const b = builder()
+  b.add({ kind: 'paragraph', text: 'x', path: ['y'.repeat(300)], source: src })
+  expect(b.finish({}).blocks[0]?.path[0]).toHaveLength(200)
+})
+const p = (text: string) => ({ kind: 'paragraph' as const, text, path: [], source: src })
+it('mark/rollback restores blocks, budget and hidden counts; setPathSince patches non-headings', () => {
+  const b = builder({ limits: { maxBlocks: 3 } })
+  b.add(p('a'))
+  const m = b.mark()
+  b.add(p('b'))
+  b.countHidden('shapes')
+  expect(b.hasBlocksSince(m)).toBe(true)
+  b.rollback(m)
+  expect(b.hasBlocksSince(m)).toBe(false)
+  b.add({ kind: 'heading', level: 1, text: 'T', path: [], source: src })
+  b.add(p('c'))
+  b.setPathSince(m, ['T'])
+  const r = b.finish({})
+  expect(r.blocks.map((x) => [x.text, x.path])).toEqual([
+    ['a', []],
+    ['T', []],
+    ['c', ['T']],
+  ])
+  expect([r.status, r.hidden.shapes]).toEqual(['ok', 0]) // the rolled-back block gave its budget back: 3 blocks fit
+})
+it('placeholders keep order and are charged only when filled', () => {
+  const b = builder({ limits: { maxBlocks: 3 } })
+  b.add(p('title'))
+  const s = b.placeholder()
+  b.add(p('after'))
+  b.placeholder() // this second slot is never filled
+  expect(b.fill(s, [p('s1'), p('s2')])).toBe('stopped') // s1 fits, s2 hits maxBlocks
+  const r = b.finish({})
+  expect([r.text, r.status]).toEqual(['title\n\ns1\n\nafter', 'partial'])
+})
+it('pptx stats always carry slides', () =>
+  expect(builder().finish({}).stats).toEqual({ blocks: 0, chars: 0, slides: 0 }))
+it('createProbe stops at the first block with text and stores nothing', () => {
+  const pr = createProbe()
+  expect(pr.add(p(' '))).toBe('empty')
+  expect(pr.found).toBe(false)
+  expect(pr.add(p('x'))).toBe('stopped')
+  expect(pr.found).toBe(true)
+})
+
+// ── Beyond the brief's tests: the remaining rules of Task 12 ──
+
+it('builds fresh blocks with fixed keys and normalized text', () => {
+  const b = builder()
+  const input = {
+    kind: 'list-item' as const,
+    level: 2,
+    ordered: true,
+    text: ` one${NBSP} two `,
+    path: ['P'],
+    source: src,
+  }
+  b.add(input)
+  const [block] = b.finish({}).blocks
+  expect(block).toEqual({ kind: 'list-item', level: 2, ordered: true, text: 'one two', path: ['P'], source: src })
+  expect(block).not.toBe(input)
+  expect(block?.path).not.toBe(input.path)
+})
+
+it('table text drops outer empty rows (rows keep them); display is used when given', () => {
+  const b = builder()
+  b.addTable({
+    rows: [
+      ['', null],
+      [' a\nb ', 'c'],
+      ['', ''],
+      ['d', null],
+      [null, ''],
+    ],
+    path: [],
+    source: src,
+  })
+  b.addTable({ rows: [[0.1, true]], display: [['10%', 'TRUE']], path: [], source: src })
+  const r = b.finish({})
+  expect(r.blocks.map((x) => x.text)).toEqual(['a b | c\n\nd', '10% | TRUE'])
+  expect((r.blocks[0] as TableBlock).rows).toEqual([
+    ['', null],
+    ['a\nb', 'c'],
+    ['', ''],
+    ['d', null],
+    [null, ''],
+  ])
+  expect((r.blocks[1] as TableBlock).rows).toEqual([[0.1, true]])
+})
+
+it('does not add a table whose cells are all empty or null', () => {
+  const b = builder()
+  expect(
+    b.addTable({
+      rows: [
+        [' ', null],
+        [ZWSP, ''],
+      ],
+      path: [],
+      source: src,
+    }),
+  ).toBe('empty')
+  expect(b.addTable({ rows: [], path: [], source: src })).toBe('empty')
+  expect(b.finish({})).toMatchObject({ status: 'empty', blocks: [], text: '' })
+})
+
+it('cuts a table by maxOutputChars at a row boundary, keeping its row arrays in step', () => {
+  const b = builder({ limits: { maxOutputChars: 20 } })
+  b.add(p('ab')) // 2 chars, then the table pays 2 for the separator
+  const res = b.addTable({
+    rows: [
+      ['r1', 'x'],
+      ['r2', 'y'],
+      ['r3', 'z'],
+    ],
+    path: [],
+    source: src,
+    rowNumbers: [4, 7, 9],
+    columnNumbers: [1, 3],
+    hiddenRows: [7, 9],
+    hiddenColumns: [3],
+  })
+  expect(res).toBe('stopped')
+  const r = b.finish({})
+  expect(r.text).toBe('ab\n\nr1 | x\nr2 | y') // 17 chars; a third row would need 7 more
+  expect(r.text.length).toBeLessThanOrEqual(20)
+  expect(r.blocks[1]).toEqual({
+    kind: 'table',
+    text: 'r1 | x\nr2 | y',
+    path: [],
+    source: src,
+    rows: [
+      ['r1', 'x'],
+      ['r2', 'y'],
+    ],
+    rowNumbers: [4, 7],
+    columnNumbers: [1, 3],
+    hiddenRows: [7],
+    hiddenColumns: [3],
+  })
+  expect(r.warnings).toEqual([{ code: 'OUTPUT_TRUNCATED', message: expect.any(String), limit: 'maxOutputChars' }])
+})
+
+it('drops a cut table whose fitting rows are all empty', () => {
+  const b = builder({ limits: { maxCells: 2 } })
+  expect(
+    b.addTable({
+      rows: [
+        ['', null],
+        ['a', 'b'],
+      ],
+      path: [],
+      source: src,
+    }),
+  ).toBe('stopped')
+  expect(b.finish({})).toMatchObject({ status: 'partial', blocks: [], text: '' })
+})
+
+it('a table needs a free block: maxBlocks cuts it to 0 rows', () => {
+  const b = builder({ limits: { maxBlocks: 1 } })
+  b.add(p('a'))
+  expect(b.addTable({ rows: [['x']], path: [], source: src })).toBe('stopped')
+  const r = b.finish({})
+  expect([r.text, r.warnings[0]?.limit]).toEqual(['a', 'maxBlocks'])
+})
+
+it('in error mode a table that does not fit throws and adds nothing', () => {
+  const b = builder({ limits: { maxCells: 3 }, onOutputLimit: 'error' })
+  let err: unknown
+  try {
+    b.addTable({
+      rows: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+      path: [],
+      source: src,
+    })
+  } catch (e) {
+    err = e
+  }
+  expect(err).toBeInstanceOf(DocError)
+  expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxCells', message: expect.stringContaining('maxCells') })
+  expect([b.stopped, b.finish({}).blocks]).toEqual([false, []])
+})
+
+it('accepts a block that reaches a limit exactly', () => {
+  const b = builder({ limits: { maxOutputChars: 9, maxBlocks: 2, maxCells: 2 } })
+  expect(b.add(p('abc'))).toBe('added')
+  expect(b.addTable({ rows: [['d', 'e']], path: [], source: src })).toBe('stopped') // 3 + 2 + 'd | e' = 10 > 9
+  const c = builder({ limits: { maxOutputChars: 10, maxBlocks: 2, maxCells: 2 } })
+  c.add(p('abc'))
+  expect(c.addTable({ rows: [['d', 'e']], path: [], source: src })).toBe('added')
+  expect(c.finish({})).toMatchObject({ status: 'ok', text: 'abc\n\nd | e', stats: { chars: 10 } })
+})
+
+it('once stopped, every add, addTable and fill returns stopped, even without text', () => {
+  const b = builder({ limits: { maxBlocks: 0 } })
+  const s = b.placeholder()
+  expect(b.add(p('a'))).toBe('stopped')
+  expect(b.add(p(' '))).toBe('stopped')
+  expect(b.addTable({ rows: [[null]], path: [], source: src })).toBe('stopped')
+  expect(b.fill(s, [])).toBe('stopped')
+  const r = b.finish({})
+  expect([r.status, r.warnings.length, r.warnings[0]?.limit]).toEqual(['partial', 1, 'maxBlocks'])
+})
+
+it('fill returns empty when no block has text and added when one does; unfilled slots leave no trace', () => {
+  const b = builder()
+  const s1 = b.placeholder()
+  const s2 = b.placeholder()
+  b.placeholder()
+  expect(b.fill(s1, [p(' '), p(ZWSP)])).toBe('empty')
+  expect(b.fill(s2, [p(' '), p('x')])).toBe('added')
+  expect(b.finish({})).toMatchObject({ status: 'ok', text: 'x', stats: { blocks: 1, chars: 1 } })
+})
+
+it('blocks placed by fill count for hasBlocksSince and setPathSince; empty and unfilled slots do not', () => {
+  const b = builder()
+  const m = b.mark()
+  const s = b.placeholder()
+  const t = b.placeholder()
+  b.placeholder()
+  expect(b.fill(t, [p(' ')])).toBe('empty')
+  expect(b.hasBlocksSince(m)).toBe(false)
+  b.fill(s, [{ kind: 'heading', level: 1, text: 'H', path: [], source: src }, p('q')])
+  expect(b.hasBlocksSince(m)).toBe(true)
+  b.setPathSince(m, ['H'])
+  expect(b.finish({}).blocks.map((x) => [x.text, x.path])).toEqual([
+    ['H', []],
+    ['q', ['H']],
+  ])
+})
+
+it('rollback removes slots reserved after the mark; a slot fills once and only while it is in the output', () => {
+  const b = builder()
+  const m = b.mark()
+  const s = b.placeholder()
+  b.rollback(m)
+  expect(() => b.fill(s, [p('x')])).toThrow(/placeholder/i)
+  const t = b.placeholder()
+  b.fill(t, [p('y')])
+  expect(() => b.fill(t, [p('z')])).toThrow(/once/)
+  expect(() => b.fill(createProbe().placeholder(), [p('w')])).toThrow(/placeholder/i)
+  expect(b.finish({}).text).toBe('y')
+})
+
+it('rollback restores the character and cell budget too', () => {
+  const b = builder({ limits: { maxOutputChars: 5, maxCells: 1 } })
+  const m = b.mark()
+  b.addTable({ rows: [['abcd']], path: [], source: src })
+  b.rollback(m)
+  expect(b.add(p('fghij'))).toBe('added')
+  b.rollback(m)
+  expect(b.addTable({ rows: [['k']], path: [], source: src })).toBe('added')
+  expect(b.finish({})).toMatchObject({ status: 'ok', text: 'k' })
+})
+
+it('caps path elements without splitting a surrogate pair', () => {
+  const b = builder()
+  const long = `${'a'.repeat(198)}😀${'b'.repeat(10)}` // the pair sits at indexes 198 and 199
+  b.add({ kind: 'paragraph', text: 'x', path: ['short', long, 'c'.repeat(200)], source: src })
+  const m = b.mark()
+  b.add(p('y'))
+  b.setPathSince(m, ['d'.repeat(201)])
+  const [x, y] = b.finish({}).blocks
+  expect(x?.path).toEqual(['short', `${'a'.repeat(198)}…`, 'c'.repeat(200)])
+  expect(y?.path).toEqual([`${'d'.repeat(199)}…`])
+})
+
+it('skipPart gives one PART_SKIPPED per part, naming the reason, without count', () => {
+  const b = builder()
+  b.skipPart('ppt/slides/slide2.xml', 'Malformed XML')
+  b.skipPart('PPT/Slides/Slide2.XML', 'another reason')
+  b.skipPart('ppt/slides/slide3.xml', 'Truncated data')
+  const r = b.finish({})
+  expect(r.warnings).toEqual([
+    { code: 'PART_SKIPPED', message: expect.stringContaining('Malformed XML'), part: 'ppt/slides/slide2.xml' },
+    { code: 'PART_SKIPPED', message: expect.stringContaining('Truncated data'), part: 'ppt/slides/slide3.xml' },
+  ])
+})
+
+it('UNSUPPORTED_CONTENT is one warning per (part, kind) with a summed count, and never makes the result partial', () => {
+  const b = builder()
+  b.add(p('x'))
+  b.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+  b.warnUnsupported('ppt/slides/slide1.xml', 'ole', 3)
+  b.warnUnsupported('ppt/slides/SLIDE1.xml', 'chart', 2)
+  b.warnUnsupported('ppt/slides/slide2.xml', 'chart')
+  const r = b.finish({})
+  expect(r.status).toBe('ok')
+  expect(r.warnings).toEqual([
+    {
+      code: 'UNSUPPORTED_CONTENT',
+      message: expect.any(String),
+      part: 'ppt/slides/slide1.xml',
+      kind: 'chart',
+      count: 3,
+    },
+    { code: 'UNSUPPORTED_CONTENT', message: expect.any(String), part: 'ppt/slides/slide1.xml', kind: 'ole', count: 3 },
+    {
+      code: 'UNSUPPORTED_CONTENT',
+      message: expect.any(String),
+      part: 'ppt/slides/slide2.xml',
+      kind: 'chart',
+      count: 1,
+    },
+  ])
+})
+
+it('summarizes hidden counts, stats per format, version and conversion', () => {
+  const opts = (o: ExtractOptions) => resolveOptions(o)
+  const pptx = new ResultBuilder('pptx', opts({ include: { hidden: true } }))
+  pptx.countHidden('slides')
+  pptx.countHidden('paragraphs', 4)
+  pptx.countUnit()
+  pptx.countUnit()
+  const r = pptx.finish({ title: 'T' }, { from: 'ppt', to: 'pptx' })
+  expect(r).toMatchObject({
+    format: 'pptx',
+    metadata: { title: 'T' },
+    version: EXTRACTOR_VERSION,
+    conversion: { from: 'ppt', to: 'pptx' },
+    stats: { blocks: 0, chars: 0, slides: 2 },
+    hidden: { found: true, included: true, complete: true, slides: 1, paragraphs: 4, shapes: 0 },
+  })
+  const xlsx = new ResultBuilder('xlsx', opts({}))
+  xlsx.countUnit()
+  const x = xlsx.finish({})
+  expect(x.stats).toEqual({ blocks: 0, chars: 0, sheets: 1 })
+  expect('conversion' in x).toBe(false)
+  expect(new ResultBuilder('docx', opts({})).finish({}).stats).toEqual({ blocks: 0, chars: 0 })
+})
+
+it('exposes the options it writes by', () => {
+  const c = new AbortController()
+  const b = new ResultBuilder('pptx', resolveOptions({ signal: c.signal, include: { hidden: true } }))
+  expect([b.signal, b.includeHidden, b.stopped]).toEqual([c.signal, true, false])
+  expect(builder().signal).toBeUndefined()
+  expect(builder().includeHidden).toBe(false)
+})
+
+it('StopReading is an Error, not a DocError', () => {
+  const e = new StopReading()
+  expect(e).toBeInstanceOf(Error)
+  expect(e).not.toBeInstanceOf(DocError)
+  expect(e.name).toBe('StopReading')
+})
+
+it('the probe sees tables and filled slots, says includeHidden, and ignores warnings and hidden counts', () => {
+  const pr = createProbe()
+  expect(pr.includeHidden).toBe(true)
+  pr.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+  pr.countHidden('shapes')
+  expect(pr.addTable({ rows: [[null, ' ']], path: [], source: src })).toBe('empty')
+  const s = pr.placeholder()
+  expect(pr.fill(s, [p(ZWSP)])).toBe('empty')
+  expect(pr.found).toBe(false)
+  expect(pr.addTable({ rows: [[null, 'v']], path: [], source: src })).toBe('stopped')
+  expect(pr.found).toBe(true)
+  expect(pr.add(p(' '))).toBe('stopped') // stays stopped
+  const q = createProbe()
+  expect(q.fill(q.placeholder(), [p(''), p('z')])).toBe('stopped')
+  expect(q.found).toBe(true)
+  const n = createProbe()
+  expect(n.addTable({ rows: [[0]], path: [], source: src })).toBe('stopped') // a number is content
+})
