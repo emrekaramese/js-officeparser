@@ -163,9 +163,9 @@ The result of `extract` for a two-slide deck whose second slide is hidden:
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
   65,536 characters.
 - **`warnings`**: what could not be read in full.
-  - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read. `part` names it (its first 1,024 characters).
-    The first 1,000 such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were
-    skipped.
+  - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read. `part` names it (its first 1,024 characters,
+    then '…' when longer). The first 1,000 such parts are named; one more `PART_SKIPPED` warning, without a `part`,
+    says that more were skipped.
   - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart or an OLE object, with its `kind` and
     `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
@@ -209,6 +209,9 @@ if (result.status !== 'error' && result.hidden.found) {
   slides are not marked.
 - `hidden.complete: false` means the output was truncated before the end of the file. The counts then cover only the
   part that was read.
+- A hidden footer is counted only when no visible footer shows the same text, which is known only at the end of the
+  deck. When more hidden footers wait for that than the output limits could show, the next ones are counted at once,
+  so in such decks `shapes` can be a little higher than what `include: { hidden: true }` would add.
 
 ## Limits and untrusted input
 
@@ -505,10 +508,13 @@ js-officeparser --help | --version
 | `--version`               | Print the package version.                                   |
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
-  (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr.
+  (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the
+  `hidden` summary are part of the JSON on stdout instead.
 - **Exit codes.** `0` when the file was read (status `ok`, `partial` or `empty`), `1` for a document error, and `2`
-  for a usage error, a file that cannot be read or output that cannot be written. A failed write ends the output
-  with one error line. When a pipe's reader stops early (`| head`), the rest is dropped quietly.
+  for a usage error, a file that cannot be read or output that cannot be written. A failed write stops the output and
+  is reported in one error line (in text mode the warnings and the note still follow on stderr); it gives `2` even
+  for a document error. When a pipe's reader stops early (`| head`), the rest is dropped quietly and the exit code
+  stays as it would have been.
 - **Limits.** The default limits apply.
 
 ## License

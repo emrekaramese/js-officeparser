@@ -73,7 +73,8 @@ it('applies an m:dPr that comes after items from where it appears', async () => 
 
 it('builds a structure from its arguments in schema order, also when they come in another order', async () => {
   // Ruling: the order of a structure's arguments follows its schema template (CT_F: m:num, then m:den); arguments in
-  // a schema-invalid order are accepted as they are and placed by that template.
+  // a schema-invalid order are accepted as they are and placed by that template below the output limit. Past it, an
+  // argument that comes after the limit is reached is not read (the accepted cost of the ruling).
   const xml = `<m:f><m:den>${r('b')}</m:den><m:num>${r('a')}</m:num></m:f>`
   expect(await linear(xml, DEFAULT_LIMITS.maxOutputChars)).toBe('(a)/(b)')
 })

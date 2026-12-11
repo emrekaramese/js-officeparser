@@ -244,7 +244,10 @@ export interface Warning {
   code: 'PART_SKIPPED' | 'UNSUPPORTED_CONTENT' | 'OUTPUT_TRUNCATED' | 'FORMULA_RESULT_MISSING'
   /** English, for humans. */
   message: string
-  /** Path of the ZIP part. */
+  /**
+   * Path of the ZIP part: its first 1,024 characters followed by '…' when it is longer. Absent on the one
+   * PART_SKIPPED warning that says further skipped parts are not named.
+   */
   part?: string
   /** UNSUPPORTED_CONTENT only. */
   kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue'
