@@ -1,25 +1,10 @@
 #!/usr/bin/env node
 import { createReadStream } from 'node:fs'
+import { readBounded } from './cli/read-bounded'
 import { type CliIo, runCli } from './cli/run'
-import { DEFAULT_LIMITS } from './index'
 
 // The bin entry point: runCli with the Node process streams and files. No top-level await, and the exit code is set
 // rather than forced with process.exit, so pending stdout writes still reach a pipe.
-
-/**
- * Reads `stream` to its end, but stops one chunk past maxInputBytes: extract rejects a larger input with
- * LIMIT_EXCEEDED, so a huge file or an endless pipe is never held whole in memory.
- */
-async function readBounded(stream: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for await (const chunk of stream) {
-    chunks.push(chunk)
-    size += chunk.length
-    if (size > DEFAULT_LIMITS.maxInputBytes) break
-  }
-  return Buffer.concat(chunks)
-}
 
 const io: CliIo = {
   stdout: (s) => {

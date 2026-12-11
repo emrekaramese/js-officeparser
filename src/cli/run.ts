@@ -1,5 +1,5 @@
 import type { ExtractOptions, ExtractResult, HiddenKind, HiddenSummary, Warning } from '../api/types'
-import { extract } from '../index'
+import { EXTRACTOR_VERSION, extract } from '../index'
 
 // The js-officeparser command (spec §6, CLI). It reads the file itself and hands its bytes to the root extract; the
 // file name never decides the format. stdout carries only the text or the JSON result, so it can be piped; warnings,
@@ -20,15 +20,19 @@ const EXIT_USAGE = 2
 const EXIT_IO = 2
 
 const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
+       js-officeparser --help | --version
 
-Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
+Prints the text of a PPTX file. "-" reads the file from stdin.
+DOCX and XLSX arrive in later 2.0 pre-releases; the options for them are already accepted.
 
   --json                   print the whole result as JSON
-  --hidden                 include hidden slides, sheets, rows, columns, shapes and text
-  --comments               include DOCX comments
+  --hidden                 include hidden slides and shapes (XLSX: sheets, rows, columns; DOCX: text)
+  --comments               DOCX only: include comments
   --no-notes               leave out PPTX speaker notes
-  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
+  --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)
   --on-output-limit=error  fail instead of truncating when an output limit is reached
+  -h, --help               print this help
+  --version                print the version (the result's version field)
 
 Exit codes: 0 success, 1 document error, 2 usage or I/O error.
 `
@@ -43,12 +47,11 @@ const HIDDEN_NOUNS: ReadonlyArray<readonly [HiddenKind, string]> = [
   ['paragraphs', 'paragraph'],
 ]
 
-/** A parsed command line: the file ('-' for stdin), the output mode and the extract options. */
-interface Command {
-  file: string
-  json: boolean
-  options: ExtractOptions
-}
+/** A parsed command line: help, the version, or an extraction (the file, '-' for stdin; the output mode; the options). */
+type Command =
+  | { action: 'help' }
+  | { action: 'version' }
+  | { action: 'extract'; file: string; json: boolean; options: ExtractOptions }
 
 /**
  * Runs the command for `argv` (the arguments after the script name) and resolves to its exit code. `base` is for tests
@@ -60,6 +63,14 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
   if (typeof command === 'string') {
     io.stderr(`error: ${oneLine(command)}\n${USAGE}`)
     return EXIT_USAGE
+  }
+  if (command.action === 'help') {
+    io.stdout(USAGE)
+    return EXIT_OK
+  }
+  if (command.action === 'version') {
+    io.stdout(`${EXTRACTOR_VERSION}\n`)
+    return EXIT_OK
   }
   let bytes: Uint8Array
   try {
@@ -75,10 +86,15 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
   return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
 }
 
-/** The command `argv` asks for, or why it is not a valid command line. */
+/**
+ * The command `argv` asks for, or why it is not a valid command line. An invalid argument wins over --help and
+ * --version; --help and --version win over a missing file.
+ */
 function parse(argv: readonly string[]): Command | string {
   let file: string | undefined
   let json = false
+  let help = false
+  let version = false
   const include = { notes: true, headersFooters: true, comments: false, hidden: false }
   let failOnOutputLimit = false
   for (const arg of argv) {
@@ -101,16 +117,27 @@ function parse(argv: readonly string[]): Command | string {
       case '--on-output-limit=error':
         failOnOutputLimit = true
         break
+      case '--help':
+      case '-h':
+        help = true
+        break
+      case '--version':
+        version = true
+        break
       default:
+        if (arg.startsWith('--on-output-limit='))
+          return `--on-output-limit accepts only "error" (got "${arg.slice('--on-output-limit='.length)}")`
         if (arg.startsWith('-') && arg !== '-') return `unknown option ${arg}`
         if (file !== undefined) return `unexpected argument ${arg}; give a single file`
         file = arg
     }
   }
+  if (help) return { action: 'help' }
+  if (version) return { action: 'version' }
   if (file === undefined) return 'no file given (use - to read from stdin)'
   const options: ExtractOptions = { include }
   if (failOnOutputLimit) options.onOutputLimit = 'error'
-  return { file, json, options }
+  return { action: 'extract', file, json, options }
 }
 
 /** Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. */
@@ -130,11 +157,15 @@ function warningLine(w: Warning): string {
   return `warning: ${w.code}${part} ${oneLine(w.message)}\n`
 }
 
-/** The note on hidden content left out (spec §6, CLI), e.g. `note: 1 hidden slide, 2 hidden shapes skipped; …`. */
+/**
+ * The note on hidden content left out (spec §6, CLI), e.g. `note: 1 hidden slide, 2 hidden shapes skipped; …`. When
+ * the output was truncated the file was not scanned to its end, so each count is a lower bound: `at least 1 hidden …`.
+ */
 function hiddenNote(hidden: HiddenSummary): string | undefined {
   if (!hidden.found || hidden.included) return undefined
+  const atLeast = hidden.complete ? '' : 'at least '
   const counts = HIDDEN_NOUNS.filter(([kind]) => hidden[kind] > 0).map(
-    ([kind, noun]) => `${hidden[kind]} hidden ${noun}${hidden[kind] === 1 ? '' : 's'}`,
+    ([kind, noun]) => `${atLeast}${hidden[kind]} hidden ${noun}${hidden[kind] === 1 ? '' : 's'}`,
   )
   return `note: ${counts.join(', ')} skipped; use --hidden\n`
 }

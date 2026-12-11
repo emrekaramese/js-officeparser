@@ -1,4 +1,5 @@
 import { runCli } from '../../../src/cli/run.ts'
+import { EXTRACTOR_VERSION } from '../../../src/index.ts'
 import { enc } from '../../helpers/common.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
 
@@ -79,12 +80,86 @@ it('A1: the file name never decides the format', async () => {
 
 // Beyond the brief: the exact stderr of each failure kind, stdout kept clean, and the one-line guarantee.
 
+/** The usage text, as --help prints it. */
+async function usage(): Promise<string> {
+  const x = io()
+  await runCli(['--help'], x.io)
+  return x.out.stdout
+}
+
 it('a usage error prints the reason and the usage on stderr, nothing on stdout', async () => {
+  const text = await usage()
   for (const argv of [[], ['a.pptx', '--bogus'], ['a.pptx', 'b.pptx'], ['--on-output-limit=truncate', 'a.pptx']]) {
     const x = io({ 'a.pptx': deck, 'b.pptx': deck })
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(2)
     expect(x.out.stdout).toBe('')
-    expect(x.out.stderr).toMatch(/^error: .+\nUsage: js-officeparser <file\|-> /)
+    expect(x.out.stderr).toMatch(/^error: [^\n]+\nUsage: js-officeparser <file\|-> /)
+    expect(x.out.stderr.slice(x.out.stderr.indexOf('\n') + 1)).toBe(text)
+  }
+})
+it('--on-output-limit with a value other than error names the option and the value it accepts', async () => {
+  const text = await usage()
+  for (const value of ['truncate', 'ERROR', '']) {
+    const x = io({ 'a.pptx': deck })
+    expect(await runCli(['a.pptx', `--on-output-limit=${value}`], x.io), value).toBe(2)
+    expect(x.out).toEqual({
+      stdout: '',
+      stderr: `error: --on-output-limit accepts only "error" (got "${value}")\n${text}`,
+    })
+  }
+})
+it('the usage claims only PPTX and says which format each DOCX or XLSX option applies to', async () => {
+  const text = await usage()
+  expect(text).toMatch(/^Usage: js-officeparser <file\|-> \[--json\] \[--hidden\] \[--comments\] \[--no-notes\] /)
+  expect(text).toContain(
+    '\nPrints the text of a PPTX file. "-" reads the file from stdin.\n' +
+      'DOCX and XLSX arrive in later 2.0 pre-releases; the options for them are already accepted.\n',
+  )
+  expect(text).not.toMatch(/DOCX, XLSX or PPTX/)
+  expect(text).toContain(
+    '\n  --hidden                 include hidden slides and shapes (XLSX: sheets, rows, columns; DOCX: text)\n',
+  )
+  expect(text).toContain('\n  --comments               DOCX only: include comments\n')
+  expect(text).toContain('\n  --no-notes               leave out PPTX speaker notes\n')
+  expect(text).toContain('\n  --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)\n')
+  expect(text).toContain('\n  -h, --help               print this help\n')
+  expect(text).toContain("\n  --version                print the version (the result's version field)\n")
+})
+it('--help and -h print the usage on stdout and exit 0, with or without a file', async () => {
+  const text = await usage()
+  expect(text).toMatch(
+    /^Usage: js-officeparser <file\|-> [\s\S]*\nExit codes: 0 success, 1 document error, 2 usage or I\/O error\.\n$/,
+  )
+  for (const argv of [['--help'], ['-h'], ['a.pptx', '--help'], ['-h', '--json'], ['--version', '-h']]) {
+    const x = io({ 'a.pptx': deck })
+    expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(0)
+    expect(x.out).toEqual({ stdout: text, stderr: '' })
+  }
+})
+it('--version prints the version of the result (EXTRACTOR_VERSION) and exits 0, with or without a file', async () => {
+  const json = io({ 'a.pptx': deck })
+  expect(await runCli(['a.pptx', '--json'], json.io)).toBe(0)
+  expect(JSON.parse(json.out.stdout).version).toBe(EXTRACTOR_VERSION)
+  for (const argv of [['--version'], ['a.pptx', '--version'], ['--json', '--version']]) {
+    const x = io({ 'a.pptx': deck })
+    expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(0)
+    expect(x.out).toEqual({ stdout: `${EXTRACTOR_VERSION}\n`, stderr: '' })
+  }
+})
+it('an invalid argument wins over --help and --version', async () => {
+  const text = await usage()
+  for (const argv of [
+    ['--help', '--bogus'],
+    ['--bogus', '-h'],
+    ['a.pptx', '--version', '--bogus'],
+    ['--help', 'a.pptx', 'b.pptx'],
+    ['-h', '--on-output-limit=truncate'],
+  ]) {
+    const x = io({ 'a.pptx': deck, 'b.pptx': deck })
+    expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(2)
+    expect(x.out.stdout).toBe('')
+    expect(x.out.stderr).toMatch(/^error: [^\n]+\nUsage: /)
+    expect(x.out.stderr.slice(x.out.stderr.indexOf('\n') + 1)).toBe(text)
   }
 })
 it('an unreadable input exits 2 with one error line naming it', async () => {
@@ -133,6 +208,29 @@ it('the hidden note counts each kind in order, singular and plural', async () =>
   expect(await runCli(['a.pptx'], x.io)).toBe(0)
   expect(x.out.stdout).toBe('A\n')
   expect(x.out.stderr).toBe('note: 1 hidden slide, 2 hidden shapes skipped; use --hidden\n')
+})
+it('after truncation the hidden note gives each count as a lower bound', async () => {
+  const d = buildPptx({
+    slides: [
+      { shapes: shape.title('B'), show: '0' },
+      { shapes: shape.textBox(['x'], { hidden: '1' }) + shape.textBox(['a', 'b', 'c']) },
+    ],
+  })
+  // hidden.complete is true: the counts are exact and the wording is unchanged.
+  const whole = io({ 'a.pptx': d })
+  expect(await runCli(['a.pptx'], whole.io)).toBe(0)
+  expect(whole.out.stdout).toBe('a\n\nb\n\nc\n')
+  expect(whole.out.stderr).toBe('note: 1 hidden slide, 1 hidden shape skipped; use --hidden\n')
+  // hidden.complete is false: the output stopped after one block, so the rest of the file was not scanned.
+  const cut = io({ 'a.pptx': d })
+  expect(await runCli(['a.pptx'], cut.io, { limits: { maxBlocks: 1 } })).toBe(0)
+  expect(cut.out.stdout).toBe('a\n')
+  expect(cut.out.stderr).toMatch(
+    /^warning: OUTPUT_TRUNCATED [^\n]+\nnote: at least 1 hidden slide, at least 1 hidden shape skipped; use --hidden\n$/,
+  )
+  const json = io({ 'a.pptx': d })
+  await runCli(['a.pptx', '--json'], json.io, { limits: { maxBlocks: 1 } })
+  expect(JSON.parse(json.out.stdout).hidden).toMatchObject({ complete: false, slides: 1, shapes: 1 })
 })
 it('an empty document prints an empty line', async () => {
   const x = io({ 'a.pptx': buildPptx({ slides: [{ shapes: '' }] }) })
