@@ -1,0 +1,34 @@
+{
+  "status": "ok",
+  "text": "TEST",
+  "blocks": [
+    {
+      "kind": "table",
+      "text": "TEST",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      },
+      "rows": [
+        [
+          "TEST"
+        ]
+      ]
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

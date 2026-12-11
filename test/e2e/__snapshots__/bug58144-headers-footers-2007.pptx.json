@@ -1,0 +1,54 @@
+{
+  "status": "ok",
+  "text": "Test file\n\nHas some text in the headers and footers\n\nSlide footer",
+  "blocks": [
+    {
+      "kind": "heading",
+      "level": 1,
+      "text": "Test file",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Has some text in the headers and footers",
+      "path": [
+        "Test file"
+      ],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Slide footer",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "footer"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

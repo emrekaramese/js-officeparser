@@ -1,0 +1,65 @@
+{
+  "status": "ok",
+  "text": "First page title\n\nFirst page subtitle\n\n2nd page subtitle\n\nFooter from the master slide",
+  "blocks": [
+    {
+      "kind": "heading",
+      "level": 1,
+      "text": "First page title",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "First page subtitle",
+      "path": [
+        "First page title"
+      ],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "2nd page subtitle",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 2,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Footer from the master slide",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 2,
+        "hidden": false,
+        "part": "footer"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

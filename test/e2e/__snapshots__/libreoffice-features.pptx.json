@@ -1,0 +1,123 @@
+{
+  "status": "ok",
+  "text": "Quarterly Review\n\nRevenue grew in every region.\n\nCosts stayed flat.\n\nRegional Numbers\n\nRegion | Q1 | Q2\nNorth | 120 | 135\nSouth |  | 98\n\nTeam\n\nGrouped box one\n\nGrouped box two",
+  "blocks": [
+    {
+      "kind": "paragraph",
+      "text": "Quarterly Review",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Revenue grew in every region.",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Costs stayed flat.",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Regional Numbers",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 2,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "table",
+      "text": "Region | Q1 | Q2\nNorth | 120 | 135\nSouth |  | 98",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 2,
+        "hidden": false,
+        "part": "slide"
+      },
+      "rows": [
+        [
+          "Region",
+          "Q1",
+          "Q2"
+        ],
+        [
+          "North",
+          "120",
+          "135"
+        ],
+        [
+          "South",
+          "",
+          "98"
+        ]
+      ]
+    },
+    {
+      "kind": "paragraph",
+      "text": "Team",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 3,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Grouped box one",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 3,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Grouped box two",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 3,
+        "hidden": false,
+        "part": "slide"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": true,
+    "included": false,
+    "complete": true,
+    "slides": 1,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

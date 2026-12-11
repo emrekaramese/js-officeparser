@@ -1,0 +1,128 @@
+{
+  "status": "ok",
+  "text": "abc\n\ndef\n\nghi\n\nThis file contains a SmartArt diagram\n\nTesting:\n\nGradient fill on shape (with 25% transparency set)\n\nImage fill on shape\n\nText alignment inside text box\n\nText box positioning relative to shape (when text is centered it’s not in the center of the circles)\n\nShapes are styled with theme",
+  "blocks": [
+    {
+      "kind": "paragraph",
+      "text": "abc",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "def",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "ghi",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "This file contains a SmartArt diagram",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Testing:",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Gradient fill on shape (with 25% transparency set)",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Image fill on shape",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Text alignment inside text box",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Text box positioning relative to shape (when text is centered it’s not in the center of the circles)",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Shapes are styled with theme",
+      "path": [],
+      "source": {
+        "format": "pptx",
+        "slide": 1,
+        "hidden": false,
+        "part": "slide"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}
