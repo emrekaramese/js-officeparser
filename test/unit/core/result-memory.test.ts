@@ -109,3 +109,23 @@ it('a skipped part named by megabytes of characters is remembered and shown in a
   expect(r.warnings.map((w) => w.part)).toEqual(names.map((name) => `${name.slice(0, 1024)}…`))
   expect(grown).toBeLessThan(2 * MiB)
 })
+
+it('thousands of distinct skipped parts with long names: the first 1,000 are named, in bounded memory', () => {
+  // 5,000 missing parts named by 1,100 characters that differ only at their end. Each name was shown in two-byte
+  // characters (its ellipsis) and remembered by a key of as many: about 4 KiB each, 21 MiB in all.
+  const names = Array.from({ length: 5000 }, (_, i) => `ppt/diagrams/${'x'.repeat(1100)}${i}.xml`)
+  for (const name of names) name.indexOf('!') // flattens it
+  const b = new ResultBuilder('pptx', resolveOptions({}))
+  const grown = retained(() => {
+    for (const name of names) b.skipPart(name, 'Part not found')
+    for (const name of names) b.skipPart(name.toUpperCase(), 'Part not found')
+    return b
+  }, 1)
+  expect(grown).toBeLessThan(3 * MiB)
+  const r = b.finish({})
+  expect(r.status).toBe('partial')
+  expect(r.warnings.slice(0, 1000).map((w) => w.part)).toEqual(names.slice(0, 1000).map((n) => `${n.slice(0, 1024)}…`))
+  expect(r.warnings.slice(1000)).toEqual([
+    { code: 'PART_SKIPPED', message: 'More parts could not be read and were skipped; only the first 1000 are named' },
+  ])
+})

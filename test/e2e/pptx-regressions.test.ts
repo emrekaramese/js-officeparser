@@ -12,7 +12,7 @@ import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
 import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
 import { MiB, retainedBytes } from '../helpers/heap.ts'
-import { buildPptx, CORE, type PptxSpec, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
+import { buildPptx, CORE, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
 const read = async (spec: PptxSpec) => asSuccess(await extract(buildPptx(spec)))
 
@@ -307,6 +307,53 @@ describe('A3: a text cut where no output can show it gives the output of the who
     )
     const table = r.blocks.at(-1) as TableBlock
     expect([r.status, table.text, table.rows[1]?.[1] === t]).toEqual(['ok', 'a | b\nc | x y', true])
+  })
+})
+
+describe('spec §9: a deck that names thousands of missing parts gives a small result', () => {
+  it('6,000 SmartArt frames whose data parts, named by 1,100 characters each, are missing, under EDGE_LIMITS', async () => {
+    // Each name was shown whole up to 1,024 characters in its own warning and remembered by a key of as many, both
+    // two-byte strings: 6,000 warnings (14 MiB kept, 6.8 MB of JSON) for a deck of 94 KB; 42 MiB held while reading.
+    const frames = 6000
+    const spec: PptxSpec = {
+      slides: [
+        {
+          shapes: Array.from({ length: frames }, (_, k) => shape.smartArt({ dm: `rIdD${k}` })).join(''),
+          rels: Array.from({ length: frames }, (_, k) => ({
+            id: `rIdD${k}`,
+            type: REL.diagramData,
+            target: `../diagrams/${'x'.repeat(1100)}${k}.xml`,
+          })),
+        },
+      ],
+    }
+    const bytes = buildPptx(spec)
+    let held = 0
+    let checks = 0
+    const base = retainedBytes()
+    const signal = {
+      reason: undefined,
+      addEventListener() {},
+      removeEventListener() {},
+      get aborted() {
+        if (++checks % 512 === 0) held = Math.max(held, retainedBytes() - base)
+        return false
+      },
+    }
+    const r = asSuccess(await extract(bytes, { limits: EDGE_LIMITS, signal: signal as unknown as AbortSignal }))
+    const kept = retainedBytes() - base
+    expect(spec.slides.length).toBe(1) // the deck spec stays reachable to the end
+    expect(checks).toBeGreaterThan(512 * 4)
+    expect(r.status).toBe('partial')
+    expect(r.warnings).toHaveLength(1001)
+    expect(r.warnings[0]?.part).toBe(`ppt/diagrams/${'x'.repeat(1011)}…`)
+    expect(r.warnings[1000]).toEqual({
+      code: 'PART_SKIPPED',
+      message: 'More parts could not be read and were skipped; only the first 1000 are named',
+    })
+    expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
+    expect(kept).toBeLessThan(6 * MiB)
+    expect(held).toBeLessThan(30 * MiB)
   })
 })
 

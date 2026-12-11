@@ -115,6 +115,9 @@ const MAX_PATH_ELEMENT = 200
 /** The most characters of a part name a PART_SKIPPED warning shows (see skipPart). */
 const MAX_PART = 1024
 
+/** The most PART_SKIPPED warnings that name a part (see skipPart). */
+const MAX_SKIPPED = 1000
+
 /** A placeholder: an ordered place in the output, filled once. */
 class Slot {
   /** The builder that reserved it. */
@@ -183,7 +186,11 @@ export class ResultBuilder implements BlockSink {
   /** Whether a PART_SKIPPED or OUTPUT_TRUNCATED warning exists. */
   #lost = false
   readonly #warnings: Warning[] = []
+  /** The keys of the parts skipped (see skipPart): a name up to MAX_PART characters, past it its length and hash. */
   readonly #skipped = new Set<string>()
+  readonly #skippedLong = new Set<string>()
+  /** More than MAX_SKIPPED parts were skipped: the warning that says so has been given. */
+  #skippedMore = false
   readonly #unsupported = new Map<string, Warning>()
 
   constructor(format: OfficeFormat, opts: ResolvedOptions) {
@@ -407,17 +414,29 @@ export class ResultBuilder implements BlockSink {
 
   /**
    * Adds a PART_SKIPPED warning for `part`, once per part; the result becomes partial. A part named by a relationship
-   * is named as long as the document makes it, so what is kept of the name is bounded (spec §9: a small file cannot
-   * produce a huge result): the warning shows its first MAX_PART characters, and names that differ anywhere stay
-   * different parts.
+   * is named as long as the document makes it, and a document can name many, so what is kept of them is bounded (spec
+   * §9: a small file cannot produce a huge result): a warning shows the first MAX_PART characters of the name, names
+   * that differ anywhere stay different parts, and the first MAX_SKIPPED parts are named; one more warning, with no
+   * part, says that more were skipped.
    */
   skipPart(part: string, reason: string): void {
     this.#lost = true
+    if (this.#skippedMore) return
     const name = partKey(part)
-    // Past the bound, a name is told apart by its length and a hash of the whole of it.
-    const key = name.length > MAX_PART ? `${clip(name, MAX_PART)}${name.length}:${hash(name)}` : name
-    if (this.#skipped.has(key)) return
-    this.#skipped.add(key)
+    // Past the bound, a name is told apart by its length and a 64-bit hash of the whole of it: a short key of its own.
+    const long = name.length > MAX_PART
+    const key = long ? `${name.length}:${hash(name)}` : name
+    const keys = long ? this.#skippedLong : this.#skipped
+    if (keys.has(key)) return
+    if (this.#skipped.size + this.#skippedLong.size === MAX_SKIPPED) {
+      this.#skippedMore = true
+      this.#warnings.push({
+        code: 'PART_SKIPPED',
+        message: `More parts could not be read and were skipped; only the first ${MAX_SKIPPED} are named`,
+      })
+      return
+    }
+    keys.add(key)
     this.#warnings.push({
       code: 'PART_SKIPPED',
       message: `The part could not be read and was skipped: ${reason}`,
@@ -651,11 +670,18 @@ function capElement(s: string): string {
 
 const capPath = (path: readonly string[]): string[] => path.map(capElement)
 
-/** The 32-bit FNV-1a hash of the UTF-16 code units of `s`. */
-function hash(s: string): number {
+/** A 64-bit hash of the UTF-16 code units of `s`, in base 36: a flat one-byte string of at most 15 characters. */
+function hash(s: string): string {
+  // Two 32-bit lanes: FNV-1a, and a multiply-xorshift hash of other constants.
   let h = 0x811c9dc5
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193)
-  return h >>> 0
+  let g = 0x9e3779b9
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h = Math.imul(h ^ c, 0x01000193)
+    g = Math.imul(g ^ c, 0x5bd1e995)
+    g ^= g >>> 15
+  }
+  return `${(h >>> 0).toString(36)}:${(g >>> 0).toString(36)}`
 }
 
 /** A fresh block with the fixed keys of its kind. */
