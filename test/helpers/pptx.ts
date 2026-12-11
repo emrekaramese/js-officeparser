@@ -2,7 +2,7 @@ import type { Ctx } from '../../src/core/context.ts'
 import { toSource } from '../../src/io/source.ts'
 import { relsPartFor } from '../../src/opc/part-name.ts'
 import { readZip, type ZipArchive } from '../../src/zip/archive.ts'
-import { ctFor, ctx } from './common.ts'
+import { ctFor, ctx, enc } from './common.ts'
 import { type RawEntry, rawZip } from './raw-zip.ts'
 import { zip } from './zip.ts'
 
@@ -183,6 +183,13 @@ export interface PptxSpec {
   layoutText?: string
   /** ZIP compression: 0 stores, 6 (default) deflates. */
   level?: 0 | 6
+  /** The Id of the presentation's relationship to the first slide of `order` (its `p:sldId@r:id`); default 'rId1'. */
+  sldRelId?: string
+  /**
+   * Writes the namespace and relationship type URIs of every part (the `extra` parts included) as Strict OOXML does
+   * (see toStrict); the content types, package relationships and core properties namespaces stay as they are.
+   */
+  strict?: boolean
 }
 
 /** XML-escapes `s` for text and attribute values. */
@@ -211,7 +218,12 @@ function paraXml(para: string | Para): string {
   return `<a:p>${pPr}${runs}<a:endParaRPr lang="tr-TR" dirty="0"/></a:p>`
 }
 
-const XFRM = '<a:xfrm><a:off x="838200" y="1825625"/><a:ext cx="10515600" cy="4351338"/></a:xfrm>'
+/** The `a:xfrm` of a plain shape, at `a:off@y` = `y`. */
+function xfrm(y = 1825625): string {
+  return `<a:xfrm><a:off x="838200" y="${y}"/><a:ext cx="10515600" cy="4351338"/></a:xfrm>`
+}
+
+const XFRM = xfrm()
 
 interface SpOptions {
   name: string
@@ -219,6 +231,8 @@ interface SpOptions {
   ph?: string
   hidden?: '1' | 'true' | undefined
   txBox?: boolean
+  /** `a:off@y` of a plain shape. */
+  y?: number | undefined
 }
 
 /** A `p:sp` with a text body of `paras`. Its `cNvPr@id` is 0: slideXml numbers the shapes of a slide. */
@@ -229,7 +243,7 @@ function spXml(o: SpOptions, paras: Array<string | Para>): string {
   const nvPr = o.ph === undefined ? '<p:nvPr/>' : `<p:nvPr>${o.ph}</p:nvPr>`
   // A placeholder inherits its position from the layout; a plain shape has its own.
   const spPr =
-    o.ph === undefined ? `<p:spPr>${XFRM}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` : '<p:spPr/>'
+    o.ph === undefined ? `<p:spPr>${xfrm(o.y)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` : '<p:spPr/>'
   return (
     `<p:sp><p:nvSpPr><p:cNvPr id="0" name="${esc(o.name)}"${hidden}/>${cNvSpPr}${nvPr}</p:nvSpPr>${spPr}` +
     `<p:txBody><a:bodyPr/><a:lstStyle/>${paras.map(paraXml).join('')}</p:txBody></p:sp>`
@@ -309,8 +323,8 @@ export const shape: {
   subTitle(paras: string[]): string
   /** A body placeholder; `type: null` writes a typeless `p:ph idx="1"` (an obj placeholder). Default type 'body'. */
   body(paras: Array<string | Para>, o?: { type?: 'body' | 'obj' | null; hidden?: '1' | 'true' }): string
-  /** A text box: a plain shape with `txBox="1"`. */
-  textBox(paras: Array<string | Para>, o?: { hidden?: '1' | 'true' }): string
+  /** A text box: a plain shape with `txBox="1"`; `y` is its `a:off@y` (default 1825625). */
+  textBox(paras: Array<string | Para>, o?: { hidden?: '1' | 'true'; y?: number }): string
   /** A placeholder of `type` with one paragraph of `text`. */
   ph(type: string, text: string, o?: { hidden?: '1' | 'true' }): string
   /** A group shape around `inner`. */
@@ -342,7 +356,7 @@ export const shape: {
     return spXml({ name: 'Content', ph: phXml(type), hidden: o.hidden }, paras)
   },
   textBox(paras, o = {}) {
-    return spXml({ name: 'TextBox', hidden: o.hidden, txBox: true }, paras)
+    return spXml({ name: 'TextBox', hidden: o.hidden, txBox: true, y: o.y }, paras)
   },
   ph(type, text, o = {}) {
     return spXml({ name: type, ph: phXml(type), hidden: o.hidden }, [text])
@@ -451,11 +465,40 @@ function renamePrefixes(xml: string, to: { p: string; a: string; r: string } | u
 }
 
 /**
+ * The Transitional URIs (whole, or a prefix of the ones under them) and their Strict OOXML counterparts: PresentationML;
+ * DrawingML (main, diagram, table, chart); the relationships namespace with the officeDocument relationship types under
+ * it (extended-properties is spelled extendedProperties in Strict); the extended properties namespace.
+ */
+const STRICT_URIS: ReadonlyArray<readonly [string, string]> = [
+  ['http://schemas.openxmlformats.org/presentationml/2006/main', 'http://purl.oclc.org/ooxml/presentationml/main'],
+  ['http://schemas.openxmlformats.org/drawingml/2006/', 'http://purl.oclc.org/ooxml/drawingml/'],
+  [`${REL_BASE}extended-properties`, 'http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties'],
+  [NS_R, 'http://purl.oclc.org/ooxml/officeDocument/relationships'],
+  [
+    'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties',
+    'http://purl.oclc.org/ooxml/officeDocument/extendedProperties',
+  ],
+]
+
+/** `xml` with its Transitional URIs written as Strict OOXML writes them (see STRICT_URIS). */
+function toStrict(xml: string): string {
+  return STRICT_URIS.reduce((s, [transitional, strict]) => s.replaceAll(transitional, strict), xml)
+}
+
+/**
  * Builds a .pptx in the layout PowerPoint writes: content types, package relationships, core and extended
  * properties, `ppt/presentation.xml` listing the slides in `order`, one `ppt/slides/slideN.xml` per slide (with its
  * notes slide when it has notes), and one slide layout and slide master that every slide uses.
  */
 export function buildPptx(spec: PptxSpec): Uint8Array {
+  return zip(buildFiles(spec), { level: spec.level ?? 6 })
+}
+
+/**
+ * The parts of the deck buildPptx builds, in archive order, before they are zipped: a record without a prototype, so
+ * that a part named `__proto__` is an entry like any other.
+ */
+export function buildFiles(spec: PptxSpec): Record<string, string | Uint8Array> {
   const { slides } = spec
   const order = spec.order ?? slides.map((_, i) => i)
   /** A generated relationship target: `relative` as given, or `/absolute` with absoluteTargets. */
@@ -488,11 +531,12 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   ]
   if (!spec.omitApp) pkgRels.push({ id: 'rId3', type: REL_APP, target: target('docProps/app.xml', 'docProps/app.xml') })
 
-  // One relationship per p:sldId, rId1… in list order; the master's comes after them.
+  // One relationship per p:sldId, rId1… in list order (the first one sldRelId); the master's comes after them.
+  const slideRelId = (k: number): string => (k === 0 && spec.sldRelId !== undefined ? spec.sldRelId : `rId${k + 1}`)
   const presRels: RelSpec[] = order.map((i, k) => {
     const o = slides[i]?.presRel ?? {}
     const rel: RelSpec = {
-      id: `rId${k + 1}`,
+      id: slideRelId(k),
       type: o.type ?? REL.slide,
       target: o.target ?? target(`slides/slide${i + 1}.xml`, slidePart(i)),
     }
@@ -502,7 +546,6 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   const masterRelId = `rId${order.length + 1}`
   presRels.push({ id: masterRelId, type: REL_SLIDE_MASTER, target: target('slideMasters/slideMaster1.xml', MASTER) })
 
-  // A prototype-less record, so that a part named `__proto__` becomes an entry like any other.
   const files: Record<string, string | Uint8Array> = Object.create(null)
   files['[Content_Types].xml'] =
     `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
@@ -516,7 +559,7 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   files['ppt/presentation.xml'] = pml(
     `${XML_DECL}<p:presentation ${NS_DECLS} saveSubsetFonts="1">` +
       `<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="${masterRelId}"/></p:sldMasterIdLst>` +
-      `<p:sldIdLst>${order.map((_, k) => `<p:sldId id="${256 + k}" r:id="rId${k + 1}"/>`).join('')}</p:sldIdLst>` +
+      `<p:sldIdLst>${order.map((_, k) => `<p:sldId id="${256 + k}" r:id="${esc(slideRelId(k))}"/>`).join('')}</p:sldIdLst>` +
       '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>' +
       '</p:presentation>',
   )
@@ -554,7 +597,26 @@ export function buildPptx(spec: PptxSpec): Uint8Array {
   for (const name of spec.omit ?? []) delete files[name]
   const extra = spec.extra ?? {}
   for (const name of Object.keys(extra)) files[name] = extra[name] as string | Uint8Array
-  return zip(files, { level: spec.level ?? 6 })
+  if (spec.strict)
+    for (const name of Object.keys(files)) {
+      const part = files[name]
+      if (typeof part === 'string') files[name] = toStrict(part)
+    }
+  return files
+}
+
+/**
+ * A one-slide deck built with rawZip (stored entries) whose second central directory record points at the local header
+ * of the first entry: two entries overlap.
+ */
+export function overlappingPptx(): Uint8Array {
+  const files = buildFiles({ slides: [{ shapes: shape.title('A') }] })
+  const entries: RawEntry[] = Object.keys(files).map((name) => {
+    const part = files[name] as string | Uint8Array
+    return { name, data: typeof part === 'string' ? enc(part) : part }
+  })
+  entries[1] = { ...(entries[1] as RawEntry), cdOffset: 0 }
+  return rawZip(entries)
 }
 
 /** A slide with a SmartArt diagram, for smartArtDeck. */

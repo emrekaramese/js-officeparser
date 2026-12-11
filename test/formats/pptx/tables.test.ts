@@ -255,6 +255,25 @@ it('hidden tables count once per outermost hidden owner: a hidden group, or the 
   const all = asSuccess(await read({ slides: [{ shapes }] }, { include: { hidden: true } }))
   expect([all.blocks.map((b) => b.text), all.hidden.shapes]).toEqual([['x', 'görünür', 'y'], 2])
 })
+// Found by the truncation property (test/fuzz/extract.fuzz.test.ts): with maxCells 0 only column 0 is stored, and the
+// rowSpan coverage of column 1 was not tracked, so the covered cell's text counted.
+describe('a cell a rowSpan covers stays covered past the columns maxCells lets out', () => {
+  const rows = [
+    ['', { text: '', rowSpan: 2 }],
+    ['', 'covered'],
+  ]
+  it('a table whose only text is covered is empty, not truncated', async () => {
+    const frame = shape.table(rows, { gridCols: 2 })
+    expect(await tableRows(frame, 0)).toEqual([['']])
+    const r = asSuccess(await read({ slides: [{ shapes: frame }] }, { limits: { maxCells: 0 } }))
+    expect([r.status, r.blocks, r.warnings]).toEqual(['empty', [], []])
+  })
+  it('a hidden table whose only text is covered is not counted', async () => {
+    const frame = shape.table(rows, { gridCols: 2, hidden: '1' })
+    const r = asSuccess(await read({ slides: [{ shapes: frame }] }, { limits: { maxCells: 0 } }))
+    expect([r.status, r.hidden.found, r.warnings]).toEqual(['empty', false, []])
+  })
+})
 it('a hidden table whose only text lies past maxCells is counted', async () => {
   const rows = [...Array.from({ length: 20 }, () => ['', '']), ['', 'son']]
   const r = asSuccess(

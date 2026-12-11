@@ -3,6 +3,7 @@ import { assertInput, resolveOptions } from './api/options'
 import type { DetectedFormat, ExtractOptions, ExtractResult, Input, Limits } from './api/types'
 import { createCtx } from './core/context'
 import { type Readers, runExtract, runExtractText } from './core/run'
+import { readPptx } from './formats/pptx/read'
 import { toSource } from './io/source'
 import { detect } from './sniff/detect'
 import { type MagicKind, readMagic } from './sniff/magic'
@@ -36,7 +37,7 @@ export type {
 export { EXTRACTOR_VERSION } from './api/version'
 
 /** The formats the root entry point reads. */
-const READERS: Readers = {}
+const READERS: Readers = { pptx: readPptx }
 
 /**
  * Extracts the text, blocks and metadata of a document (spec §6). A broken, encrypted, unsupported or oversized

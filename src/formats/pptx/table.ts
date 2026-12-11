@@ -15,6 +15,12 @@ const BODY = 3
 
 const INTEGER = /^[+-]?\d+$/
 
+/**
+ * The columns whose rowSpan coverage is tracked whatever maxCells is: more than any Office application writes
+ * (PowerPoint allows 75), and few enough to cost nothing.
+ */
+const TRACKED_COLUMNS = 1024
+
 /** A `gridSpan` or `rowSpan`: a decimal integer; 1 when absent, not an integer, or below 1. */
 function spanOf(value: string | undefined): number {
   const s = value?.trim()
@@ -47,8 +53,9 @@ function firstText(row: readonly GridCell[]): string | undefined {
  * for the width and to see whether it has text, but not kept. rows() returns the rows addTable can output and the
  * first one it cannot, so addTable cuts them where it would cut the whole table. When the whole table has text only
  * where rows() does not return it, rows() adds one more row holding that text: addTable never outputs it, but the
- * table is then cut (reported as truncated) rather than dropped as empty, as the whole table would be. Past the first
- * floor(maxCells) + 1 columns the columns a `rowSpan` covers are not tracked, so there a covered cell's text counts.
+ * table is then cut (reported as truncated) rather than dropped as empty, as the whole table would be. The columns a
+ * `rowSpan` covers are tracked up to the first max(floor(maxCells) + 1, TRACKED_COLUMNS) columns, whether their cells
+ * are stored or not, so that maxCells does not change which cells have text; past them a covered cell's text counts.
  *
  * A state machine over the element depth; the work per cell is constant.
  */
@@ -56,6 +63,8 @@ export class TableReader implements XmlHandler {
   readonly #maxCells: number
   /** The most cells a stored row keeps: the narrowest width whose first row already exceeds maxCells. */
   readonly #cap: number
+  /** The number of columns whose rowSpan coverage is tracked: at least #cap. */
+  readonly #trackedColumns: number
   /** The number of open elements inside the table. */
   #depth = 0
   /** The depth of the outermost open element whose subtree is skipped; 0 when there is none. */
@@ -72,7 +81,7 @@ export class TableReader implements XmlHandler {
   /** The stored rows, unpadded, and the cells they count for (a row's width; at least 1, so empty rows count). */
   readonly #rows: GridCell[][] = []
   #stored = 0
-  /** Per column below the cap: the index of the last row a `rowSpan` covers; undefined when none ever did. */
+  /** Per tracked column: the index of the last row a `rowSpan` covers; undefined when none ever did. */
   readonly #coveredUntil: number[] = []
   /** The normalized text of the first paragraph with text in a cell that is not stored; undefined until found. */
   #unstoredText: string | undefined = undefined
@@ -93,6 +102,7 @@ export class TableReader implements XmlHandler {
   constructor(maxCells: number) {
     this.#maxCells = maxCells
     this.#cap = Math.floor(maxCells) + 1
+    this.#trackedColumns = Math.max(this.#cap, TRACKED_COLUMNS)
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -197,7 +207,7 @@ export class TableReader implements XmlHandler {
     // Past the grid: not part of the table.
     if (this.#gridCols > 0 && column >= this.#gridCols) return false
     const rowIndex = this.#rowCount - 1
-    const tracked = column < this.#cap
+    const tracked = column < this.#trackedColumns
     let covered = isTrue(attrs.get('hMerge')) || isTrue(attrs.get('vMerge'))
     if (tracked && (this.#coveredUntil[column] ?? -1) >= rowIndex) covered = true
     if (this.#spanLeft > 0) {
@@ -212,7 +222,7 @@ export class TableReader implements XmlHandler {
     }
 
     // The stored row that keeps this cell; undefined when the cell is not stored.
-    const keeper = tracked ? this.#row : undefined
+    const keeper = column < this.#cap ? this.#row : undefined
     if (covered) {
       keeper?.push(null)
       return false
