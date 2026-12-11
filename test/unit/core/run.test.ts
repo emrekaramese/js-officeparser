@@ -8,7 +8,7 @@ import { extract, extractText } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
-import { cfb, fib, pptFile } from '../../helpers/cfb.ts'
+import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
 import { asFailure, ctx, enc, encryptedOdf, minimalDocx } from '../../helpers/common.ts'
 import { buildPptx } from '../../helpers/pptx.ts'
 
@@ -384,6 +384,10 @@ describe('convert hook', () => {
     expect(
       asFailure(await runExtract(cfb({ WordDocument: fib(true) }), { convert }, R, 'js-officeparser')).error.code,
     ).toBe('ENCRYPTED')
+    for (const writeProtect of [undefined, 'before', 'after'] as const)
+      expect(
+        asFailure(await runExtract(cfb({ Workbook: xlsWb(true, writeProtect) }), { convert }, R, 'js-officeparser')),
+      ).toMatchObject({ format: 'xls', error: { code: 'ENCRYPTED' } })
     expect(
       asFailure(await runExtract(cfb({ WordDocument: fib(false) }), { convert }, R, 'js-officeparser/pptx')).error,
     ).toMatchObject({

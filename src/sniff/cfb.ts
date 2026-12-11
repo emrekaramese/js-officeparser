@@ -138,15 +138,35 @@ async function isDocEncrypted(cfb: CfbFile): Promise<boolean> {
 }
 
 const BIFF_BOF = 0x0809
+const BIFF_WRITEPROT = 0x0086
 const BIFF_FILEPASS = 0x002f
 
-/** A BIFF workbook is encrypted when the record right after its first BOF is FILEPASS (records: u16 type, u16 size). */
+/**
+ * A BIFF workbook is encrypted when its first record is BOF and FILEPASS follows it: right after it, or after the one
+ * WRITEPROT record that MS-XLS 2.1.7.20.3 allows between them (`BOF [WriteProtect] [FilePass] …`), which Excel writes
+ * when the workbook also has a password to modify.
+ */
 async function isXlsEncrypted(cfb: CfbFile, name: string): Promise<boolean> {
-  const head = await cfb.readStream(name, 4)
-  if (head === undefined || head.length < 4 || view(head).getUint16(0, true) !== BIFF_BOF) return false
-  const next = 4 + view(head).getUint16(2, true)
-  const bytes = await cfb.readStream(name, next + 2)
-  return bytes !== undefined && bytes.length === next + 2 && view(bytes).getUint16(next, true) === BIFF_FILEPASS
+  const bof = await biffRecord(cfb, name, 0)
+  if (bof?.type !== BIFF_BOF) return false
+  let record = await biffRecord(cfb, name, bof.next)
+  if (record?.type === BIFF_WRITEPROT) record = await biffRecord(cfb, name, record.next)
+  return record?.type === BIFF_FILEPASS
+}
+
+/**
+ * The header of the BIFF record at offset `at` of the stream `name` (u16 type, u16 size, then size bytes): its type
+ * and the offset of the record after it. Undefined when the stream ends before the 4-byte header does.
+ */
+async function biffRecord(
+  cfb: CfbFile,
+  name: string,
+  at: number,
+): Promise<{ readonly type: number; readonly next: number } | undefined> {
+  const bytes = await cfb.readStream(name, at + 4)
+  if (bytes === undefined || bytes.length < at + 4) return undefined
+  const record = view(bytes)
+  return { type: record.getUint16(at, true), next: at + 4 + record.getUint16(at + 2, true) }
 }
 
 const PPT_ENCRYPTED_TOKEN = 0xf3d1c4df

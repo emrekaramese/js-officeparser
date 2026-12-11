@@ -244,15 +244,28 @@ export function fib(encrypted: boolean): Uint8Array {
   return b
 }
 
-/** A Workbook stream: a BOF record (0x0809, 16 bytes), then FILEPASS (0x002F) when encrypted, else 0x003C. */
-export function xlsWb(encrypted: boolean): Uint8Array {
-  const b = new Uint8Array(4 + 16 + 4 + 2)
-  const v = new DataView(b.buffer)
-  v.setUint16(0, 0x0809, true)
-  v.setUint16(2, 16, true)
-  v.setUint16(20, encrypted ? 0x002f : 0x003c, true)
-  v.setUint16(22, 2, true)
-  return b
+/**
+ * A Workbook stream of BIFF records (u16 type, u16 size, then size bytes): a BOF record (0x0809, 16 bytes), then
+ * FILEPASS (0x002F, 2 bytes) when encrypted, else 0x003C. `writeProtect` adds an empty WRITEPROT record (0x0086), as
+ * Excel writes for a workbook with a password to modify, before or after that second record.
+ */
+export function xlsWb(encrypted: boolean, writeProtect?: 'before' | 'after'): Uint8Array {
+  const record = (type: number, size: number) => {
+    const b = new Uint8Array(4 + size)
+    const v = new DataView(b.buffer)
+    v.setUint16(0, type, true)
+    v.setUint16(2, size, true)
+    return b
+  }
+  const records = [record(0x0809, 16), record(encrypted ? 0x002f : 0x003c, 2)]
+  if (writeProtect !== undefined) records.splice(writeProtect === 'before' ? 1 : 2, 0, record(0x0086, 0))
+  const out = new Uint8Array(records.reduce((n, r) => n + r.length, 0))
+  let at = 0
+  for (const r of records) {
+    out.set(r, at)
+    at += r.length
+  }
+  return out
 }
 
 /**

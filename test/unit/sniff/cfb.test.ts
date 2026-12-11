@@ -91,6 +91,22 @@ describe('classification details', () => {
     ['a Workbook ending after BOF', { Workbook: xlsWb(true).subarray(0, 21) }, { format: 'xls', encrypted: false }],
     ['Workbook wins over Book', { Book: xlsWb(true), Workbook: xlsWb(false) }, { format: 'xls', encrypted: false }],
     [
+      'BOF, WRITEPROT, FILEPASS (passwords to open and to modify)',
+      { Workbook: xlsWb(true, 'before') },
+      { format: 'xls', encrypted: true },
+    ],
+    ['BOF, FILEPASS, WRITEPROT', { Workbook: xlsWb(true, 'after') }, { format: 'xls', encrypted: true }],
+    [
+      'BOF, WRITEPROT and no FILEPASS (a password to modify only)',
+      { Workbook: xlsWb(false, 'before') },
+      { format: 'xls', encrypted: false },
+    ],
+    [
+      'a Workbook ending after WRITEPROT',
+      { Workbook: xlsWb(true, 'before').subarray(0, 25) },
+      { format: 'xls', encrypted: false },
+    ],
+    [
       'an EncryptedSummary stream',
       { 'PowerPoint Document': new Uint8Array(10), EncryptedSummary: new Uint8Array(4) },
       { format: 'ppt', encrypted: true },
