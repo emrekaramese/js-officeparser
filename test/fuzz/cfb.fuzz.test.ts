@@ -4,7 +4,7 @@ import { check, FUZZ } from './_check.ts'
 
 // Weighs the header fields: the sector shifts (0x1E, 0x20) and the FAT, directory, MiniFAT and DIFAT fields
 // (0x2C–0x4C).
-it('never throws on mutated CFB containers', async () => {
+it('A4: never throws on mutated CFB containers', async () => {
   const base = cfb({ WordDocument: fib(false), big: new Uint8Array(6000).fill(1), small: new Uint8Array(100) })
   const hot = [0x1e, 0x1f, 0x20, 0x21, ...Array.from({ length: 0x4c - 0x2c + 1 }, (_, i) => 0x2c + i)]
   const offset = fc.oneof(

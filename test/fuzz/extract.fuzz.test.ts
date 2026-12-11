@@ -17,7 +17,7 @@ import { check, FUZZ } from './_check.ts'
 
 // Each property also calls detectFormat (see check): it must never fail either.
 
-it('never throws, hangs or escapes limits on mutated decks', async () => {
+it('A4: never throws, hangs or escapes limits on mutated decks', async () => {
   const base = buildPptx({
     slides: [{ shapes: shape.title('T') + shape.body(['a', 'b']) + shape.table([['x', 'y']]) }],
   })
@@ -35,7 +35,7 @@ it('never throws, hangs or escapes limits on mutated decks', async () => {
   )
 })
 
-it('never throws on mutated slide XML', async () => {
+it('A4: never throws on mutated slide XML', async () => {
   const xml = slideXml(shape.title('T') + shape.body(['a']) + shape.table([['x']]))
   await fc.assert(
     fc.asyncProperty(fc.nat(xml.length), fc.string({ maxLength: 40 }), fc.nat(40), async (at, insert, del) => {
