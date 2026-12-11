@@ -158,13 +158,24 @@ export type TextKind = 'block' | 'cell'
  *   so nothing more is held. For the same reason a block's run of more than `max + 1` line breaks is held as
  *   `max + 1` of them: between two kept characters they are already too many.
  *
- * Its text is joined from pieces that own their memory into one flat string (StringJoiner), so text appended in many
- * small pieces (runs, line breaks) costs no more than its length.
+ * Its text is joined from pieces that own their memory (StringJoiner), so text appended in many small pieces (runs,
+ * line breaks) costs no more than its length. What it holds before its first kept character and after its last is
+ * kept as counts until `take`, so a run of line breaks there costs nothing however long it is.
+ *
+ * A buffer can take in another (absorb) without reading its text again: a text joined from buffers nested to any
+ * depth (OMML structures) costs one pass over its characters.
  */
 export class TextBuffer {
   readonly #max: number
   readonly #cell: boolean
+  /** The text held from the first kept character on (see #lead). */
   readonly #out = new StringJoiner()
+  /**
+   * What is held before the first kept character, once one is: a space when it starts with one, then #leadBreaks line
+   * breaks (see #separate).
+   */
+  #leadSpace = false
+  #leadBreaks = 0
   /** The output length (see the class) of the text held, up to its last kept character. */
   #length = 0
   #full = false
@@ -190,6 +201,16 @@ export class TextBuffer {
   /** Whether no output can show the text any more, so nothing more is held (see the class). */
   get full(): boolean {
     return this.#full
+  }
+
+  /** The output length of the text held (see the class): what it adds to the output it is in, past its edges. */
+  get length(): number {
+    return this.#length
+  }
+
+  /** Whether nothing (or only '') was appended since the last `take`. */
+  get empty(): boolean {
+    return !this.#started && !this.#pending
   }
 
   append(raw: string): void {
@@ -222,10 +243,32 @@ export class TextBuffer {
     if (run !== -1) this.#hold(raw, run, length)
   }
 
+  /**
+   * Appends the text `b` holds as appending the text appended to `b` would, without reading it again: only the counts
+   * at its edges are joined with this buffer's. Once that is past `max` (or `b` is full), this buffer is full, with all
+   * of `b`'s text held. `b` is not to be used again.
+   */
+  absorb(b: TextBuffer): void {
+    if (this.#full) return
+    if (b.#started) {
+      if (b.#leadSpace || b.#leadBreaks > 0) this.#join(!b.#leadSpace, b.#leadBreaks, b.#leadSpace, false)
+      this.#separate()
+      this.#out.absorb(b.#out)
+      this.#length += b.#length
+      if (b.#full || this.#length > this.#max) {
+        this.#full = true
+        return
+      }
+    }
+    if (b.#pending) this.#join(b.#firstLf, b.#breaks, b.#blank, b.#cr)
+  }
+
   /** Returns the text held (see the class) and starts again empty. */
   take(): string {
     if (!this.#full) this.#out.append(this.#edge())
-    const text = this.#out.take()
+    const text = `${this.#leadSpace ? ' ' : ''}${'\n'.repeat(this.#leadBreaks)}${this.#out.take()}`
+    this.#leadSpace = false
+    this.#leadBreaks = 0
     this.#length = 0
     this.#full = false
     this.#started = false
@@ -236,6 +279,23 @@ export class TextBuffer {
   /** Holds `raw` from `start` to `end`, a run of kept characters, as a string that owns its memory. */
   #hold(raw: string, start: number, end: number): void {
     this.#out.append(start === 0 && end === raw.length ? raw : detach(raw.slice(start, end)))
+  }
+
+  /**
+   * A run of characters that are not kept joins those not held yet, as #skip would join them one by one: `firstLf`,
+   * `breaks`, `blank` and `cr` are what #skip makes of the run alone.
+   */
+  #join(firstLf: boolean, breaks: number, blank: boolean, cr: boolean): void {
+    if (!this.#pending) {
+      this.#pending = true
+      this.#firstLf = firstLf
+    } else if (this.#cr && firstLf) {
+      // A CR before it and the LF it starts with are one line break, which the CR counted.
+      breaks--
+    }
+    this.#breaks += breaks
+    if (blank) this.#blank = true
+    this.#cr = cr
   }
 
   /** `c`, which is not kept, joins the characters not held yet. */
@@ -263,8 +323,8 @@ export class TextBuffer {
       const breaks = this.#heldBreaks()
       if (!this.#started) {
         // The edge before the first kept character, which is not counted: an edge is trimmed. A LF stays first.
-        if (breaks > 0) this.#out.append(`${this.#firstLf ? '' : ' '}${'\n'.repeat(breaks)}`)
-        else if (this.#blank) this.#out.append(' ')
+        this.#leadSpace = breaks > 0 ? !this.#firstLf : this.#blank
+        this.#leadBreaks = breaks
       } else if (breaks > 0) {
         this.#out.append('\n'.repeat(breaks))
         this.#length += this.#cell ? 1 : breaks

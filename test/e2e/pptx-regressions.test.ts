@@ -6,7 +6,7 @@
 // (test/formats/pptx/slides.test.ts), O2 (test/policy, size-limit) and O3 (no-network.test.ts).
 import { inflateSync } from 'fflate'
 import type { ExtractOptions, ExtractSuccess, TableBlock } from '../../src/index.ts'
-import { extract, extractText } from '../../src/index.ts'
+import { EDGE_LIMITS, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
@@ -210,6 +210,34 @@ describe('A3: a text is held only as far as an output could show it', () => {
     const runs = await heldWhileReading(deckWith(`<a:p>${'<a:r><a:t>xy</a:t></a:r>'.repeat(1e6)}</a:p>`))
     expect(runs.held).toBeLessThan(16 * MiB)
     expect(runs.r.text === 'xy'.repeat(1e6)).toBe(true)
+  })
+  /** A paragraph that is one Office Math equation of `inner`. */
+  const equation = (inner: string) => deckWith(`<a:p><m:oMath xmlns:m="${NS_M}">${inner}</m:oMath></a:p>`)
+  it('an equation of 1M m:t leaves, side by side or as the items of one m:d, with maxOutputChars 1M', async () => {
+    // Built whole before the paragraph got it, the equation's 20M characters held about 100 MiB.
+    const leaf = `<m:r><m:t>${'q'.repeat(20)}</m:t></m:r>`
+    for (const inner of [leaf.repeat(1e6), `<m:d>${`<m:e>${leaf}</m:e>`.repeat(1e6)}</m:d>`]) {
+      const { held, r } = await heldWhileReading(equation(inner), { limits: { maxOutputChars: 1e6 } })
+      expect(held).toBeLessThan(8 * MiB)
+      expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
+    }
+  })
+  it('an equation nested 40 deep, with 1M characters at each depth and maxOutputChars 1M', async () => {
+    // No single part of it is longer than the limit, but each depth held its own: 40 MiB.
+    const depth = `<m:d><m:e><m:r><m:t>${'q'.repeat(1e6)}</m:t></m:r>`
+    const { held, r } = await heldWhileReading(equation(depth.repeat(40) + '</m:e></m:d>'.repeat(40)), {
+      limits: { maxOutputChars: 1e6 },
+    })
+    expect(held).toBeLessThan(8 * MiB)
+    expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
+  })
+  it('an equation of 700k one-character m:t leaves, under EDGE_LIMITS', async () => {
+    // Built with `+=`, each leaf cost a 32-byte string node: about 24 MiB here.
+    const { held, r } = await heldWhileReading(equation('<m:r><m:t>q</m:t></m:r>'.repeat(7e5)), {
+      limits: EDGE_LIMITS,
+    })
+    expect(held).toBeLessThan(8 * MiB)
+    expect(r.text === 'q'.repeat(7e5)).toBe(true)
   })
   it.each(Object.entries(places))('a text of 20M characters in a %s, with maxOutputChars 1M', async (_, deck) => {
     // Joined whole, the text alone held 20 MiB.

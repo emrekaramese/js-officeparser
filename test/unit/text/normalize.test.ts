@@ -210,6 +210,39 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
       { numRuns: 5_000 },
     )
   })
+  it('a buffer that takes in others (absorb) holds what appending their texts would, nested to any depth', () => {
+    /** A text appended as it is, or held in a buffer of its own (itself made of such parts) and taken in whole. */
+    type Part = string | Part[]
+    const part: fc.Arbitrary<Part> = fc.letrec<{ part: Part }>((tie) => ({
+      part: fc.oneof({ depthSize: 'small', withCrossShrink: true }, raw, fc.array(tie('part'), { maxLength: 4 })),
+    })).part
+    const flat = (p: Part): string => (typeof p === 'string' ? p : p.map(flat).join(''))
+    fc.assert(
+      fc.property(
+        fc.array(part, { maxLength: 5 }),
+        max,
+        fc.constantFrom<TextKind>('block', 'cell'),
+        (parts, limit, kind) => {
+          const fill = (buffer: TextBuffer, p: Part): TextBuffer => {
+            if (typeof p === 'string') buffer.append(p)
+            else for (const q of p) buffer.absorb(fill(new TextBuffer(limit, kind), q))
+            return buffer
+          }
+          const nested = fill(new TextBuffer(limit, kind), parts)
+          const whole = new TextBuffer(limit, kind)
+          whole.append(flat(parts))
+          // Full the same way; else the same text, to the character.
+          expect(nested.full).toBe(whole.full)
+          expect(nested.empty).toBe(flat(parts) === '')
+          if (!whole.full) {
+            expect(nested.length).toBe(whole.length)
+            expect(nested.take()).toBe(whole.take())
+          }
+        },
+      ),
+      { numRuns: 20_000 },
+    )
+  })
   it('keeps a CR last and a LF first at its edges, so a CRLF across two texts stays one line break', () => {
     const held = (text: string) => hold([text], 3, 'block').held
     expect(normalizeText(`x${held('a\r')}${held('\nb')}`)).toBe('xa\nb')

@@ -48,6 +48,26 @@ export class StringJoiner {
   }
 
   /**
+   * Appends the text `other` holds, in order, and empties `other`. Its batches are moved as they are, so a long text
+   * passed on through many joiners (nested OMML structures, say) is not copied at each of them.
+   */
+  absorb(other: StringJoiner): void {
+    if (other.batches.length > 0) {
+      // The pieces appended here so far come first.
+      if (this.pieces.length > 0) this.batches.push(this.pieces.join(''))
+      this.pieces = []
+      for (const batch of other.batches) {
+        this.batches.push(batch)
+        this.size += batch.length
+      }
+    }
+    for (const piece of other.pieces) this.append(piece)
+    other.pieces = []
+    other.batches = []
+    other.size = 0
+  }
+
+  /**
    * Returns the text appended since the last `take` and starts again empty. The text is a new flat string, except
    * when there was a single piece: that piece is returned as it was given.
    */
