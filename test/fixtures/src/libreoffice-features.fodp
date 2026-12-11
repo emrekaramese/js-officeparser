@@ -22,6 +22,7 @@
   <style:style style:name="dpHidden" style:family="drawing-page">
    <style:drawing-page-properties presentation:visibility="hidden"/>
   </style:style>
+  <style:style style:name="pr1" style:family="presentation"/>
  </office:automatic-styles>
  <office:master-styles>
   <style:master-page style:name="Default" style:page-layout-name="PM1"/>
@@ -29,7 +30,7 @@
  <office:body>
   <office:presentation>
    <draw:page draw:name="Intro" draw:master-page-name="Default">
-    <draw:frame presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
+    <draw:frame presentation:style-name="pr1" presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
      <draw:text-box><text:p>Quarterly Review</text:p></draw:text-box>
     </draw:frame>
     <draw:frame svg:x="2cm" svg:y="4cm" svg:width="24cm" svg:height="8cm">
@@ -39,13 +40,13 @@
      </draw:text-box>
     </draw:frame>
     <presentation:notes>
-     <draw:frame presentation:class="notes" svg:x="2cm" svg:y="14cm" svg:width="17cm" svg:height="10cm">
+     <draw:frame presentation:style-name="pr1" presentation:class="notes" svg:x="2cm" svg:y="14cm" svg:width="17cm" svg:height="10cm">
       <draw:text-box><text:p>Speaker note: mention the new office.</text:p></draw:text-box>
      </draw:frame>
     </presentation:notes>
    </draw:page>
    <draw:page draw:name="Numbers" draw:master-page-name="Default">
-    <draw:frame presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
+    <draw:frame presentation:style-name="pr1" presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
      <draw:text-box><text:p>Regional Numbers</text:p></draw:text-box>
     </draw:frame>
     <draw:frame svg:x="2cm" svg:y="4cm" svg:width="20cm" svg:height="4cm">
@@ -70,7 +71,7 @@
     </draw:frame>
    </draw:page>
    <draw:page draw:name="Team" draw:master-page-name="Default">
-    <draw:frame presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
+    <draw:frame presentation:style-name="pr1" presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
      <draw:text-box><text:p>Team</text:p></draw:text-box>
     </draw:frame>
     <draw:g>
@@ -83,7 +84,7 @@
     </draw:g>
    </draw:page>
    <draw:page draw:name="Backup" draw:master-page-name="Default" draw:style-name="dpHidden">
-    <draw:frame presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
+    <draw:frame presentation:style-name="pr1" presentation:class="title" svg:x="2cm" svg:y="1cm" svg:width="24cm" svg:height="2.5cm">
      <draw:text-box><text:p>Hidden Backup Slide</text:p></draw:text-box>
     </draw:frame>
     <draw:frame svg:x="2cm" svg:y="4cm" svg:width="24cm" svg:height="4cm">
