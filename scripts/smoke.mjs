@@ -1,0 +1,266 @@
+// Tests the packed tarball the way consumers install it (spec §10 and §11). Run `pnpm build` first.
+//
+//   node scripts/smoke.mjs --pack   packs dist/ into .tmp/smoke/js-officeparser.tgz, writes the test decks there,
+//                                   copies each smoke project (test/smoke/*) beside them and installs it with npm
+//   node scripts/smoke.mjs --run    runs the installed projects and the installed bin; it never installs, so it
+//                                   behaves the same on every supported Node version
+//   node scripts/smoke.mjs          both
+//
+// The run exits 1 when any check fails.
+import { spawn, spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { strToU8, zipSync } from 'fflate'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+const SMOKE = join(ROOT, '.tmp', 'smoke')
+const PROJECTS = ['esm', 'cjs', 'jest-cjs', 'types']
+const TARBALL = join(SMOKE, 'js-officeparser.tgz')
+/** One slide with one text box: "Merhaba". */
+const DECK = join(SMOKE, 'deck.pptx')
+/** 5000 lines of text (about 300 kB), more than a pipe buffer holds: for the closed-pipe check of the bin. */
+const BIG_DECK = join(SMOKE, 'big.pptx')
+/** The deck cut in half: a ZIP without its central directory. */
+const CORRUPT_DECK = join(SMOKE, 'corrupt.pptx')
+/** npm, npx, pnpm and the installed bin are .cmd shims on Windows, which only a shell runs. */
+const SHELL = process.platform === 'win32'
+
+const project = (name) => join(SMOKE, name)
+
+// ── --pack ──────────────────────────────────────────────────────────
+
+function pack() {
+  if (!existsSync(join(ROOT, 'dist', 'index.js'))) throw new Error('dist/ is missing; run pnpm build first')
+  rmSync(SMOKE, { recursive: true, force: true })
+  mkdirSync(SMOKE, { recursive: true })
+  mustSucceed('pnpm pack', exec('pnpm', ['pack', '--out', TARBALL], ROOT))
+  const deck = pptx(['Merhaba'])
+  writeFileSync(DECK, deck)
+  const lines = Array.from({ length: 5000 }, (_, i) => `Line ${i + 1} of a text longer than a pipe buffer holds.`)
+  writeFileSync(BIG_DECK, pptx(lines))
+  writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
+  for (const name of PROJECTS) {
+    cpSync(join(ROOT, 'test', 'smoke', name), project(name), { recursive: true })
+    mustSucceed(`npm install (${name})`, exec('npm', ['install', '--no-audit', '--no-fund'], project(name)))
+  }
+  console.log(`packed ${TARBALL} and installed ${PROJECTS.join(', ')}`)
+}
+
+const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const NS_RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+
+/** A one-slide PPTX whose only shape is a text box with one paragraph per string. */
+function pptx(paragraphs) {
+  const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  const text = paragraphs.map((p) => `<a:p><a:r><a:t>${escapeXml(p)}</a:t></a:r></a:p>`).join('')
+  const files = {
+    '[Content_Types].xml':
+      `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      `<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/>` +
+      `<Override PartName="/ppt/slides/slide1.xml" ContentType="${PML}.slide+xml"/></Types>`,
+    '_rels/.rels':
+      `${XML_DECL}<Relationships xmlns="${NS_RELS}">` +
+      `<Relationship Id="rId1" Type="${NS_R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+    'ppt/presentation.xml':
+      `${XML_DECL}<p:presentation xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}">` +
+      '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>' +
+      '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',
+    'ppt/_rels/presentation.xml.rels':
+      `${XML_DECL}<Relationships xmlns="${NS_RELS}">` +
+      `<Relationship Id="rId1" Type="${NS_R}/slide" Target="slides/slide1.xml"/></Relationships>`,
+    'ppt/slides/slide1.xml':
+      `${XML_DECL}<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:spTree>` +
+      '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="TextBox 1"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>' +
+      `<p:txBody><a:bodyPr/><a:lstStyle/>${text}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  }
+  const entries = Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])
+  return zipSync(Object.fromEntries(entries), { mtime: new Date(2000, 0, 1) })
+}
+
+// ── --run ───────────────────────────────────────────────────────────
+
+let failures = 0
+
+async function runAll() {
+  if (!existsSync(TARBALL)) throw new Error('nothing is packed; run node scripts/smoke.mjs --pack first')
+  console.log(`smoke checks with Node ${process.version}`)
+
+  check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK], project('esm'))))
+  check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK], project('cjs'))))
+  check('jest CJS require', jestPassed())
+
+  const types = project('types')
+  const tsc = join(types, 'node_modules', 'typescript', 'bin', 'tsc')
+  const { version: tsVersion } = readJson(join(types, 'node_modules', 'typescript', 'package.json'))
+  const configs = readdirSync(types).filter((f) => /^tsconfig\..+\.json$/.test(f) && f !== 'tsconfig.base.json')
+  if (configs.length === 0) check('types matrix', 'no tsconfig.<environment>-<resolution>.json found')
+  for (const config of configs) {
+    const r = exec(process.execPath, [tsc, '-p', config], types)
+    check(`types (TypeScript ${tsVersion}) ${config}`, r.status === 0 ? undefined : failure(r))
+  }
+
+  await checkBin()
+
+  for (const [runtime, args] of [
+    ['bun', ['smoke.mjs', DECK]],
+    ['deno', ['run', '-A', 'smoke.mjs', DECK]],
+  ]) {
+    const probe = exec(runtime, ['--version'], project('esm'))
+    if (probe.status !== 0) console.log(`skipped: ${runtime} not installed`)
+    else check(`${runtime} ESM import`, smokeOk(exec(runtime, args, project('esm'))))
+  }
+
+  if (failures > 0) {
+    console.log(`\n${failures} smoke check(s) failed`)
+    process.exitCode = 1
+  } else console.log('\nall smoke checks passed')
+}
+
+/**
+ * Runs the Jest project and reads Jest's own verdict from its JSON report: every suite passed, with at least one test.
+ * Watchman is off: the project sits inside this repository, which watchman would crawl.
+ */
+function jestPassed() {
+  const dir = project('jest-cjs')
+  const report = join(dir, 'jest-report.json')
+  rmSync(report, { force: true })
+  const args = ['jest', '--ci', '--no-watchman', '--json', `--outputFile=${report}`]
+  const r = exec('npx', args, dir, { SMOKE_DECK: DECK })
+  if (r.status !== 0 || !existsSync(report)) return failure(r)
+  const { success, numTotalTests, numPassedTests, testResults } = readJson(report)
+  const passed = success === true && numTotalTests > 0 && numPassedTests === numTotalTests
+  return passed && testResults.every((suite) => suite.status === 'passed') ? undefined : failure(r)
+}
+
+/** The installed bin, from the ESM project: exit codes, output streams, --version and a reader that stops early. */
+async function checkBin() {
+  const dir = project('esm')
+  const installed = join(dir, 'node_modules', 'js-officeparser')
+  const pkg = readJson(join(installed, 'package.json'))
+  if (typeof pkg.bin?.['js-officeparser'] !== 'string') {
+    check('bin', 'the packed package.json has no js-officeparser bin')
+    return
+  }
+  const bin = join(dir, 'node_modules', '.bin', SHELL ? 'js-officeparser.cmd' : 'js-officeparser')
+  const binFile = join(installed, pkg.bin['js-officeparser'])
+  const source = readFileSync(binFile, 'utf8')
+  check(
+    'bin runs the built root entry',
+    source.startsWith('#!/usr/bin/env node\n') && /\bfrom\s*["']\.\/index\.js["']/.test(source)
+      ? undefined
+      : `${binFile} must start with a node shebang and import ./index.js rather than bundle the core`,
+  )
+
+  const text = exec(bin, [DECK], dir)
+  check('bin <deck>: text, exit 0', expect(text, { status: 0, stdout: 'Merhaba\n', stderr: '' }))
+  const corrupt = exec(bin, [CORRUPT_DECK], dir)
+  check(
+    'bin <corrupt deck>: exit 1',
+    expect(corrupt, { status: 1, stdout: '' }) ??
+      (corrupt.stderr.startsWith('error: CORRUPT: ') ? undefined : failure(corrupt)),
+  )
+  const usage = exec(bin, ['--bogus'], dir)
+  check(
+    'bin --bogus: exit 2',
+    expect(usage, { status: 2, stdout: '' }) ??
+      (usage.stderr.startsWith('error: unknown option --bogus\n') ? undefined : failure(usage)),
+  )
+  // The version of the package.json packed into the tarball, which the bin reads from beside dist/.
+  const { version } = pkg
+  check(
+    `bin --version: ${version}`,
+    expect(exec(bin, ['--version'], dir), { status: 0, stdout: `${version}\n`, stderr: '' }),
+  )
+  const early = await readFirstByte(bin, [BIG_DECK], dir)
+  check('bin <big deck> | head -c 1: no stack trace, exit 0', expect(early, { status: 0, stdout: 'L', stderr: '' }))
+}
+
+/**
+ * Runs `command` like `command args | head -c 1`: reads the first byte of its stdout, then closes the pipe while the
+ * command is still writing, so its next write fails with EPIPE.
+ */
+function readFirstByte(command, args, cwd) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, shell: SHELL, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.once('data', (chunk) => {
+      stdout = chunk.subarray(0, 1).toString('utf8')
+      child.stdout.destroy()
+    })
+    child.stderr.setEncoding('utf8').on('data', (s) => {
+      stderr += s
+    })
+    child.on('error', (err) => resolve({ status: null, stdout, stderr: `${stderr}${err.message}` }))
+    child.on('close', (status) => resolve({ status, stdout, stderr }))
+  })
+}
+
+// ── helpers ─────────────────────────────────────────────────────────
+
+/** Runs a command to its end; never throws. A command that cannot start has status null and the reason on stderr. */
+function exec(command, args, cwd, env = {}) {
+  const shell = SHELL && command !== process.execPath
+  const r = spawnSync(command, args, { cwd, shell, encoding: 'utf8', env: { ...process.env, ...env } })
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.error ? r.error.message : (r.stderr ?? '') }
+}
+
+function mustSucceed(what, r) {
+  if (r.status !== 0) throw new Error(`${what} failed\n${failure(r)}`)
+}
+
+/** A smoke project's run: exit 0 and `smoke ok` on stdout. */
+function smokeOk(r) {
+  return r.status === 0 && r.stdout.trim() === 'smoke ok' ? undefined : failure(r)
+}
+
+/** Undefined when `r` has each expected field, else a description of the run. */
+function expect(r, fields) {
+  return Object.entries(fields).every(([key, value]) => r[key] === value) ? undefined : failure(r, fields)
+}
+
+function failure(r, expected) {
+  const lines = [`exit status ${r.status}`, `stdout: ${JSON.stringify(r.stdout.slice(0, 2000))}`]
+  lines.push(`stderr: ${JSON.stringify(r.stderr.slice(0, 4000))}`)
+  if (expected !== undefined) lines.push(`expected: ${JSON.stringify(expected)}`)
+  return lines.join('\n')
+}
+
+/** Prints the outcome of one check; `problem` is undefined when it passed. */
+function check(name, problem) {
+  if (problem === undefined) {
+    console.log(`ok    ${name}`)
+    return
+  }
+  failures++
+  console.log(`FAIL  ${name}\n${problem.replace(/^/gm, '      ')}`)
+}
+
+function readJson(file) {
+  return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+// ── main ────────────────────────────────────────────────────────────
+
+const modes = process.argv.slice(2)
+const unknown = modes.filter((m) => m !== '--pack' && m !== '--run')
+if (unknown.length > 0) {
+  console.error(`unknown argument ${unknown[0]}\nusage: node scripts/smoke.mjs [--pack] [--run]`)
+  process.exit(2)
+}
+try {
+  if (modes.length === 0 || modes.includes('--pack')) pack()
+  if (modes.length === 0 || modes.includes('--run')) await runAll()
+} catch (err) {
+  console.error(`smoke: ${err instanceof Error ? err.message : String(err)}`)
+  process.exitCode = 1
+}

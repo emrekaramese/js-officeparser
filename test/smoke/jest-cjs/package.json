@@ -1,0 +1,14 @@
+{
+  "name": "js-officeparser-smoke-jest-cjs",
+  "private": true,
+  "type": "commonjs",
+  "jest": {
+    "testEnvironment": "node"
+  },
+  "dependencies": {
+    "js-officeparser": "file:../js-officeparser.tgz"
+  },
+  "devDependencies": {
+    "jest": "30.5.2"
+  }
+}
