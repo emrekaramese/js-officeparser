@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { packageVersion } from '../../../src/cli/package-version.ts'
 import { runCli } from '../../../src/cli/run.ts'
-import { EXTRACTOR_VERSION } from '../../../src/index.ts'
+import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc } from '../../helpers/common.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
 
@@ -285,4 +285,107 @@ it('control characters in a stderr line become spaces, so each warning stays on 
     'warning: PART_SKIPPED ppt/notesSlides/n [2J x.xml The part could not be read and was skipped: ' +
       'Malformed XML in ppt/notesSlides/n [2J x.xml: Unexpected end of input inside a tag\n',
   )
+})
+
+// --json is written piece by piece (one block per write) and waits while stdout is backed up; the bytes are exactly
+// those of JSON.stringify(result, null, 2) plus a line break.
+
+/** Every write runCli makes to stdout, in order. */
+function recordingIo(files: Record<string, Uint8Array>) {
+  const x = io(files)
+  const writes: string[] = []
+  x.io.stdout = (s: string) => {
+    writes.push(s)
+  }
+  return { ...x, writes }
+}
+
+it('--json prints exactly JSON.stringify(result, null, 2) and a line break, for each kind of result', async () => {
+  const decks: Array<[string, Uint8Array, Parameters<typeof runCli>[2]?]> = [
+    ['ok', deck],
+    ['partial', buildPptx({ slides: [{ shapes: shape.title('A'), notes: '<broken' }] })],
+    ['empty', buildPptx({ slides: [{ shapes: '' }] })],
+    ['error', enc('%PDF-1.4')],
+    ['truncated', buildPptx({ slides: [{ shapes: shape.textBox(['a', 'b', 'c']) }] }), { limits: { maxBlocks: 1 } }],
+    [
+      'table',
+      buildPptx({
+        slides: [
+          {
+            shapes:
+              shape.title('T') +
+              shape.table([
+                ['a', 'b'],
+                ['c', 'd'],
+              ]),
+          },
+        ],
+      }),
+    ],
+  ]
+  for (const [name, bytes, base] of decks) {
+    const x = recordingIo({ 'a.pptx': bytes })
+    await runCli(['a.pptx', '--json'], x.io, base)
+    const expected = await extract(bytes, base)
+    expect(x.writes.join(''), name).toBe(`${JSON.stringify(expected, null, 2)}\n`)
+  }
+})
+
+it('--json writes one block at a time, never the whole result at once', async () => {
+  const paragraphs = Array.from({ length: 3000 }, (_, i) => `paragraph ${i + 1}`)
+  const bytes = buildPptx({ slides: [{ shapes: shape.title('"Quoted" title') + shape.textBox(paragraphs) }] })
+  const x = recordingIo({ 'a.pptx': bytes })
+  expect(await runCli(['a.pptx', '--json'], x.io)).toBe(0)
+  const result = await extract(bytes)
+  expect(result.blocks).toHaveLength(3001)
+  expect(x.writes.join('')).toBe(`${JSON.stringify(result, null, 2)}\n`)
+  // One write per block, plus a few for the other fields: no write holds more than one block.
+  expect(x.writes.length).toBeGreaterThan(3001)
+  expect(Math.max(...x.writes.map((w) => w.split('"kind": ').length - 1))).toBe(1)
+})
+
+it('--json waits while stdout is backed up, and resolves only once the last write has drained', async () => {
+  const paragraphs = Array.from({ length: 50 }, (_, i) => `p${i}`)
+  const x = io({ 'a.pptx': buildPptx({ slides: [{ shapes: shape.textBox(paragraphs) }] }) })
+  let writes = 0
+  let backedUp = false
+  let overlapping = 0
+  let drained = 0
+  // Every write fills the buffer; it drains a macrotask later.
+  x.io.stdout = (s: string) => {
+    x.out.stdout += s
+    writes++
+    if (backedUp) overlapping++
+    backedUp = true
+    return new Promise<void>((resolve) =>
+      setImmediate(() => {
+        backedUp = false
+        drained++
+        resolve()
+      }),
+    )
+  }
+  expect(await runCli(['a.pptx', '--json'], x.io)).toBe(0)
+  expect(writes).toBeGreaterThan(50)
+  expect(overlapping).toBe(0)
+  expect(drained).toBe(writes)
+  expect(JSON.parse(x.out.stdout).blocks).toHaveLength(50)
+})
+
+it('text mode and --help also wait for a backed-up stdout to drain', async () => {
+  for (const argv of [['a.pptx'], ['--help'], ['--version']]) {
+    const x = io({ 'a.pptx': deck })
+    let drained = false
+    x.io.stdout = (s: string) => {
+      x.out.stdout += s
+      return new Promise<void>((resolve) =>
+        setImmediate(() => {
+          drained = true
+          resolve()
+        }),
+      )
+    }
+    expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(0)
+    expect(drained, JSON.stringify(argv)).toBe(true)
+  }
 })

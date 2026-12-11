@@ -7,7 +7,11 @@ import { extract } from '../index'
 
 /** What the command reads and writes; src/cli.ts gives the Node streams and files, tests give fakes. */
 export interface CliIo {
-  stdout(s: string): void
+  /**
+   * Writes `s` to stdout. A promise in return means stdout is backed up: runCli writes nothing more until it settles
+   * (src/cli.ts settles it once stdout drains, closes or fails).
+   */
+  stdout(s: string): void | Promise<void>
   stderr(s: string): void
   readFile(path: string): Promise<Uint8Array>
   readStdin(): Promise<Uint8Array>
@@ -67,7 +71,7 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
     return EXIT_USAGE
   }
   if (command.action === 'help') {
-    io.stdout(USAGE)
+    await write(io, USAGE)
     return EXIT_OK
   }
   if (command.action === 'version') {
@@ -78,7 +82,7 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
       io.stderr(`error: cannot read the version: ${oneLine(messageOf(err))}\n`)
       return EXIT_IO
     }
-    io.stdout(`${version}\n`)
+    await write(io, `${version}\n`)
     return EXIT_OK
   }
   let bytes: Uint8Array
@@ -90,9 +94,15 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
     return EXIT_IO
   }
   const result = await extract(bytes, { ...base, ...command.options })
-  if (command.json) io.stdout(`${JSON.stringify(result, null, 2)}\n`)
-  else printText(result, io)
+  if (command.json) await printJson(result, io)
+  else await printText(result, io)
   return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
+}
+
+/** Writes `s` to stdout and, when stdout is backed up, waits until it can take more. */
+async function write(io: CliIo, s: string): Promise<void> {
+  const backedUp = io.stdout(s)
+  if (backedUp !== undefined) await backedUp
 }
 
 /**
@@ -149,13 +159,49 @@ function parse(argv: readonly string[]): Command | string {
   return { action: 'extract', file, json, options }
 }
 
+/**
+ * --json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece: each
+ * top-level field, and each block on its own. The JSON is not bounded by the output limits, because every block
+ * repeats its path and source: a small deck inside every default limit can give more JSON than an engine can hold in
+ * one string. Each piece waits while stdout is backed up, so the memory used stays about one block, not the result.
+ */
+async function printJson(result: ExtractResult, io: CliIo): Promise<void> {
+  let separator = '{\n  '
+  for (const [key, value] of Object.entries(result)) {
+    if (key === 'blocks' && Array.isArray(value) && value.length > 0) {
+      await write(io, `${separator}"blocks": [`)
+      let itemSeparator = '\n    '
+      for (const block of value) {
+        await write(io, `${itemSeparator}${indent(JSON.stringify(block, null, 2), '    ')}`)
+        itemSeparator = ',\n    '
+      }
+      await write(io, '\n  ]')
+    } else {
+      // JSON.stringify leaves out a field whose value has no JSON form, such as undefined.
+      const json: string | undefined = JSON.stringify(value, null, 2)
+      if (json === undefined) continue
+      await write(io, `${separator}${JSON.stringify(key)}: ${indent(json, '  ')}`)
+    }
+    separator = ',\n  '
+  }
+  await write(io, separator === '{\n  ' ? '{}\n' : '\n}\n')
+}
+
+/**
+ * Indents every line of `json` but the first by `pad`, as JSON.stringify indents a nested value. A line break inside a
+ * JSON string is escaped, so each one in `json` is a line break of the layout.
+ */
+function indent(json: string, pad: string): string {
+  return json.replaceAll('\n', `\n${pad}`)
+}
+
 /** Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. */
-function printText(result: ExtractResult, io: CliIo): void {
+async function printText(result: ExtractResult, io: CliIo): Promise<void> {
   if (result.status === 'error') {
     io.stderr(`error: ${result.error.code}: ${oneLine(result.error.message)}\n`)
     return
   }
-  io.stdout(`${result.text}\n`)
+  await write(io, `${result.text}\n`)
   for (const warning of result.warnings) io.stderr(warningLine(warning))
   const note = hiddenNote(result.hidden)
   if (note !== undefined) io.stderr(note)

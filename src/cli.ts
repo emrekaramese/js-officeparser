@@ -8,9 +8,8 @@ import { type CliIo, runCli } from './cli/run'
 // rather than forced with process.exit, so pending stdout writes still reach a pipe.
 
 const io: CliIo = {
-  stdout: (s) => {
-    process.stdout.write(s)
-  },
+  // runCli waits on the promise, so --json never runs more than a block ahead of a slow reader.
+  stdout: (s) => (process.stdout.write(s) ? undefined : drained(process.stdout)),
   stderr: (s) => {
     process.stderr.write(s)
   },
@@ -18,6 +17,25 @@ const io: CliIo = {
   readStdin: () => readBounded(process.stdin),
   // This file is dist/cli.js once built: package.json is one level up, in the repository and in the packed tarball.
   readVersion: () => packageVersion(import.meta.url),
+}
+
+/**
+ * Settles once `stream`, whose buffer is full, drains, closes or fails, whichever comes first. A closed or failed
+ * stream never drains, and what is still written to it is dropped (see the 'error' handler below).
+ */
+function drained(stream: NodeJS.WriteStream): Promise<void> | undefined {
+  if (stream.destroyed) return undefined
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off('drain', done)
+      stream.off('close', done)
+      stream.off('error', done)
+      resolve()
+    }
+    stream.on('drain', done)
+    stream.on('close', done)
+    stream.on('error', done)
+  })
 }
 
 // A pipe's reader may stop early (`| head`): the rest of the output is dropped quietly rather than crashing with a
