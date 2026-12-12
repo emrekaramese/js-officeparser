@@ -7,7 +7,9 @@
 - DOCX reading: Word documents, macro-enabled documents and templates (docx, docm, dotx, dotm) at the root entry point
   and through the new `js-officeparser/docx` entry point. Paragraphs, headings, list items and tables become blocks;
   footnotes, endnotes, comments, headers and footers follow the body; text boxes, SmartArt, equations, fields, content
-  controls and embedded Word or plain-text documents (altChunk) are read in place.
+  controls and embedded Word or plain-text documents (altChunk) are read in place. Tracked changes are read in the
+  accepted view. Hidden text is left out unless `include.hidden` is set; `hidden.paragraphs` counts the paragraphs that
+  hold it.
 - The CLI option `--no-footnotes` leaves out DOCX footnotes and endnotes; `--comments` now includes DOCX comments.
 
 ### Changed

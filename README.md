@@ -97,9 +97,12 @@ three bullets as list items. [Result shape](#result-shape) describes the result.
 
 From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
 cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
-endnotes, comments (when asked for), headers and footers, and the document properties. From a PPTX file, js-officeparser
-reads the slides in presentation order, with their titles, text, lists, tables (merged cells included), SmartArt text
-and equations (as linear text). It also reads the speaker notes, the slide footers and the document properties.
+endnotes, comments (when asked for), headers and footers, and the document properties. Tracked changes are read as
+accepted (insertions in, deletions out), checkboxes appear as ☒ or ☐, and embedded documents (altChunk) are read in
+place: the body of an embedded Word document, or embedded plain text; other embedded types, such as HTML, RTF or MHT,
+give an `UNSUPPORTED_CONTENT` warning with `kind: 'altchunk'`. From a PPTX file, js-officeparser reads the slides in
+presentation order, with their titles, text, lists, tables (merged cells included), SmartArt text and equations (as
+linear text). It also reads the speaker notes, the slide footers and the document properties.
 [Known limitations](#known-limitations) lists what it leaves out. Other formats, such as PDF, resolve to an
 `UNSUPPORTED_FORMAT` error.
 
@@ -283,11 +286,12 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`, with `level: 1`.
   - A `list-item` also has `level`, its indent level from 0, and `ordered`, true for a numbered item.
-  - `source` names the `format`, the `slide` (from 1), whether that slide is `hidden`, and the `part`.
+  - `source` names the `format` and the `part`; in a PPTX file also the `slide` (from 1) and whether that slide is
+    `hidden`.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line and the cells are joined with `' | '`.
-- **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; `slides`, how many slides made it into
-  the output.
+- **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; in a PPTX file also `slides`, how many
+  slides made it into the output.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).
 - **`metadata`**: the title, author, dates and other properties stored in the file. `application` and the counts are
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
@@ -352,16 +356,16 @@ Every extraction runs under limits: five security limits (input size, ZIP entrie
 total, XML depth) and three output limits (characters, blocks, table cells). Any of them can be changed: pass the ones
 to change in `options.limits`, and the rest keep their defaults. `Infinity` turns a limit off.
 
-| Limit                                                                          | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
-| ------------------------------------------------------------------------------ | -------- | ---------------- | ------------- |
-| `maxInputBytes`: the size of the input                                         | security | 100 MiB          | 16 MiB        |
-| `maxEntries`: entries in the ZIP archive                                       | security | 10 000           | 10 000        |
-| `maxEntryBytes`: the decompressed size of one part                             | security | 128 MiB          | 16 MiB        |
-| `maxTotalBytes`: the decompressed size of all parts read; also bounds the work | security | 256 MiB          | 64 MiB        |
-| `maxXmlDepth`: XML nesting depth                                               | security | 512              | 512           |
-| `maxOutputChars`: characters of `text`                                         | output   | 20 000 000       | 2 000 000     |
-| `maxBlocks`: blocks                                                            | output   | 1 000 000        | 100 000       |
-| `maxCells`: table cells in the output (rows × columns)                         | output   | 5 000 000        | 500 000       |
+| Limit                                                                                                       | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
+| ----------------------------------------------------------------------------------------------------------- | -------- | ---------------- | ------------- |
+| `maxInputBytes`: the size of the input                                                                      | security | 100 MiB          | 16 MiB        |
+| `maxEntries`: entries in the ZIP archive, and in the Word documents embedded in a DOCX file                 | security | 10 000           | 10 000        |
+| `maxEntryBytes`: the decompressed size of one part                                                          | security | 128 MiB          | 16 MiB        |
+| `maxTotalBytes`: the decompressed size of all parts read; also bounds the work                              | security | 256 MiB          | 64 MiB        |
+| `maxXmlDepth`: XML nesting depth; in a DOCX file also style chains, numbering style links and field nesting | security | 512              | 512           |
+| `maxOutputChars`: characters of `text`                                                                      | output   | 20 000 000       | 2 000 000     |
+| `maxBlocks`: blocks                                                                                         | output   | 1 000 000        | 100 000       |
+| `maxCells`: table cells in the output (rows × columns)                                                      | output   | 5 000 000        | 500 000       |
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
@@ -628,16 +632,16 @@ In this release:
   files need a [converter](#convert-hook).
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
   reading order. A text box drawn last comes last, even when it sits at the top of the slide.
-- **No list numbers.** List items carry `ordered` and `level`, but no number or bullet appears in the text. List
-  detection is a heuristic:
+- **No list numbers in PowerPoint files.** List items carry `ordered` and `level`, but no number or bullet appears in
+  the text. List detection is a heuristic:
   - in body and content placeholders, a paragraph is a list item unless its bullet is turned off;
   - in text boxes, only paragraphs with an explicit bullet or number are list items;
   - styles inherited from slide layouts and masters are not followed.
 - **No list numbers or right-to-left refinements in Word files.** List items carry `ordered` and `level`, not the number
   Word would show; right-to-left text is extracted in storage order.
-- **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored, so that text is extracted,
-  and a text box inside an equation is not read. Text in ordinary Word runs placed directly inside an equation, outside
-  its math runs, is not read.
+- **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored: that text is extracted even
+  when hidden, and a text box inside an equation is not read. Text in ordinary Word runs placed directly inside an
+  equation, outside its math runs, is not read.
 - **No chart text.** The titles, series and categories of charts are not extracted. A chart gives an
   `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date

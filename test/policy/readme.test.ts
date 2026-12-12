@@ -19,15 +19,15 @@ function section(heading: string): string {
   return found
 }
 
-/** `s` with each run of whitespace, and the ` * ` that starts a JSDoc line, as one space: prose is wrapped. */
-const flat = (s: string): string => s.replace(/\n\s*\* ?/g, ' ').replace(/\s+/g, ' ')
+/** `s` with each run of whitespace as one space: prose is wrapped. */
+const flat = (s: string): string => s.replace(/\s+/g, ' ')
 
-/** The JSDoc comment right before `declaration` in src/api/types.ts. */
+/** The JSDoc comment right before `declaration` in src/api/types.ts, without the ` * ` that starts each line. */
 function jsdoc(declaration: string): string {
   const at = TYPES.indexOf(declaration)
   const start = TYPES.lastIndexOf('/**', at)
   if (at < 0 || start < 0) throw new Error(`no JSDoc before ${declaration}`)
-  return TYPES.slice(start, at)
+  return TYPES.slice(start, at).replace(/\n\s*\* ?/g, ' ')
 }
 
 /** The convertible formats `l` names, in the order of NATURAL_TARGET. */
@@ -35,8 +35,7 @@ const named = (l: string) => Object.keys(NATURAL_TARGET).filter((f) => new RegEx
 
 /** The first ```js block of the README section headed `heading`. */
 function codeBlock(heading: string): string {
-  const section = README.split(/^## /m).find((s) => s.startsWith(heading))
-  const block = section?.match(/^```js\n([\s\S]*?)^```$/m)?.[1]
+  const block = section(heading).match(/^```js\n([\s\S]*?)^```$/m)?.[1]
   if (block === undefined) throw new Error(`no js code block under "## ${heading}"`)
   return block
 }
@@ -46,7 +45,7 @@ function codeBlock(heading: string): string {
  * `inflateRaw`, evaluated as written, with fflate's inflateSync in scope.
  */
 function readmeInflateRaw(): NonNullable<ExtractOptions['inflateRaw']> {
-  const code = codeBlock('Runtimes without DecompressionStream')
+  const code = codeBlock('Runtimes without DecompressionStream: `inflateRaw`')
   expect(code).toContain("import { inflateSync } from 'fflate'")
   const expression = code.match(/^\s*inflateRaw: (.+),$/m)?.[1]
   if (expression === undefined) throw new Error('the recipe passes no inflateRaw')
@@ -135,7 +134,7 @@ describe('README and types: DOCX in 2.1.0', () => {
     for (const l of lines) expect(named(l ?? '')).toEqual(['doc', 'rtf', 'odt', 'ppt', 'odp'])
   })
 
-  it('gives the order of the blocks of a DOCX file and how a part of an embedded document is named', () => {
+  it('gives the order, path and source of the blocks of a DOCX file and how a part of an embedded document is named', () => {
     const blocks = flat(section('Result shape').match(/^- \*\*`blocks`\*\*: [\s\S]*?\n {2}-/m)?.[0] ?? '')
     expect(blocks).toContain(
       'In a DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with ' +
@@ -144,6 +143,14 @@ describe('README and types: DOCX in 2.1.0', () => {
     expect(flat(jsdoc('blocks: Block[]'))).toContain(
       'In a DOCX file: the body, then the footnotes, endnotes, comments (with include.comments), headers and footers; ' +
         '`source.part` names each.',
+    )
+    // A DOCX source has no slide, and a DOCX result no stats.slides.
+    expect(flat(section('Result shape'))).toContain(
+      '- `source` names the `format` and the `part`; in a PPTX file also the `slide` (from 1) and whether that slide is ' +
+        '`hidden`.',
+    )
+    expect(flat(section('Result shape'))).toContain(
+      '`chars`, the length of `text`; in a PPTX file also `slides`, how many slides made it into the output.',
     )
     const example = '`word/afchunk.docx!/word/diagrams/data1.xml`'
     expect(flat(section('Result shape'))).toContain(example)

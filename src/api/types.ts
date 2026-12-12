@@ -266,7 +266,7 @@ export interface Warning {
 export interface Limits {
   /** Default 100 MiB. */
   maxInputBytes: number
-  /** Default 10 000. */
+  /** Default 10 000. In a DOCX file, the entries of the Word documents embedded in it (altChunk) count too. */
   maxEntries: number
   /** Default 128 MiB: the decompressed size of a single part. */
   maxEntryBytes: number
@@ -278,7 +278,9 @@ export interface Limits {
   maxBlocks: number
   /** Default 5 000 000: table area in the output (rows × columns, empty cells included). */
   maxCells: number
-  /** Default 512. Also bounds DOCX style chains (`basedOn`) and field nesting. */
+  /**
+   * Default 512. Also bounds DOCX style chains (`basedOn`), numbering style links (`numStyleLink`) and field nesting.
+   */
   maxXmlDepth: number
 }
 
