@@ -2,6 +2,7 @@ import { TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import type { ParaKind, WordprocSink } from '../wordproc/builder'
+import { outlineLevel, type StyleSheet } from './styles'
 import { symbolChar } from './sym'
 
 /** What a StoryReader needs to know about the story part it reads. */
@@ -12,6 +13,17 @@ export interface StoryEnv {
   readonly root: 'document' | 'hdr' | 'ftr' | 'footnotes' | 'endnotes' | 'comments'
   /** limits.maxOutputChars: what a paragraph's text holds is bounded by it (TextBuffer). */
   readonly maxChars: number
+  /** The document's styles: they decide which paragraphs are headings. */
+  readonly styles: StyleSheet
+}
+
+/** An open `w:p`: its depth, and the properties of its own `w:pPr` read so far. */
+interface OpenParagraph {
+  readonly depth: number
+  /** The first `w:pStyle@w:val`. */
+  pStyle: string | undefined
+  /** The first valid `w:outlineLvl@w:val` (see outlineLevel). */
+  outline: number | undefined
 }
 
 const PARAGRAPH: ParaKind = { kind: 'paragraph' }
@@ -67,19 +79,21 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  * - The root element must be `w:<env.root>`; any other throws CORRUPT (unexpectedRoot). Of a `w:document`, only the
  *   content of `w:body` is read; the content of the other roots is not read yet (headers, notes and comments come
  *   with Task 15).
- * - Each `w:p` is a paragraph, written when it ends (`sink.paragraph`). Its text comes only from `w:t` (whatever its
- *   `xml:space`), and from the run content that stands for a character: `w:tab` and `w:ptab` give a tab, `w:br` (of
- *   any type) and `w:cr` a line break, `w:noBreakHyphen` a hyphen, `w:sym` its character (symbolChar);
- *   `w:softHyphen`, `w:lastRenderedPageBreak` and the white space between elements give nothing. Nothing outside a
- *   paragraph gives text.
+ * - Each `w:p` is a paragraph, written when it ends (`sink.paragraph`): a heading when `env.styles.headingLevel`
+ *   gives its `w:pStyle` and `w:outlineLvl` a level (of each, the first one in the paragraph's own `w:pPr` that has
+ *   a valid value), else a plain paragraph. Its text comes only from `w:t` (whatever its `xml:space`), and from the
+ *   run content that stands for a character: `w:tab` and `w:ptab` give a tab, `w:br` (of any type) and `w:cr` a line
+ *   break, `w:noBreakHyphen` a hyphen, `w:sym` its character (symbolChar); `w:softHyphen`,
+ *   `w:lastRenderedPageBreak` and the white space between elements give nothing. Nothing outside a paragraph gives
+ *   text.
  * - Property containers (see PROPERTIES) give no text. The subtrees of EXCLUDED are skipped whole, inside property
  *   containers too. Every other element, of any namespace (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`,
  *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02); the parser has already skipped the
  *   ignorable ones.
  *
  * The open paragraph's text is held in a TextBuffer, so what is held is bounded by the output limit (spec §5.2, §9).
- * A `w:p` inside an open one (in a text box) ends a paragraph of its own; the text of the outer one so far goes with
- * it. Errors of `sink` (StopReading once the output has stopped) pass through.
+ * A `w:p` inside an open one (in a text box) ends a paragraph of its own, of the kind its own `w:pPr` gives; the text
+ * of the outer one so far goes with it. Errors of `sink` (StopReading once the output has stopped) pass through.
  */
 export class StoryReader implements XmlHandler {
   readonly #sink: WordprocSink
@@ -92,8 +106,10 @@ export class StoryReader implements XmlHandler {
   #skipDepth = 0
   /** The depth of the outermost open property container; 0 when there is none. */
   #propDepth = 0
-  /** The number of open `w:p`. */
-  #paragraphs = 0
+  /** The open `w:p`, innermost last. */
+  readonly #paragraphs: OpenParagraph[] = []
+  /** The depth of the open `w:pPr` of the innermost open `w:p`; 0 when there is none. */
+  #pPrDepth = 0
   /** The depth of the open `w:t`; 0 when there is none. */
   #tDepth = 0
   /** The open paragraph's text. */
@@ -123,16 +139,21 @@ export class StoryReader implements XmlHandler {
       this.#skipDepth = depth
       return
     }
-    if (this.#propDepth !== 0) return
+    if (this.#propDepth !== 0) {
+      if (this.#pPrDepth !== 0 && depth === this.#pPrDepth + 1) this.#paragraphProperty(name.local, attrs)
+      return
+    }
     if (PROPERTIES.has(name.local)) {
       this.#propDepth = depth
+      const paragraph = this.#paragraphs.at(-1)
+      if (name.local === 'pPr' && paragraph !== undefined && depth === paragraph.depth + 1) this.#pPrDepth = depth
       return
     }
     if (name.local === 'p') {
-      this.#paragraphs++
+      this.#paragraphs.push({ depth, pStyle: undefined, outline: undefined })
       return
     }
-    if (this.#paragraphs === 0) return
+    if (this.#paragraphs.length === 0) return
     if (name.local === 't') {
       this.#tDepth = depth
       return
@@ -142,22 +163,35 @@ export class StoryReader implements XmlHandler {
     else if (name.local === 'sym') this.#text.append(symbolChar(attrs.get('font', NS.w), attrs.get('char', NS.w)))
   }
 
-  end(name: XmlName): void {
+  end(): void {
     const depth = this.#depth--
     if (this.#skipDepth !== 0) {
       if (depth === this.#skipDepth) this.#skipDepth = 0
       return
     }
-    if (depth === this.#propDepth) this.#propDepth = 0
-    else if (depth === this.#tDepth) this.#tDepth = 0
+    if (depth === this.#propDepth) {
+      this.#propDepth = 0
+      this.#pPrDepth = 0
+    } else if (depth === this.#tDepth) this.#tDepth = 0
     else if (depth === this.#storyDepth) this.#storyDepth = 0
-    else if (this.#propDepth === 0 && this.#paragraphs > 0 && name.ns === NS.w && name.local === 'p') {
-      this.#paragraphs--
-      this.#sink.paragraph(this.#text.take(), PARAGRAPH)
-    }
+    else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
   }
 
   text(text: string): void {
     if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#text.append(text)
+  }
+
+  /** A child `w:<local>` of the innermost open paragraph's own `w:pPr`. */
+  #paragraphProperty(local: string, attrs: XmlAttrs): void {
+    const paragraph = this.#paragraphs.at(-1) as OpenParagraph
+    if (local === 'pStyle') paragraph.pStyle ??= attrs.get('val', NS.w)
+    else if (local === 'outlineLvl') paragraph.outline ??= outlineLevel(attrs.get('val', NS.w))
+  }
+
+  /** Writes the innermost open paragraph, which has ended. */
+  #endParagraph(): void {
+    const { pStyle, outline } = this.#paragraphs.pop() as OpenParagraph
+    const level = this.#env.styles.headingLevel(pStyle, outline)
+    this.#sink.paragraph(this.#text.take(), level === undefined ? PARAGRAPH : { kind: 'heading', level })
   }
 }
