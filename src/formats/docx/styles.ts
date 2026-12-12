@@ -342,16 +342,22 @@ class StylesReader implements XmlHandler {
     this.#togglesDepth = depth
   }
 
+  /** The map of the styles of type `type` (as written: ST_StyleType), or undefined for a type that is not read. */
+  #stylesOf(type: string): Map<string, Style> | undefined {
+    switch (type) {
+      case 'paragraph':
+        return this.paragraphs
+      case 'numbering':
+        return this.numbering
+      case 'character':
+        return this.characters
+      default:
+        return undefined
+    }
+  }
+
   #startStyle(attrs: XmlAttrs): void {
-    const type = attrs.get('type', NS.w) ?? 'paragraph'
-    const styles =
-      type === 'paragraph'
-        ? this.paragraphs
-        : type === 'numbering'
-          ? this.numbering
-          : type === 'character'
-            ? this.characters
-            : undefined
+    const styles = this.#stylesOf(attrs.get('type', NS.w) ?? 'paragraph')
     const id = attrs.get('styleId', NS.w)
     if (styles === undefined || id === undefined || styles.has(id)) return
     const style: Style = {

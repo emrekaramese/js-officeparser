@@ -70,7 +70,10 @@ it('a document whose only text is hidden is empty and reports it (Review Focus 5
     text: '',
     hidden: { found: true, included: false, paragraphs: 2 },
   })
-  expect((await read({ body }, { include: { hidden: true } })).text).toBe('gizli\n\nikinci')
+  expect(await read({ body }, { include: { hidden: true } })).toMatchObject({
+    text: 'gizli\n\nikinci',
+    hidden: { paragraphs: 2 },
+  })
 })
 it('a hidden paragraph mark joins the paragraph to the next; a deleted mark always does (DOCX-28)', async () => {
   const body =
@@ -239,23 +242,50 @@ describe('choices the rules leave open', () => {
       [['a漢', 'b漢'], 1],
     ])
   })
-  it('text outside a run (a checkbox glyph) is hidden by the paragraph chain and docDefaults alone', async () => {
-    const box = (pr = '') =>
-      `<w:sdt><w:sdtPr>${pr}<w14:checkbox/></w:sdtPr><w:sdtContent>${w.r('☒')}</w:sdtContent></w:sdt>`
-    const styles = w.style('paragraph', 'GizliP', '<w:rPr><w:vanish/></w:rPr>')
-    const inline = w.p(
-      w.r('Evet ', '<w:vanish w:val="0"/>') + box('<w:rPr><w:vanish w:val="0"/></w:rPr>'),
-      '<w:pStyle w:val="GizliP"/>',
-    )
-    expect(await both({ styles, body: inline })).toEqual([
-      [['Evet'], 1],
-      [['Evet ☐'], 1],
+  it("a checkbox's glyph is hidden as the last run of its content, else as its w:sdtPr/w:rPr says", async () => {
+    const box = (rPr: string | undefined, content: string) =>
+      `<w:sdt><w:sdtPr>${rPr === undefined ? '' : `<w:rPr>${rPr}</w:rPr>`}<w14:checkbox/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`
+    const off = '<w:vanish w:val="0"/>'
+    const styles = w.style('paragraph', 'GizliP', `<w:rPr>${vanish}</w:rPr>`)
+    const body =
+      // The content run decides, not the w:sdtPr/w:rPr (formatting for text typed later, ECMA-376 §17.5.2.27).
+      w.p(w.r('a') + box(off, w.r('☒', vanish))) +
+      w.p(w.r('b') + box(vanish, w.r('☒', off))) +
+      // A run without properties is hidden by its paragraph's style.
+      w.p(w.r('c', off) + box(off, w.r('☒')), '<w:pStyle w:val="GizliP"/><w:rPr><w:vanish w:val="0"/></w:rPr>') +
+      // Of several runs, the last one decides.
+      w.p(w.r('d') + box(undefined, w.r('☒', vanish) + w.r('', off))) +
+      w.p(w.r('e') + box(undefined, w.r('☒', off) + w.r('', vanish))) +
+      // Without a content run, the w:sdtPr/w:rPr are the glyph's own properties, in the paragraph's chain.
+      w.p(w.r('f') + box(vanish, '')) +
+      w.p(w.r('g', off) + box(off, ''), '<w:pStyle w:val="GizliP"/><w:rPr><w:vanish w:val="0"/></w:rPr>') +
+      w.p(w.r('h', off) + box(undefined, ''), '<w:pStyle w:val="GizliP"/><w:rPr><w:vanish w:val="0"/></w:rPr>')
+    expect(await both({ styles, body })).toEqual([
+      [['a', 'b☐', 'c', 'd☐', 'e', 'f', 'g☐', 'h'], 5],
+      [['a☐', 'b☐', 'c☐', 'd☐', 'e☐', 'f☐', 'g☐', 'h☐'], 5],
     ])
+  })
+  it("a block checkbox's glyph is hidden as the last run of its content, in that run's paragraph", async () => {
     const defaults = '<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>'
-    const block = `<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent>${w.para('☒')}</w:sdtContent></w:sdt>`
-    expect(await both({ styles: defaults, body: block + w.para('metin') })).toEqual([
-      [[], 2],
-      [['☐', 'metin'], 2],
+    const block = (content: string) =>
+      `<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`
+    const body =
+      block(w.para('☒')) +
+      block(w.p(w.r('☒', '<w:vanish w:val="0"/>'))) +
+      block('') +
+      w.para('metin', '<w:rPr><w:vanish w:val="0"/></w:rPr>')
+    // docDefaults hide the first glyph's run, the third glyph (no run, no w:sdtPr/w:rPr) and the text run of 'metin'.
+    expect(await both({ styles: defaults, body })).toEqual([
+      [['☐'], 3],
+      [['☐', '☐', '☐', 'metin'], 3],
+    ])
+  })
+  it('a checkbox hidden by direct formatting is left out with its paragraph, whose hidden mark joins the next', async () => {
+    const box = `<w:sdt><w:sdtPr><w:rPr>${vanish}</w:rPr><w14:checkbox/></w:sdtPr><w:sdtContent>${w.r('☐', vanish)}</w:sdtContent></w:sdt>`
+    const body = w.p(box + w.r(' gizli seçenek', vanish), `<w:rPr>${vanish}</w:rPr>`) + w.para('görünür')
+    expect(await both({ body })).toEqual([
+      [['görünür'], 1],
+      [['☐ gizli seçenek', 'görünür'], 1],
     ])
   })
   it("a form field's value is hidden by the run of its end", async () => {

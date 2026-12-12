@@ -34,11 +34,14 @@ export interface StoryEnv {
   readonly includeHidden: boolean
 }
 
-/** An open `w:r` of a paragraph: its depth, and what its own `w:rPr` gives so far (its toggles: readToggle). */
-interface OpenRun extends ToggleState {
-  readonly depth: number
-  /** The first `w:rStyle@w:val`. */
+/** What a `w:rPr` gives the hidden-text decision so far: its toggles (readToggle) and its first `w:rStyle@w:val`. */
+interface RunFormat extends ToggleState {
   rStyle: string | undefined
+}
+
+/** An open `w:r` of a paragraph: its depth, and what its own `w:rPr` gives so far. */
+interface OpenRun extends RunFormat {
+  readonly depth: number
 }
 
 /** An open `w:p`: its depth, and the properties of its own `w:pPr` read so far. */
@@ -75,6 +78,13 @@ interface OpenControl {
   checkbox: boolean
   /** The first `w14:checked@w14:val` of its `w14:checkbox`s (isOn); none: unchecked. */
   checked: boolean | undefined
+  /** What the `w:rPr` of its own `w:sdtPr` gives (see readFormat). */
+  readonly format: RunFormat
+  /**
+   * Whether the last `w:r` that ended in its content, when that content is quiet, was hidden (StyleSheet.runHidden,
+   * with that run's paragraph); undefined when none did.
+   */
+  content: boolean | undefined
 }
 
 /**
@@ -86,9 +96,10 @@ type ReadProperties = 'paragraph' | 'run' | 'control' | 'field'
 
 /**
  * The child of a read property container whose own children are read too: the `w:numPr` (`numbering`) and the
- * `w:rPr` (`mark`) of a paragraph's `w:pPr`, the `w14:checkbox` of a control's `w:sdtPr`, the `w:ffData` of a field.
+ * `w:rPr` (`mark`) of a paragraph's `w:pPr`, the `w14:checkbox` (`checkbox`) and the `w:rPr` (`glyph`) of a
+ * control's `w:sdtPr`, the `w:ffData` of a field (`form`).
  */
-type InnerProperties = 'numbering' | 'mark' | 'checkbox' | 'form'
+type InnerProperties = 'numbering' | 'mark' | 'checkbox' | 'glyph' | 'form'
 
 /** Where the reading of the first `w:checkBox` or the first `w:ddList` of a field's `w:ffData` is. */
 type FormPhase = 'unread' | 'open' | 'read'
@@ -196,7 +207,9 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   the paragraph's text when it is inline (a `w:p` was open where it started), else as a plain paragraph of its own.
  * - Hidden text (DOCX-27…DOCX-31, spec §8.6): text is hidden when StyleSheet.runHidden says so for the innermost open
  *   `w:r` of its paragraph (the first `w:vanish`, `w:specVanish` and `w:rStyle` of its own `w:rPr`) and the
- *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. Hidden text is written only
+ *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. A checkbox's state is hidden
+ *   as the last `w:r` that ended in its content was, else as a run whose own properties are the `w:rPr` of the
+ *   control's `w:sdtPr` (see #glyphHidden; a block checkbox is a paragraph of its own). Hidden text is written only
  *   with `env.includeHidden`; either way, a paragraph to which hidden text that the output would keep (hasText) is
  *   written, or would be, is passed with `hidden` (once, however many runs). What is not written anyway (see above:
  *   instructions, cached values of nested fields, placeholders, excluded subtrees) is not counted. A paragraph is
@@ -241,6 +254,8 @@ export class StoryReader implements XmlHandler {
   readonly #controls: OpenControl[] = []
   /** The depth of the outermost open `w:sdtContent` whose text is not read (see the class); 0 when there is none. */
   #quietDepth = 0
+  /** The control of that `w:sdtContent`; undefined when there is none. */
+  #quietControl: OpenControl | undefined
   /** The depth of the open `w:t`; 0 when there is none. */
   #tDepth = 0
   /** The open paragraph's text. */
@@ -302,7 +317,15 @@ export class StoryReader implements XmlHandler {
     }
     if (local === 'sdt') {
       const inline = this.#paragraphs.length !== 0
-      this.#controls.push({ depth, inline, placeholder: undefined, checkbox: false, checked: undefined })
+      this.#controls.push({
+        depth,
+        inline,
+        placeholder: undefined,
+        checkbox: false,
+        checked: undefined,
+        format: { vanish: undefined, specVanish: undefined, rStyle: undefined },
+        content: undefined,
+      })
       return
     }
     if (local === 'sdtContent') {
@@ -346,10 +369,12 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (depth === this.#tDepth) this.#tDepth = 0
-    else if (depth === this.#runs.at(-1)?.depth) this.#runs.pop()
+    else if (depth === this.#runs.at(-1)?.depth) this.#endRun()
     else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
-    else if (depth === this.#quietDepth) this.#quietDepth = 0
-    else if (depth === this.#controls.at(-1)?.depth) this.#endControl()
+    else if (depth === this.#quietDepth) {
+      this.#quietDepth = 0
+      this.#quietControl = undefined
+    } else if (depth === this.#controls.at(-1)?.depth) this.#endControl()
     else if (depth === this.#storyDepth) {
       this.#storyDepth = 0
       this.#fields.reset()
@@ -368,14 +393,14 @@ export class StoryReader implements XmlHandler {
 
   /**
    * Writes `text`, which a text event of the innermost open paragraph gives, to its text where text is written
-   * (#writes). When it is hidden text (#runHidden), it marks the paragraph as holding hidden text if it has a
-   * character the output keeps (hasText), whether include.hidden is on or not; and it is written only with
+   * (#writes). When it is hidden text (`hidden`, else #runHidden), it marks the paragraph as holding hidden text if it
+   * has a character the output keeps (hasText), whether include.hidden is on or not; and it is written only with
    * include.hidden.
    */
-  #write(text: string): void {
+  #write(text: string, hidden?: boolean): void {
     if (!this.#writes()) return
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
-    if (this.#runHidden(paragraph)) {
+    if (hidden ?? this.#runHidden(paragraph)) {
       if (!paragraph.hidden && hasText(text)) paragraph.hidden = true
       if (!this.#env.includeHidden) return
     }
@@ -385,8 +410,8 @@ export class StoryReader implements XmlHandler {
   /**
    * Whether text written now in `paragraph` (the innermost open one) is hidden (StyleSheet.runHidden): the innermost
    * open `w:r` of that paragraph decides with its own toggles and `w:rStyle`, not the runs around it (a ruby base in a
-   * run). Text outside a run (a checkbox's state) is decided as a run without properties: by the paragraph chain and
-   * docDefaults.
+   * run). Text outside a run (only in a malformed paragraph: a checkbox's state is decided apart, see #glyphHidden)
+   * is decided as a run without properties: by the paragraph chain and docDefaults.
    */
   #runHidden(paragraph: OpenParagraph): boolean {
     const last = this.#runs.at(-1)
@@ -417,8 +442,7 @@ export class StoryReader implements XmlHandler {
       if (level === 1) this.#runProperty(name, attrs)
     } else if (this.#properties === 'control') {
       if (level === 1) this.#controlProperty(name, attrs)
-      else if (level === 2 && name.ns === NS.w14 && name.local === 'checked')
-        (this.#controls.at(-1) as OpenControl).checked ??= isOn(attrs.get('val', NS.w14))
+      else if (level === 2) this.#controlInner(name, attrs)
     } else if (level === 1) {
       if (name.ns === NS.w && name.local === 'ffData') {
         this.#inner = 'form'
@@ -452,20 +476,26 @@ export class StoryReader implements XmlHandler {
 
   /** A child of the innermost open run's own `w:rPr`. */
   #runProperty(name: XmlName, attrs: XmlAttrs): void {
-    if (name.ns !== NS.w) return
-    const run = this.#runs.at(-1) as OpenRun
-    if (name.local === 'rStyle') run.rStyle ??= attrs.get('val', NS.w)
-    else readToggle(run, name.local, attrs.get('val', NS.w))
+    if (name.ns === NS.w) readFormat(this.#runs.at(-1) as OpenRun, name.local, attrs)
   }
 
   /** A child of the innermost open control's own `w:sdtPr`. */
   #controlProperty(name: XmlName, attrs: XmlAttrs): void {
     const control = this.#controls.at(-1) as OpenControl
     if (name.ns === NS.w && name.local === 'showingPlcHdr') control.placeholder ??= isOn(attrs.get('val', NS.w))
+    else if (name.ns === NS.w && name.local === 'rPr') this.#inner = 'glyph'
     else if (name.ns === NS.w14 && name.local === 'checkbox') {
       control.checkbox = true
       this.#inner = 'checkbox'
     }
+  }
+
+  /** A child of the `w14:checkbox` or of the `w:rPr` (`glyph`) of the innermost open control's own `w:sdtPr`. */
+  #controlInner(name: XmlName, attrs: XmlAttrs): void {
+    const control = this.#controls.at(-1) as OpenControl
+    if (this.#inner === 'glyph') {
+      if (name.ns === NS.w) readFormat(control.format, name.local, attrs)
+    } else if (name.ns === NS.w14 && name.local === 'checked') control.checked ??= isOn(attrs.get('val', NS.w14))
   }
 
   /** A `w:<local>` `level` levels inside a begin `w:fldChar`, in its `w:ffData` (level 1). */
@@ -529,24 +559,42 @@ export class StoryReader implements XmlHandler {
   #controlContent(depth: number): void {
     const control = this.#controls.at(-1)
     if (this.#quietDepth !== 0 || control === undefined || depth !== control.depth + 1) return
-    if (control.placeholder === true || control.checkbox) this.#quietDepth = depth
+    if (control.placeholder !== true && !control.checkbox) return
+    this.#quietDepth = depth
+    this.#quietControl = control
+  }
+
+  /** The innermost open run has ended: in quiet content, it gives that content's control its hidden state. */
+  #endRun(): void {
+    if (this.#quietControl !== undefined)
+      this.#quietControl.content = this.#runHidden(this.#paragraphs.at(-1) as OpenParagraph)
+    this.#runs.pop()
   }
 
   /**
-   * The innermost open control has ended: a checkbox writes its state where text would be written. Inline, it is
-   * text outside a run of the paragraph (#write); as a block, a paragraph of its own, hidden as text outside a run of
-   * a paragraph without properties (the default paragraph style, then docDefaults).
+   * The innermost open control has ended: a checkbox writes its state where text would be written, hidden as
+   * #glyphHidden says. Inline, it goes to the paragraph's text (#write); as a block, it is a paragraph of its own.
    */
   #endControl(): void {
     const control = this.#controls.pop() as OpenControl
     if (!control.checkbox || !this.#writes()) return
     const text = checkBoxText(control.checked === true)
     if (control.inline) {
-      this.#write(text)
+      this.#write(text, this.#glyphHidden(control, (this.#paragraphs.at(-1) as OpenParagraph).pStyle))
       return
     }
-    const hidden = this.#env.styles.runHidden(NO_TOGGLES, undefined, undefined)
+    const hidden = this.#glyphHidden(control, undefined)
     this.#sink.paragraph(hidden && !this.#env.includeHidden ? '' : text, PARAGRAPH, { hidden })
+  }
+
+  /**
+   * Whether the state a checkbox `control` writes is hidden: as the last `w:r` that ended in its content was (the
+   * glyph Word shows is that run's character, in its formatting); without one, as a run whose own properties are
+   * the `w:rPr` of the control's `w:sdtPr` (ECMA-376 §17.5.2.27: the formatting of text put in the control), in a
+   * paragraph of style `pStyle` (a block control: undefined, the default paragraph style).
+   */
+  #glyphHidden(control: OpenControl, pStyle: string | undefined): boolean {
+    return control.content ?? this.#env.styles.runHidden(control.format, control.format.rStyle, pStyle)
   }
 
   /** Writes the innermost open paragraph, which has ended, unless it is quiet (its text is the outer one's). */
@@ -589,6 +637,15 @@ export class StoryReader implements XmlHandler {
     if (numId === undefined) return undefined
     return numbering.listKind({ numId, ilvl: paragraph.ilvl ?? chain?.ilvl }, styles)
   }
+}
+
+/**
+ * Reads a child `w:<local>` of a `w:rPr` into `format`: the first `w:rStyle` with a value, and its toggles
+ * (readToggle).
+ */
+function readFormat(format: RunFormat, local: string, attrs: XmlAttrs): void {
+  if (local === 'rStyle') format.rStyle ??= attrs.get('val', NS.w)
+  else readToggle(format, local, attrs.get('val', NS.w))
 }
 
 /** The state of a field's `w:ffData` before any of it is read. */
