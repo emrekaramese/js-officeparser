@@ -14,6 +14,24 @@ export interface NumRef {
   readonly ilvl: number | undefined
 }
 
+/** An on/off run property as a level of the style hierarchy gives it: undefined when that level does not write it. */
+export type Toggle = boolean | undefined
+
+/** The hidden-text toggles of a run, or of a paragraph mark, as its own `w:rPr` writes them (see readToggle). */
+export interface RunToggles {
+  readonly vanish: Toggle
+  readonly specVanish: Toggle
+}
+
+/** The toggles of a `w:rPr` as they are read: of each, the first one written counts (see readToggle). */
+export interface ToggleState {
+  vanish: Toggle
+  specVanish: Toggle
+}
+
+/** A paragraph mark: 'always' when specVanish resolves on (hidden even with include.hidden), else 'hidden' for vanish. */
+export type MarkHiding = 'shown' | 'hidden' | 'always'
+
 /** What a style gives through its chain: the style, then its `basedOn` ancestors, cycle-safe (see readStyles). */
 export interface ResolvedStyle {
   /** The first outline level of the chain (0–9; see outlineLevel). */
@@ -22,6 +40,9 @@ export interface ResolvedStyle {
   readonly builtIn: number | undefined
   /** The nearest `numId` and the nearest `ilvl` of the chain, each on its own; undefined when it has neither. */
   readonly numbering: NumRef | undefined
+  /** The nearest `w:rPr/w:vanish` and the nearest `w:rPr/w:specVanish` of the chain, each on its own (isOn). */
+  readonly vanish: Toggle
+  readonly specVanish: Toggle
   /** The number of styles in the chain. */
   readonly length: number
 }
@@ -62,6 +83,30 @@ export function outlineLevel(value: string | undefined): number | undefined {
   return n !== undefined && n >= 0 && n <= BODY_TEXT ? n : undefined
 }
 
+/** No toggle written: a run or a paragraph mark without its own `w:vanish` and `w:specVanish`. */
+export const NO_TOGGLES: RunToggles = Object.freeze({ vanish: undefined, specVanish: undefined })
+
+/**
+ * Reads a child `w:<local>` of a `w:rPr` (its `w:val` is `val`) into `toggles`: of `w:vanish` and of `w:specVanish`,
+ * the first one counts, on or off by isOn (an element without a value is on). Other children are not read.
+ */
+export function readToggle(toggles: ToggleState, local: string, val: string | undefined): void {
+  if (local === 'vanish') toggles.vanish ??= isOn(val)
+  else if (local === 'specVanish') toggles.specVanish ??= isOn(val)
+}
+
+/**
+ * The value of an on/off run property (DOCX-27): the run's own value when it writes one; else, when neither the
+ * character style chain (`character`) nor the paragraph style chain (`paragraph`) writes it, the docDefaults value
+ * (`byDefault`), false without one; else the two chains toggle each other: `(character ?? false) XOR (paragraph ??
+ * false)`.
+ */
+function resolveToggle(own: Toggle, character: Toggle, paragraph: Toggle, byDefault: Toggle): boolean {
+  if (own !== undefined) return own
+  if (character === undefined && paragraph === undefined) return byDefault ?? false
+  return (character ?? false) !== (paragraph ?? false)
+}
+
 /**
  * The heading level of a built-in style name: `heading N` (N 1–9) gives N, `Title` 1; ASCII case and surrounding
  * white space are ignored. Any other name gives undefined.
@@ -80,21 +125,30 @@ function builtInLevel(name: string | undefined): number | undefined {
  */
 export class StyleSheet {
   /** No styles: a document without a styles part, or whose styles part was skipped. */
-  static readonly EMPTY: StyleSheet = new StyleSheet(new Map(), undefined, new Map())
+  static readonly EMPTY: StyleSheet = new StyleSheet(new Map(), undefined, new Map(), new Map(), NO_TOGGLES)
 
   readonly #paragraphs: ReadonlyMap<string, ResolvedStyle>
   readonly #defaultParagraph: ResolvedStyle | undefined
   readonly #numbering: ReadonlyMap<string, ResolvedStyle>
+  readonly #characters: ReadonlyMap<string, ResolvedStyle>
+  readonly #defaults: RunToggles
 
-  /** The resolved chains of the paragraph styles by id, of the default paragraph style, of the numbering styles. */
+  /**
+   * The resolved chains of the paragraph styles by id, of the default paragraph style, of the numbering styles and of
+   * the character styles; the toggles of `w:docDefaults/w:rPrDefault/w:rPr`.
+   */
   constructor(
     paragraphs: ReadonlyMap<string, ResolvedStyle>,
     defaultParagraph: ResolvedStyle | undefined,
     numbering: ReadonlyMap<string, ResolvedStyle>,
+    characters: ReadonlyMap<string, ResolvedStyle>,
+    defaults: RunToggles,
   ) {
     this.#paragraphs = paragraphs
     this.#defaultParagraph = defaultParagraph
     this.#numbering = numbering
+    this.#characters = characters
+    this.#defaults = defaults
   }
 
   /**
@@ -125,6 +179,36 @@ export class StyleSheet {
     return this.#numbering.get(styleId)?.numbering
   }
 
+  /**
+   * Whether a run is hidden text (DOCX-27, DOCX-29): `vanish || specVanish`, each resolved on its own (see
+   * resolveToggle) from the run's own toggles `run`, the chain of its character style `rStyle` (none when it is
+   * absent or no character style has that id) and the chain of its paragraph's style `pStyle` (as for headingLevel:
+   * the default paragraph style when it is absent or unknown), then docDefaults. A few map lookups: the chains were
+   * resolved when the part was read.
+   */
+  runHidden(run: RunToggles, rStyle: string | undefined, pStyle: string | undefined): boolean {
+    const character = rStyle === undefined ? undefined : this.#characters.get(rStyle)
+    const paragraph = this.#paragraph(pStyle)
+    const defaults = this.#defaults
+    return (
+      resolveToggle(run.vanish, character?.vanish, paragraph?.vanish, defaults.vanish) ||
+      resolveToggle(run.specVanish, character?.specVanish, paragraph?.specVanish, defaults.specVanish)
+    )
+  }
+
+  /**
+   * How a paragraph mark (`w:pPr/w:rPr`) of a paragraph of style `pStyle` is hidden (DOCX-28): its own toggles
+   * `mark`, else the paragraph chain (as for runHidden), else docDefaults; a character style does not count. 'always'
+   * when specVanish resolves on (ECMA-376 §17.3.2.36: a style separator, hidden even when hidden text is shown), else
+   * 'hidden' when vanish does, else 'shown'.
+   */
+  markHidden(mark: RunToggles, pStyle: string | undefined): MarkHiding {
+    const paragraph = this.#paragraph(pStyle)
+    const defaults = this.#defaults
+    if (resolveToggle(mark.specVanish, undefined, paragraph?.specVanish, defaults.specVanish)) return 'always'
+    return resolveToggle(mark.vanish, undefined, paragraph?.vanish, defaults.vanish) ? 'hidden' : 'shown'
+  }
+
   #paragraph(pStyle: string | undefined): ResolvedStyle | undefined {
     return (pStyle === undefined ? undefined : this.#paragraphs.get(pStyle)) ?? this.#defaultParagraph
   }
@@ -132,11 +216,12 @@ export class StyleSheet {
 
 /**
  * Reads the styles part `part` of a Word document (spec §8.3): the `w:style` elements of type `paragraph` (also when
- * `w:type` is absent) and `numbering`, each with its `w:name`, `w:basedOn`, `w:pPr/w:outlineLvl` and
- * `w:pPr/w:numPr` (`w:ilvl`, `w:numId`). A style without `w:styleId` is left out, as is a second style of a type and
+ * `w:type` is absent), `numbering` and `character`, each with its `w:name`, `w:basedOn`, `w:pPr/w:outlineLvl`,
+ * `w:pPr/w:numPr` (`w:ilvl`, `w:numId`) and the `w:vanish` and `w:specVanish` of its own `w:rPr`; and those of
+ * `w:docDefaults/w:rPrDefault/w:rPr`. A style without `w:styleId` is left out, as is a second style of a type and
  * id. Of each property the first valid one counts (an outline level outside 0–9 is not valid, see outlineLevel; a
- * `w:ilvl` or `w:numId` is valid when it has a value, see numberingLevel). The default paragraph style is the last
- * paragraph style whose `w:default` is on (isOn).
+ * `w:ilvl` or `w:numId` is valid when it has a value, see numberingLevel; any `w:vanish` or `w:specVanish` is, see
+ * readToggle). The default paragraph style is the last paragraph style whose `w:default` is on (isOn).
  *
  * Each style's chain is resolved once, when the part has been read: the style, then its `basedOn` style of the same
  * type, and so on, until a style without `basedOn` or with an unknown one, or one already in the chain (a cycle ends
@@ -152,12 +237,13 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<StyleSh
   const { limits, scheduler } = pkg.ctx
   const paragraphs = await resolveChains(reader.paragraphs, limits.maxXmlDepth, part, scheduler)
   const numbering = await resolveChains(reader.numbering, limits.maxXmlDepth, part, scheduler)
-  const byDefault = reader.defaultParagraph
-  return new StyleSheet(paragraphs, byDefault === undefined ? undefined : paragraphs.get(byDefault.id), numbering)
+  const characters = await resolveChains(reader.characters, limits.maxXmlDepth, part, scheduler)
+  const byDefault = reader.defaultParagraph === undefined ? undefined : paragraphs.get(reader.defaultParagraph.id)
+  return new StyleSheet(paragraphs, byDefault, numbering, characters, reader.defaults)
 }
 
 /** A style as it is read, before its chain is resolved. */
-interface Style {
+interface Style extends ToggleState {
   readonly id: string
   name: string | undefined
   basedOn: string | undefined
@@ -170,8 +256,11 @@ interface Style {
 class StylesReader implements XmlHandler {
   readonly paragraphs: Map<string, Style> = new Map()
   readonly numbering: Map<string, Style> = new Map()
+  readonly characters: Map<string, Style> = new Map()
   /** The last paragraph style whose `w:default` is on. */
   defaultParagraph: Style | undefined
+  /** The toggles of `w:docDefaults/w:rPrDefault/w:rPr`. */
+  readonly defaults: ToggleState = { vanish: undefined, specVanish: undefined }
   readonly #part: string
   #depth = 0
   /** The open `w:style` (depth 2) that is read; undefined when there is none. */
@@ -180,6 +269,13 @@ class StylesReader implements XmlHandler {
   #pPr = false
   /** Whether the `w:numPr` of that `w:pPr` (depth 4) is open. */
   #numPr = false
+  /** Whether a `w:docDefaults` (depth 2) is open, and in it a `w:rPrDefault` (depth 3). */
+  #docDefaults = false
+  #rPrDefault = false
+  /** Where the toggles of the open `w:rPr` that is read go (#style's, or `defaults`); undefined when there is none. */
+  #toggles: ToggleState | undefined
+  /** The depth of that `w:rPr`. */
+  #togglesDepth = 0
 
   constructor(part: string) {
     this.#part = part
@@ -194,15 +290,26 @@ class StylesReader implements XmlHandler {
     if (name.ns !== NS.w) return
     if (depth === 2) {
       if (name.local === 'style') this.#startStyle(attrs)
+      else if (name.local === 'docDefaults') this.#docDefaults = true
+      return
+    }
+    const val = attrs.get('val', NS.w)
+    if (this.#toggles !== undefined) {
+      if (depth === this.#togglesDepth + 1) readToggle(this.#toggles, name.local, val)
+      return
+    }
+    if (this.#docDefaults) {
+      if (depth === 3 && name.local === 'rPrDefault') this.#rPrDefault = true
+      else if (depth === 4 && this.#rPrDefault && name.local === 'rPr') this.#readToggles(this.defaults, depth)
       return
     }
     const style = this.#style
     if (style === undefined) return
-    const val = attrs.get('val', NS.w)
     if (depth === 3) {
       if (name.local === 'name') style.name ??= val
       else if (name.local === 'basedOn') style.basedOn ??= val
       else if (name.local === 'pPr') this.#pPr = true
+      else if (name.local === 'rPr') this.#readToggles(style, depth)
     } else if (depth === 4 && this.#pPr) {
       if (name.local === 'outlineLvl') style.outline ??= outlineLevel(val)
       else if (name.local === 'numPr') this.#numPr = true
@@ -214,16 +321,37 @@ class StylesReader implements XmlHandler {
 
   end(): void {
     const depth = this.#depth--
-    if (depth === 2) this.#style = undefined
-    else if (depth === 3) this.#pPr = false
-    else if (depth === 4) this.#numPr = false
+    if (depth === this.#togglesDepth) {
+      this.#toggles = undefined
+      this.#togglesDepth = 0
+    }
+    if (depth === 2) {
+      this.#style = undefined
+      this.#docDefaults = false
+    } else if (depth === 3) {
+      this.#pPr = false
+      this.#rPrDefault = false
+    } else if (depth === 4) this.#numPr = false
   }
 
   text(): void {}
 
+  /** A `w:rPr` at `depth` whose `w:vanish` and `w:specVanish` children are read into `toggles`. */
+  #readToggles(toggles: ToggleState, depth: number): void {
+    this.#toggles = toggles
+    this.#togglesDepth = depth
+  }
+
   #startStyle(attrs: XmlAttrs): void {
     const type = attrs.get('type', NS.w) ?? 'paragraph'
-    const styles = type === 'paragraph' ? this.paragraphs : type === 'numbering' ? this.numbering : undefined
+    const styles =
+      type === 'paragraph'
+        ? this.paragraphs
+        : type === 'numbering'
+          ? this.numbering
+          : type === 'character'
+            ? this.characters
+            : undefined
     const id = attrs.get('styleId', NS.w)
     if (styles === undefined || id === undefined || styles.has(id)) return
     const style: Style = {
@@ -233,6 +361,8 @@ class StylesReader implements XmlHandler {
       outline: undefined,
       numId: undefined,
       ilvl: undefined,
+      vanish: undefined,
+      specVanish: undefined,
     }
     styles.set(style.id, style)
     this.#style = style
@@ -250,6 +380,8 @@ function extend(style: Style, rest: ResolvedStyle | undefined, length: number): 
     numbering: own
       ? { numId: style.numId ?? rest?.numbering?.numId, ilvl: style.ilvl ?? rest?.numbering?.ilvl }
       : rest?.numbering,
+    vanish: style.vanish ?? rest?.vanish,
+    specVanish: style.specVanish ?? rest?.specVanish,
     length,
   }
 }

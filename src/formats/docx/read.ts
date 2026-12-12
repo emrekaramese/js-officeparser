@@ -25,7 +25,8 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   const sink = new WordprocBuilder(out)
   const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
   sink.beginStory('body')
-  const env = { part: mainPart, root: 'document', maxChars, maxDepth, styles, numbering } as const
+  const includeHidden = out.includeHidden
+  const env = { part: mainPart, root: 'document', maxChars, maxDepth, styles, numbering, includeHidden } as const
   await pkg.parse(mainPart, new StoryReader(sink, env))
   sink.endStory()
 }

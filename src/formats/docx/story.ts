@@ -1,11 +1,19 @@
-import { TextBuffer } from '../../text/normalize'
+import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isOn } from '../../xml/xsd'
-import type { ParaKind, WordprocSink } from '../wordproc/builder'
+import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
 import { checkBoxText, FieldStack } from './fields'
 import type { ListKind, Numbering } from './numbering'
-import { integer, numberingLevel, outlineLevel, type StyleSheet } from './styles'
+import {
+  integer,
+  NO_TOGGLES,
+  numberingLevel,
+  outlineLevel,
+  readToggle,
+  type StyleSheet,
+  type ToggleState,
+} from './styles'
 import { symbolChar } from './sym'
 
 /** What a StoryReader needs to know about the story part it reads. */
@@ -22,6 +30,15 @@ export interface StoryEnv {
   readonly styles: StyleSheet
   /** The document's numbering definitions: they decide which paragraphs are list items. */
   readonly numbering: Numbering
+  /** include.hidden: whether hidden text is written (it is counted either way). */
+  readonly includeHidden: boolean
+}
+
+/** An open `w:r` of a paragraph: its depth, and what its own `w:rPr` gives so far (its toggles: readToggle). */
+interface OpenRun extends ToggleState {
+  readonly depth: number
+  /** The first `w:rStyle@w:val`. */
+  rStyle: string | undefined
 }
 
 /** An open `w:p`: its depth, and the properties of its own `w:pPr` read so far. */
@@ -37,6 +54,14 @@ interface OpenParagraph {
   numId: string | undefined
   /** The first `w:numPr/w:ilvl@w:val` (see numberingLevel). */
   ilvl: number | undefined
+  /** The toggles of its mark (`w:pPr/w:rPr`; readToggle). */
+  readonly mark: ToggleState
+  /** Whether its mark is deleted: its `w:pPr/w:rPr` has a `w:del` or a `w:moveFrom`. */
+  deleted: boolean
+  /** The first `w:framePr@w:dropCap`. */
+  dropCap: string | undefined
+  /** Whether hidden text that has a character the output keeps (hasText) was written to it, or would have been. */
+  hidden: boolean
 }
 
 /** An open `w:sdt` (a content control; DOCX-25, DOCX-26): its depth, and what its own `w:sdtPr` gives so far. */
@@ -54,9 +79,16 @@ interface OpenControl {
 
 /**
  * The property containers whose content is read: the own `w:pPr` of the innermost open `w:p` (`paragraph`), the own
- * `w:sdtPr` of the innermost open `w:sdt` (`control`), and a `w:fldChar` that begins a field (`field`: its `w:ffData`).
+ * `w:rPr` of the innermost open `w:r` (`run`), the own `w:sdtPr` of the innermost open `w:sdt` (`control`), and a
+ * `w:fldChar` that begins a field (`field`: its `w:ffData`).
  */
-type ReadProperties = 'paragraph' | 'control' | 'field'
+type ReadProperties = 'paragraph' | 'run' | 'control' | 'field'
+
+/**
+ * The child of a read property container whose own children are read too: the `w:numPr` (`numbering`) and the
+ * `w:rPr` (`mark`) of a paragraph's `w:pPr`, the `w14:checkbox` of a control's `w:sdtPr`, the `w:ffData` of a field.
+ */
+type InnerProperties = 'numbering' | 'mark' | 'checkbox' | 'form'
 
 /** Where the reading of the first `w:checkBox` or the first `w:ddList` of a field's `w:ffData` is. */
 type FormPhase = 'unread' | 'open' | 'read'
@@ -81,6 +113,9 @@ interface FormData {
 
 const PARAGRAPH: ParaKind = { kind: 'paragraph' }
 
+/** The `w:framePr@w:dropCap` values of a drop cap, as written (ST_DropCap): it joins the next paragraph (DOCX-31). */
+const DROP_CAPS: ReadonlySet<string> = new Set(['drop', 'margin'])
+
 /**
  * Subtrees whose content is never read, their properties included: deleted and moved-from content, field
  * instructions, ruby readings and the old properties of tracked changes (spec §8.3).
@@ -100,6 +135,9 @@ const EXCLUDED: ReadonlySet<string> = new Set([
   'tblGridChange',
   'numberingChange',
 ])
+
+/** The children of a paragraph mark (`w:pPr/w:rPr`) that delete it; both are EXCLUDED subtrees. */
+const DELETED_MARK: ReadonlySet<string> = new Set(['del', 'moveFrom'])
 
 /** Property containers: they give no text; only the properties named for them are read inside. */
 const PROPERTIES: ReadonlySet<string> = new Set([
@@ -156,6 +194,16 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   that start in it, though its structure is read (the fields in it still open and close). A checkbox writes its
  *   state instead (`☒` when its first `w14:checked` is on, else `☐`): at its end, where text would be written, into
  *   the paragraph's text when it is inline (a `w:p` was open where it started), else as a plain paragraph of its own.
+ * - Hidden text (DOCX-27…DOCX-31, spec §8.6): text is hidden when StyleSheet.runHidden says so for the innermost open
+ *   `w:r` of its paragraph (the first `w:vanish`, `w:specVanish` and `w:rStyle` of its own `w:rPr`) and the
+ *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. Hidden text is written only
+ *   with `env.includeHidden`; either way, a paragraph to which hidden text that the output would keep (hasText) is
+ *   written, or would be, is passed with `hidden` (once, however many runs). What is not written anyway (see above:
+ *   instructions, cached values of nested fields, placeholders, excluded subtrees) is not counted. A paragraph is
+ *   passed with `joinNext` when its mark (its own `w:pPr/w:rPr`: the first `w:vanish` and `w:specVanish`) is hidden
+ *   'always' by StyleSheet.markHidden, or 'hidden' while `env.includeHidden` is off; when the mark is deleted (a
+ *   `w:del` or `w:moveFrom` in it); and when its first `w:framePr` with a `w:dropCap` makes it a drop cap (`drop` or
+ *   `margin`, as written). `w:webHidden` is not hidden; the old properties of tracked changes are excluded subtrees.
  * - Property containers (see PROPERTIES) give no text. The subtrees of EXCLUDED are skipped whole, inside property
  *   containers too. Every other element, of any namespace (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`,
  *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02); the parser has already skipped the
@@ -181,15 +229,14 @@ export class StoryReader implements XmlHandler {
   #propDepth = 0
   /** What of that property container is read; undefined: nothing. */
   #properties: ReadProperties | undefined
-  /**
-   * Whether the open child of that container is the one whose own children are read: `w:numPr` (paragraph),
-   * `w14:checkbox` (control) or `w:ffData` (field).
-   */
-  #inner = false
+  /** The open child of that container whose own children are read (InnerProperties); undefined: none. */
+  #inner: InnerProperties | undefined
   /** What the `w:ffData` of the open begin `w:fldChar` gave so far; undefined when there is none. */
   #form: FormData | undefined
   /** The open `w:p`, innermost last. */
   readonly #paragraphs: OpenParagraph[] = []
+  /** The open `w:r` of paragraphs, innermost last. */
+  readonly #runs: OpenRun[] = []
   /** The open `w:sdt`, innermost last. */
   readonly #controls: OpenControl[] = []
   /** The depth of the outermost open `w:sdtContent` whose text is not read (see the class); 0 when there is none. */
@@ -224,6 +271,8 @@ export class StoryReader implements XmlHandler {
     if (w && EXCLUDED.has(name.local)) {
       this.#skipDepth = depth
       if (name.local === 'instrText' && this.#propDepth === 0 && this.#paragraphs.length !== 0) this.#instrDepth = depth
+      else if (this.#inner === 'mark' && depth === this.#propDepth + 2 && DELETED_MARK.has(name.local))
+        (this.#paragraphs.at(-1) as OpenParagraph).deleted = true
       return
     }
     if (this.#propDepth !== 0) {
@@ -237,8 +286,18 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (local === 'p') {
-      const quiet = this.#quietDepth !== 0
-      this.#paragraphs.push({ depth, quiet, pStyle: undefined, outline: undefined, numId: undefined, ilvl: undefined })
+      this.#paragraphs.push({
+        depth,
+        quiet: this.#quietDepth !== 0,
+        pStyle: undefined,
+        outline: undefined,
+        numId: undefined,
+        ilvl: undefined,
+        mark: { vanish: undefined, specVanish: undefined },
+        deleted: false,
+        dropCap: undefined,
+        hidden: false,
+      })
       return
     }
     if (local === 'sdt') {
@@ -251,6 +310,10 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (this.#paragraphs.length === 0) return
+    if (local === 'r') {
+      this.#runs.push({ depth, vanish: undefined, specVanish: undefined, rStyle: undefined })
+      return
+    }
     if (local === 't') {
       this.#tDepth = depth
       return
@@ -260,10 +323,8 @@ export class StoryReader implements XmlHandler {
       return
     }
     const char = CHARACTERS.get(local)
-    if (char !== undefined) {
-      if (this.#writes()) this.#text.append(char)
-    } else if (local === 'sym' && this.#writes())
-      this.#text.append(symbolChar(attrs.get('font', NS.w), attrs.get('char', NS.w)))
+    if (char !== undefined) this.#write(char)
+    else if (local === 'sym') this.#write(symbolChar(attrs.get('font', NS.w), attrs.get('char', NS.w)))
   }
 
   end(): void {
@@ -279,11 +340,13 @@ export class StoryReader implements XmlHandler {
       if (depth === this.#propDepth) {
         this.#propDepth = 0
         this.#properties = undefined
+        this.#inner = undefined
         this.#form = undefined
       } else if (this.#properties === 'field' && depth === this.#propDepth + 2) this.#endFormChoice()
       return
     }
     if (depth === this.#tDepth) this.#tDepth = 0
+    else if (depth === this.#runs.at(-1)?.depth) this.#runs.pop()
     else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
     else if (depth === this.#quietDepth) this.#quietDepth = 0
     else if (depth === this.#controls.at(-1)?.depth) this.#endControl()
@@ -295,7 +358,7 @@ export class StoryReader implements XmlHandler {
 
   text(text: string): void {
     if (this.#instrDepth !== 0 && this.#depth === this.#instrDepth) this.#fields.instruction(text)
-    else if (this.#tDepth !== 0 && this.#depth === this.#tDepth && this.#writes()) this.#text.append(text)
+    else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(text)
   }
 
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
@@ -303,31 +366,65 @@ export class StoryReader implements XmlHandler {
     return this.#quietDepth === 0 && this.#fields.visible
   }
 
+  /**
+   * Writes `text`, which a text event of the innermost open paragraph gives, to its text where text is written
+   * (#writes). When it is hidden text (#runHidden), it marks the paragraph as holding hidden text if it has a
+   * character the output keeps (hasText), whether include.hidden is on or not; and it is written only with
+   * include.hidden.
+   */
+  #write(text: string): void {
+    if (!this.#writes()) return
+    const paragraph = this.#paragraphs.at(-1) as OpenParagraph
+    if (this.#runHidden(paragraph)) {
+      if (!paragraph.hidden && hasText(text)) paragraph.hidden = true
+      if (!this.#env.includeHidden) return
+    }
+    this.#text.append(text)
+  }
+
+  /**
+   * Whether text written now in `paragraph` (the innermost open one) is hidden (StyleSheet.runHidden): the innermost
+   * open `w:r` of that paragraph decides with its own toggles and `w:rStyle`, not the runs around it (a ruby base in a
+   * run). Text outside a run (a checkbox's state) is decided as a run without properties: by the paragraph chain and
+   * docDefaults.
+   */
+  #runHidden(paragraph: OpenParagraph): boolean {
+    const last = this.#runs.at(-1)
+    const run = last !== undefined && last.depth > paragraph.depth ? last : undefined
+    return this.#env.styles.runHidden(run ?? NO_TOGGLES, run?.rStyle, paragraph.pStyle)
+  }
+
   /** A property container `w:<local>` at `depth`, outside any other: decides what of it is read (ReadProperties). */
   #openProperties(local: string, depth: number): void {
     this.#propDepth = depth
     this.#properties = undefined
     const paragraph = this.#paragraphs.at(-1)
+    const run = this.#runs.at(-1)
     const control = this.#controls.at(-1)
     if (local === 'pPr' && paragraph !== undefined && depth === paragraph.depth + 1) this.#properties = 'paragraph'
+    else if (local === 'rPr' && run !== undefined && depth === run.depth + 1) this.#properties = 'run'
     else if (local === 'sdtPr' && control !== undefined && depth === control.depth + 1) this.#properties = 'control'
   }
 
   /** An element `level` levels inside (1: a child of) the open property container that is read. */
   #property(name: XmlName, attrs: XmlAttrs, level: number): void {
-    if (level === 1) this.#inner = false
-    else if (level === 2 && !this.#inner) return
+    if (level === 1) this.#inner = undefined
+    else if (this.#inner === undefined) return
     if (this.#properties === 'paragraph') {
       if (level === 1) this.#paragraphProperty(name, attrs)
-      else if (level === 2) this.#numberingProperty(name, attrs)
+      else if (level === 2) this.#paragraphInner(name, attrs)
+    } else if (this.#properties === 'run') {
+      if (level === 1) this.#runProperty(name, attrs)
     } else if (this.#properties === 'control') {
       if (level === 1) this.#controlProperty(name, attrs)
       else if (level === 2 && name.ns === NS.w14 && name.local === 'checked')
         (this.#controls.at(-1) as OpenControl).checked ??= isOn(attrs.get('val', NS.w14))
     } else if (level === 1) {
-      this.#inner = name.ns === NS.w && name.local === 'ffData'
-      if (this.#inner) this.#form ??= newForm()
-    } else if (this.#inner && name.ns === NS.w) this.#formProperty(name.local, attrs, level)
+      if (name.ns === NS.w && name.local === 'ffData') {
+        this.#inner = 'form'
+        this.#form ??= newForm()
+      }
+    } else if (name.ns === NS.w) this.#formProperty(name.local, attrs, level)
   }
 
   /** A child of the innermost open paragraph's own `w:pPr`. */
@@ -336,15 +433,29 @@ export class StoryReader implements XmlHandler {
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
     if (name.local === 'pStyle') paragraph.pStyle ??= attrs.get('val', NS.w)
     else if (name.local === 'outlineLvl') paragraph.outline ??= outlineLevel(attrs.get('val', NS.w))
-    else if (name.local === 'numPr') this.#inner = true
+    else if (name.local === 'framePr') paragraph.dropCap ??= attrs.get('dropCap', NS.w)
+    else if (name.local === 'numPr') this.#inner = 'numbering'
+    else if (name.local === 'rPr') this.#inner = 'mark'
   }
 
-  /** A child of the `w:numPr` of the innermost open paragraph's own `w:pPr`. */
-  #numberingProperty(name: XmlName, attrs: XmlAttrs): void {
+  /**
+   * A child of the `w:numPr` or of the `w:rPr` (the mark) of the innermost open paragraph's own `w:pPr`. A `w:del` or
+   * `w:moveFrom` of the mark is an excluded subtree: start() sees it.
+   */
+  #paragraphInner(name: XmlName, attrs: XmlAttrs): void {
     if (name.ns !== NS.w) return
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
-    if (name.local === 'numId') paragraph.numId ??= attrs.get('val', NS.w)
+    if (this.#inner === 'mark') readToggle(paragraph.mark, name.local, attrs.get('val', NS.w))
+    else if (name.local === 'numId') paragraph.numId ??= attrs.get('val', NS.w)
     else if (name.local === 'ilvl') paragraph.ilvl ??= numberingLevel(attrs.get('val', NS.w))
+  }
+
+  /** A child of the innermost open run's own `w:rPr`. */
+  #runProperty(name: XmlName, attrs: XmlAttrs): void {
+    if (name.ns !== NS.w) return
+    const run = this.#runs.at(-1) as OpenRun
+    if (name.local === 'rStyle') run.rStyle ??= attrs.get('val', NS.w)
+    else readToggle(run, name.local, attrs.get('val', NS.w))
   }
 
   /** A child of the innermost open control's own `w:sdtPr`. */
@@ -353,7 +464,7 @@ export class StoryReader implements XmlHandler {
     if (name.ns === NS.w && name.local === 'showingPlcHdr') control.placeholder ??= isOn(attrs.get('val', NS.w))
     else if (name.ns === NS.w14 && name.local === 'checkbox') {
       control.checkbox = true
-      this.#inner = true
+      this.#inner = 'checkbox'
     }
   }
 
@@ -410,7 +521,7 @@ export class StoryReader implements XmlHandler {
     } else if (type === 'separate') this.#fields.separate()
     else if (type === 'end') {
       const text = this.#fields.end()
-      if (text !== '' && this.#writes()) this.#text.append(text)
+      if (text !== '') this.#write(text)
     }
   }
 
@@ -421,13 +532,21 @@ export class StoryReader implements XmlHandler {
     if (control.placeholder === true || control.checkbox) this.#quietDepth = depth
   }
 
-  /** The innermost open control has ended: a checkbox writes its state where text would be written. */
+  /**
+   * The innermost open control has ended: a checkbox writes its state where text would be written. Inline, it is
+   * text outside a run of the paragraph (#write); as a block, a paragraph of its own, hidden as text outside a run of
+   * a paragraph without properties (the default paragraph style, then docDefaults).
+   */
   #endControl(): void {
     const control = this.#controls.pop() as OpenControl
     if (!control.checkbox || !this.#writes()) return
     const text = checkBoxText(control.checked === true)
-    if (control.inline) this.#text.append(text)
-    else this.#sink.paragraph(text, PARAGRAPH)
+    if (control.inline) {
+      this.#write(text)
+      return
+    }
+    const hidden = this.#env.styles.runHidden(NO_TOGGLES, undefined, undefined)
+    this.#sink.paragraph(hidden && !this.#env.includeHidden ? '' : text, PARAGRAPH, { hidden })
   }
 
   /** Writes the innermost open paragraph, which has ended, unless it is quiet (its text is the outer one's). */
@@ -441,7 +560,21 @@ export class StoryReader implements XmlHandler {
       const list = this.#listKind(paragraph)
       if (list !== undefined) kind = { kind: 'list-item', level: list.level, ordered: list.ordered }
     }
-    this.#sink.paragraph(this.#text.take(), kind)
+    this.#sink.paragraph(this.#text.take(), kind, this.#flags(paragraph))
+  }
+
+  /**
+   * The flags of `paragraph` (spec §8.6, DOCX-28, DOCX-31): `hidden` when it holds hidden text (OpenParagraph.hidden;
+   * a hidden mark alone does not count); `joinNext` when its mark is hidden 'always' (specVanish), or 'hidden' while
+   * include.hidden is off, or deleted; or when it is a drop cap.
+   */
+  #flags(paragraph: OpenParagraph): ParaFlags {
+    let joinNext = paragraph.deleted || (paragraph.dropCap !== undefined && DROP_CAPS.has(paragraph.dropCap))
+    if (!joinNext) {
+      const mark = this.#env.styles.markHidden(paragraph.mark, paragraph.pStyle)
+      joinNext = mark === 'always' || (mark === 'hidden' && !this.#env.includeHidden)
+    }
+    return { hidden: paragraph.hidden, joinNext }
   }
 
   /**

@@ -71,6 +71,15 @@ export function normalizeText(raw: string): string {
 }
 
 /**
+ * Whether normalizeText(raw) is not empty: whether `raw` has a character that is kept (not a line break, a blank or a
+ * deleted character). It stops at the first such character.
+ */
+export function hasText(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) if (isKept(raw.charCodeAt(i))) return true
+  return false
+}
+
+/**
  * The text line of one table row (spec §8.1): each cell is normalized and its line breaks become a space (`rows`
  * keep them), trailing empty cells are dropped, and the rest are joined with `' | '`. A row of empty cells gives ''.
  * Flat and owned like normalizeText's result (`join` returns a lone element as it is, so each element is flat).

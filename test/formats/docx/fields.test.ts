@@ -237,6 +237,26 @@ describe('choices the rules leave open', () => {
       ['paragraph', 'bağ: ☐'],
     ])
   })
+  it('character elements give nothing where text is not written: an instruction, a nested cached value, a placeholder', async () => {
+    const chars = '<w:r><w:tab/><w:br/><w:sym w:font="Symbol" w:char="F0B7"/><w:noBreakHyphen/></w:r>'
+    const inInstruction =
+      fld('begin') + instr(' IF ') + chars + instr(' = 1 "x" "y" ') + fld('separate') + w.r('y') + fld('end')
+    const nested = fld('begin') + instr(' MERGEFIELD Ad ') + fld('separate') + chars + fld('end')
+    const inNestedValue =
+      fld('begin') + instr(' IF ') + nested + instr(' = 1 "x" "y" ') + fld('separate') + w.r('y') + fld('end')
+    const body =
+      w.p(w.r('a') + inInstruction) +
+      w.p(w.r('b') + inNestedValue) +
+      w.p(w.r('c') + sdt('<w:showingPlcHdr/>', chars)) +
+      sdt('<w:showingPlcHdr/>', w.p(chars)) +
+      w.p(w.r('d') + chars)
+    // The last paragraph shows what the same characters give where text is written.
+    expect(await texts(body)).toEqual(['ay', 'by', 'c', 'd\n•-'])
+  })
+  it('a stray separate, in a paragraph or at the document level, neither throws nor hides text', async () => {
+    const body = `<w:r><w:fldChar w:fldCharType="separate"/></w:r>${w.para('önce')}${w.p(fld('separate') + w.r('metin'))}`
+    expect(await texts(body + w.para('sonra'))).toEqual(['önce', 'metin', 'sonra'])
+  })
   it('only the own w:sdtPr of a control counts, and of each property the first', async () => {
     const body =
       sdt('<w:x><w:showingPlcHdr/></w:x>', w.para('derinde değil')) +

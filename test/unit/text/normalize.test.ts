@@ -1,5 +1,5 @@
 import fc from 'fast-check'
-import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../../src/text/normalize.ts'
+import { hasText, normalizeText, TextBuffer, type TextKind, tableLine } from '../../../src/text/normalize.ts'
 
 // Invisible characters are named, as the formatter would write their escapes literally.
 const char = (code: number): string => String.fromCharCode(code)
@@ -146,6 +146,18 @@ describe('the one-pass implementation equals the former regular-expression one',
       }),
       { numRuns: 5_000 },
     )
+  })
+  it('hasText tells whether normalizeText gives any text: on random text, and for every UTF-16 code unit', () => {
+    fc.assert(
+      fc.property(text, (raw) => {
+        expect(hasText(raw)).toBe(normalizeText(raw) !== '')
+      }),
+      { numRuns: 20_000 },
+    )
+    for (let code = 0; code <= 0xffff; code++) {
+      const raw = ` ${char(code)}\n`
+      expect(hasText(raw), `U+${code.toString(16)}`).toBe(normalizeText(raw) !== '')
+    }
   })
   it('normalizeText and tableLine, for every UTF-16 code unit in runs, at the edges and next to line breaks', () => {
     for (let code = 0; code <= 0xffff; code++) {
