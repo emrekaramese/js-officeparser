@@ -52,7 +52,7 @@ interface RunFormat extends ToggleState {
 /** An open `w:r` of a paragraph: its depth, and what its own `w:rPr` gives so far. */
 interface OpenRun extends RunFormat {
   readonly depth: number
-  /** Whether it is in the content of a hidden run (see StoryReader.#outerHidden): then it is hidden whatever it says. */
+  /** Whether it is in a hidden run's content (see StoryReader.#outerHidden): then it is hidden whatever it says. */
   readonly outer: boolean
 }
 
@@ -223,6 +223,17 @@ interface OpenObject {
   ole: boolean
 }
 
+/**
+ * An open `w:sdt` in an equation: what its own `w:sdtPr` says of its content, read as a control's outside equations
+ * (OpenControl.placeholder, checkbox, checked).
+ */
+interface MathControl {
+  readonly depth: number
+  placeholder: boolean | undefined
+  checkbox: boolean
+  checked: boolean | undefined
+}
+
 /** An open `m:oMathPara` of a paragraph: its equations are written with a space between them. */
 interface OpenMathPara {
   readonly depth: number
@@ -256,6 +267,11 @@ const EXCLUDED: ReadonlySet<string> = new Set([
   'tblGridChange',
   'numberingChange',
 ])
+
+/** A math run's elements, and no attributes: a checkbox in an equation gives the equation its state as such a run. */
+const MATH_RUN: XmlName = { ns: NS.m, local: 'r' }
+const MATH_TEXT: XmlName = { ns: NS.m, local: 't' }
+const NO_ATTRS: XmlAttrs = { get: () => undefined }
 
 /** The children of a paragraph mark (`w:pPr/w:rPr`) that delete it; both are EXCLUDED subtrees. */
 const DELETED_MARK: ReadonlySet<string> = new Set(['del', 'moveFrom'])
@@ -343,9 +359,10 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   text is not read are written all the same, without their text.
  * - Complex fields (DOCX-03, DOCX-26): the `w:fldChar`s of a paragraph (`w:fldCharType` exactly `begin`, `separate`
  *   or `end`) open, separate and close fields on a FieldStack, which spans paragraphs and is emptied at the end of the
- *   story; a text box has its own, as Word reads each box as a story of its own (see Text boxes); the text of a paragraph's `w:instrText`s is the instruction of the innermost open field, never text. Text
- *   (every event above, and what follows) is written only where FieldStack.visible: the results of the outermost
- *   fields, not their instructions nor the cached values of the fields nested in those. The content of a `w:fldChar`
+ *   story; a text box has its own, as Word reads each box as a story of its own (see Text boxes). The text of a
+ *   paragraph's `w:instrText`s is the instruction of the innermost open field, never text. Text (every event above,
+ *   and what follows) is written only where FieldStack.visible: the results of the outermost fields, not their
+ *   instructions nor the cached values of the fields nested in those. The content of a `w:fldChar`
  *   gives no text; of a begin, the `w:ffData` gives its form field the state of its first `w:checkBox` (its first
  *   `w:checked`, else its first `w:default`, else unchecked) and the selected entry of its first `w:ddList` (the
  *   index of its first integer `w:result`, else of its first integer `w:default`, else 0, each read only before the
@@ -372,8 +389,10 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
  * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
  *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
- *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through; the equations of an
- *   `m:oMathPara` of that paragraph that give text are written with one space between them. An `m:oMath` outside a
+ *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through, but for the content
+ *   of a placeholder or a checkbox (see Content controls), which is not read: a checkbox gives the equation its state
+ *   instead, as a math run where it ends. The equations of an `m:oMathPara` of that paragraph that give text are
+ *   written with one space between them. An `m:oMath` outside a
  *   paragraph, or where text is not written, is skipped whole.
  * - Content that is not extracted (DOCX-37): an `a:graphicData` whose `uri` names a chart (unsupportedKind of its
  *   lastSegment) reports that kind (env.warn); a `w:object` that holds an `o:OLEObject`, a `w:objectEmbed` or a
@@ -401,11 +420,11 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *
  * Each open paragraph's text is held in a TextBuffer, bounded together with the paragraphs it is in (see
  * #openParagraph), so what is held is bounded by the output limit (spec §5.2, §9); so are a dropdown's entry (#held)
- * and an equation's text (OmmlLinearizer), and the open fields, of the story and its boxes together, by `env.maxDepth`. A `w:p` inside an open one
- * (in a text box, or anywhere else) is a paragraph of its own, of the kind its own `w:pPr` gives: written when it
- * ends, before the one around it, whose reading then goes on. Every sink.beginTextBox has its sink.endTextBox, at the
- * end of the element that began it. Errors of `sink` (StopReading once the output has stopped) and of the FieldStack
- * pass through.
+ * and an equation's text (OmmlLinearizer); the open fields, of the story and its boxes together, are bounded by
+ * `env.maxDepth`. A `w:p` inside an open one (in a text box, or anywhere else) is a paragraph of its own, of the kind
+ * its own `w:pPr` gives: written when it ends, before the one around it, whose reading then goes on. Every
+ * sink.beginTextBox has its sink.endTextBox, at the end of the element that began it. Errors of `sink` (StopReading
+ * once the output has stopped) and of the FieldStack pass through.
  */
 export class StoryReader implements XmlHandler {
   readonly #sink: WordprocSink
@@ -453,13 +472,18 @@ export class StoryReader implements XmlHandler {
   /** The linearizer of the open `m:oMath`, and its depth; undefined and 0 when there is none. */
   #math: OmmlLinearizer | undefined
   #mathDepth = 0
+  /** The open `w:sdt` of the open equation, innermost last (see #mathElement). */
+  readonly #mathControls: MathControl[] = []
+  /** The depths of the innermost one's open own `w:sdtPr`, and of the open `w14:checkbox` in that; 0: none. */
+  #mathProps = 0
+  #mathCheckbox = 0
   /** The open `m:oMathPara` of a paragraph, the outermost; undefined when there is none. */
   #mathPara: OpenMathPara | undefined
   /** The `r:dm` of the SmartArt diagrams played so far (see #smartArt). */
   readonly #played = new Set<string>()
   /** The open fields of the story, or of the innermost open text box: each box has its own (see the class). */
   #fields: FieldStack
-  /** Whether the fields around the innermost open text box show text (every box around, and the story); true outside. */
+  /** Whether the fields around the innermost open text box show text (the boxes around it, the story); true outside. */
   #around = true
 
   constructor(sink: WordprocSink, env: StoryEnv) {
@@ -489,6 +513,7 @@ export class StoryReader implements XmlHandler {
       // the linearizer would join what it holds with spaces, as an element it does not know.
       if (name.ns === NS.m) this.#math.start(name, attrs)
       else if (w && EXCLUDED.has(name.local)) this.#skipDepth = depth
+      else this.#mathElement(name, attrs, depth)
       return
     }
     if (w && EXCLUDED.has(name.local)) {
@@ -602,6 +627,12 @@ export class StoryReader implements XmlHandler {
     if (this.#math !== undefined) {
       if (depth === this.#mathDepth) this.#endMath()
       else if (name.ns === NS.m) this.#math.end(name)
+      else if (depth === this.#mathCheckbox) this.#mathCheckbox = 0
+      else if (depth === this.#mathProps) this.#mathProps = 0
+      else if (depth === this.#mathControls.at(-1)?.depth) {
+        const control = this.#mathControls.pop() as MathControl
+        if (control.checkbox) this.#mathGlyph(checkBoxText(control.checked === true))
+      }
       return
     }
     if (this.#propDepth !== 0) {
@@ -921,6 +952,46 @@ export class StoryReader implements XmlHandler {
       para.written = true
     }
     this.#write(text)
+  }
+
+  /**
+   * An element `name` at `depth` of the open equation, of a namespace other than `m` and not excluded: read through,
+   * but for content controls, read as outside equations (see the class). A `w:sdt` opens one; of the innermost open
+   * one, its own `w:sdtPr` gives its first `w:showingPlcHdr` (isOn), whether it has a `w14:checkbox` and that one's
+   * first `w14:checked` (isOn); its own `w:sdtContent` is skipped whole when it is a placeholder's or a checkbox's.
+   */
+  #mathElement(name: XmlName, attrs: XmlAttrs, depth: number): void {
+    const w = name.ns === NS.w
+    const local = name.local
+    if (w && local === 'sdt') {
+      this.#mathControls.push({ depth, placeholder: undefined, checkbox: false, checked: undefined })
+      return
+    }
+    const control = this.#mathControls.at(-1)
+    if (control === undefined) return
+    if (this.#mathProps === 0) {
+      if (!w || depth !== control.depth + 1) return
+      if (local === 'sdtPr') this.#mathProps = depth
+      else if (local === 'sdtContent' && (control.placeholder === true || control.checkbox)) this.#skipDepth = depth
+    } else if (depth === this.#mathProps + 1) {
+      if (w && local === 'showingPlcHdr') control.placeholder ??= isOn(attrs.get('val', NS.w))
+      else if (name.ns === NS.w14 && local === 'checkbox') {
+        control.checkbox = true
+        this.#mathCheckbox = depth
+      }
+    } else if (this.#mathCheckbox !== 0 && depth === this.#mathCheckbox + 1) {
+      if (name.ns === NS.w14 && local === 'checked') control.checked ??= isOn(attrs.get('val', NS.w14))
+    }
+  }
+
+  /** Gives the open equation `glyph`, a checkbox's state, as a math run of its own where the checkbox ends. */
+  #mathGlyph(glyph: string): void {
+    const math = this.#math as OmmlLinearizer
+    math.start(MATH_RUN, NO_ATTRS)
+    math.start(MATH_TEXT, NO_ATTRS)
+    math.text(glyph)
+    math.end(MATH_TEXT)
+    math.end(MATH_RUN)
   }
 
   /**

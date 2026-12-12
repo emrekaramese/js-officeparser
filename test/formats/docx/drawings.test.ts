@@ -314,6 +314,22 @@ describe('choices the rules leave open', () => {
       w.p(`<m:oMathPara><m:oMath>${ins(m('m') + m('n'))}</m:oMath><m:oMath>${m('o')}</m:oMath></m:oMathPara>`)
     expect(await texts({ body })).toEqual(['abc', 'x=(a)/(b)c', 'defg', 'hij', 'kl', 'mn o'])
   })
+  it("a placeholder in an equation is not read; a checkbox there gives its state as the equation's text; a placeholder around one keeps it quiet", async () => {
+    const m = (t: string) => `<m:r><m:t>${t}</m:t></m:r>`
+    const math = (x: string) => w.p(`<m:oMath>${x}</m:oMath>`)
+    const check = (checked: string) =>
+      `<w14:checkbox>${checked === '' ? '' : `<w14:checked w14:val="${checked}"/>`}</w14:checkbox>`
+    const body =
+      math(m('x=') + sdt(placeholder, m('Type here'))) +
+      math(m('y') + sdt(check(''), m('☒'))) +
+      math(m('z') + sdt(check('1'), m('☐')) + m('w')) +
+      // A placeholder that is off, a control with neither: read through.
+      math(sdt('<w:showingPlcHdr w:val="0"/>', m('a')) + sdt('<w:alias w:val="b"/>', m('b'))) +
+      // Inside a placeholder, a checkbox gives nothing, as outside equations.
+      math(m('k') + sdt(placeholder, sdt(check('1'), m('x')))) +
+      w.p(w.r('önce ') + sdt(placeholder, `<m:oMath>${m('gizli')}</m:oMath>`))
+    expect(await texts({ body })).toEqual(['x=', 'y☐', 'z☒w', 'ab', 'k', 'önce'])
+  })
   it('a text box has fields of its own: those it leaves open end with it, those around it go on after it', async () => {
     const body =
       w.p(w.r('a ') + box(w.p(fld('begin') + instr(' X ') + w.r('k')) + w.para('kutu sonra')) + w.r('görünmeli')) +
