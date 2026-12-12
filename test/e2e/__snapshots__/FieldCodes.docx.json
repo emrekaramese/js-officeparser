@@ -1,0 +1,36 @@
+{
+  "status": "ok",
+  "text": "ANTONI\n\n16 June 2010",
+  "blocks": [
+    {
+      "kind": "paragraph",
+      "text": "ANTONI",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "16 June 2010",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

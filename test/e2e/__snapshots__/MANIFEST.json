@@ -1,6 +1,14 @@
 {
   "releasedExtractorVersion": 1,
   "snapshots": {
+    "FieldCodes.docx.json": {
+      "fixture": "9247f85ab90b15f11d0cf14d0070fdcb5cdf47c65d6bc77cc32cb7ee682aad24",
+      "snapshot": "544652450a7b25d897eae57703f383d947b7bc3b94c718a3cb4baf5fd1c77bdf"
+    },
+    "IllustrativeCases.docx.json": {
+      "fixture": "4c2407d338f02a6ae107eac0b3e925ffb3d37921942ebe88db8660dea0891a00",
+      "snapshot": "0a0b35841b01f0a9dcf434b4f7c73d1806fb4b18a37c38ee900c7deeddf482fb"
+    },
     "SmartArt.pptx.json": {
       "fixture": "b97e4c6d2ee1dd4094f50f9043820610268dd452d7717c537f5456636adcc353",
       "snapshot": "a5a5b78a3036b4c68df69ec5488a8f7b501b9a8bba9fff7a18cf30ebe32e7920"
@@ -13,6 +21,26 @@
       "fixture": "63e0db239ef3083b8537705941247af195b200e83535f8d92c246e774f771289",
       "snapshot": "b00b9d7cc100e2c4d133b80d52ae9b4f86bad9a66f4fe1ecc9ebd6fe5969ce8e"
     },
+    "checkboxes.docx.json": {
+      "fixture": "06f1dc1370c772a020c6d5183c8b7c4fe30ad7a9fff108cb2f027128ddf5e209",
+      "snapshot": "80a92b87cd67aaee9009fe672038fa41497c00f501c6ae6cf253235ada227f79"
+    },
+    "delins.docx.json": {
+      "fixture": "7ecad102602586be7f1371f117fc567ea47f3ed0ca703b353e003002f1ff8d3f",
+      "snapshot": "516a9635a285623dfe58d88e89e75ad74245d1147614078afad17be499a81536"
+    },
+    "footnotes.docx.json": {
+      "fixture": "9070094b27ff5201477f4de4b2c027730c66cb889106a1609c5adeed207a59c1",
+      "snapshot": "b28404b5cb7fe3317a4c809847ce5ee203b274d8059caea2ca937001041c2316"
+    },
+    "libreoffice-features.docx.json": {
+      "fixture": "c8a2607a4070b470fd05de5fafc0e952d483ea4cf74736bc2e70c3b5ac8976fd",
+      "snapshot": "3ec569feb64b0cac4ef244e89d482682565cf2631061c932b63c28cf963cf121"
+    },
+    "libreoffice-features.dotx.json": {
+      "fixture": "5c4d9b49d9c35e5032755d805d91037da45d36d880e04ffa2d78d6219bcd052d",
+      "snapshot": "3ec569feb64b0cac4ef244e89d482682565cf2631061c932b63c28cf963cf121"
+    },
     "libreoffice-features.pptx.json": {
       "fixture": "5868113fefe204074dd5401f0d0d794af49bbb342425fa57525ac030b48de5dd",
       "snapshot": "7ede74d4a24149b3ab0832baea6ed93a89e3f1918400fda238aa33a78c07a1bb"
@@ -24,6 +52,10 @@
     "present1.pptx.json": {
       "fixture": "e9aaf62bb1851c62f63dd109a9bccf3a1776c832efe75ebbb5729c992c5bad48",
       "snapshot": "44f81704a69e15e70decc87357b1bf0fec84dacfe6d42a9832257eb89d23d1dd"
+    },
+    "sample.docx.json": {
+      "fixture": "be4fc1bf778ad8183f714e09b9df40669de34e9ecbc3adecfc8953f00749036f",
+      "snapshot": "a3ba7f1b2e9780943e8d045e2bffda7a1c3382b0ffb8fa28bca4c32754de34e9"
     },
     "sample.pptx.json": {
       "fixture": "108d7219130a8460298896f45ff777dfe52b8b5527a4b4628b10731ed01d6a8e",

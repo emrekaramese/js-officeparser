@@ -1,0 +1,281 @@
+{
+  "status": "ok",
+  "text": "Introduction\n\nThis report has a tab, a line\nbreak and a link to the example site.\n\nThe second paragraph is plain text.\n\nLists\n\nFirst bullet\n\nNested bullet\n\nThird bullet\n\nFirst step\n\nSecond step\n\nTable\n\nMerged header |  | Status\nNorth | 120 | Open\nSouth |  | Closed\n\nThis sentence has a footnote and an endnote.\n\nA reviewer commented on this sentence.\n\nVisible words and more visible words.\n\nThis paragraph anchors a text box.\n\nText box text\n\nThe last paragraph of the body.\n\nFootnote text.\n\nEndnote text.\n\nHeader text\n\nFooter text 1",
+  "blocks": [
+    {
+      "kind": "heading",
+      "level": 1,
+      "text": "Introduction",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "This report has a tab, a line\nbreak and a link to the example site.",
+      "path": [
+        "Introduction"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "The second paragraph is plain text.",
+      "path": [
+        "Introduction"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "heading",
+      "level": 2,
+      "text": "Lists",
+      "path": [
+        "Introduction"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "First bullet",
+      "path": [
+        "Introduction",
+        "Lists"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 1,
+      "ordered": false,
+      "text": "Nested bullet",
+      "path": [
+        "Introduction",
+        "Lists"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Third bullet",
+      "path": [
+        "Introduction",
+        "Lists"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": true,
+      "text": "First step",
+      "path": [
+        "Introduction",
+        "Lists"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": true,
+      "text": "Second step",
+      "path": [
+        "Introduction",
+        "Lists"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "heading",
+      "level": 2,
+      "text": "Table",
+      "path": [
+        "Introduction"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "table",
+      "text": "Merged header |  | Status\nNorth | 120 | Open\nSouth |  | Closed",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      },
+      "rows": [
+        [
+          "Merged header",
+          null,
+          "Status"
+        ],
+        [
+          "North",
+          "120",
+          "Open"
+        ],
+        [
+          "South",
+          "",
+          "Closed"
+        ]
+      ]
+    },
+    {
+      "kind": "paragraph",
+      "text": "This sentence has a footnote and an endnote.",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "A reviewer commented on this sentence.",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Visible words and more visible words.",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "This paragraph anchors a text box.",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Text box text",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "The last paragraph of the body.",
+      "path": [
+        "Introduction",
+        "Table"
+      ],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Footnote text.",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "footnote"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Endnote text.",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "endnote"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Header text",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "header"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Footer text 1",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "footer"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": true,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 1
+  }
+}

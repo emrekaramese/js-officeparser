@@ -1,0 +1,98 @@
+{
+  "status": "ok",
+  "text": "This is a small test for checkboxes\n\nunchecked: ☐\n\nOr checked: ☒\n\nTest a checkbox within a textbox: ☐ -> ☒\n\nIn Table:\n\n☐ | ☒\n\nIn Sequence:\n\n☒☐☒",
+  "blocks": [
+    {
+      "kind": "paragraph",
+      "text": "This is a small test for checkboxes",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "unchecked: ☐",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Or checked: ☒",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Test a checkbox within a textbox: ☐ -> ☒",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "In Table:",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "table",
+      "text": "☐ | ☒",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      },
+      "rows": [
+        [
+          "☐",
+          "☒"
+        ]
+      ]
+    },
+    {
+      "kind": "paragraph",
+      "text": "In Sequence:",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "☒☐☒",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}

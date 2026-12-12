@@ -1,0 +1,239 @@
+{
+  "status": "ok",
+  "text": "Tika can be:\n\nA Nepalese name for Tilaka\n\nA nickname for Petrika the Albanian variation of Peter\n\nA title in certain Indian monarchies for a Crown Prince\n\nA place in Abkhazia\n\nA place on Saturn's satellite Rhea, named after the last place\n\nA name in various Indian languages (ṭīkā) for certain commentaries such as:\n\nthe subcommentaries of the Theravada tradition.\n\nMarch 2009: Apache Tika Release\n\nApache Tika 0.3 has been released. Please see the download page for more details.\n\nFebruary 2009: Lucene at ApacheCon Europe 2009 in Amsterdam\n\nLucene will be extremely well represented at ApacheCon EU 2009 in Amsterdam, Netherlands this March 23-27, 2009:\n\nLucene Boot Camp - A two day training session, March 23 & 24th\n\nSolr Boot Camp - A one day training session, March 24th\n\nIntroducing Apache Mahout - Grant Ingersoll. March 25th @ 10:30\n\nLucene/Solr Case Studies - Erik Hatcher. March 25th @ 11:30\n\nAdvanced Indexing Techniques with Apache Lucene - Michael Busch. March 25th @ 14:00\n\nApache Solr - A Case Study - Uri Boness. March 26th @ 17:30\n\nBest of breed - httpd, forrest, solr and droids - Thorsten Scherler. March 27th @ 17:30\n\nApache Droids - an intelligent standalone robot framework - Thorsten Scherler. March 26th @ 15:00\n\nA software module for extracting text from binary files. Apache Tika is a subproject of the Lucene",
+  "blocks": [
+    {
+      "kind": "paragraph",
+      "text": "Tika can be:",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A Nepalese name for Tilaka",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A nickname for Petrika the Albanian variation of Peter",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A title in certain Indian monarchies for a Crown Prince",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A place in Abkhazia",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A place on Saturn's satellite Rhea, named after the last place",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A name in various Indian languages (ṭīkā) for certain commentaries such as:",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "the subcommentaries of the Theravada tradition.",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "March 2009: Apache Tika Release",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Apache Tika 0.3 has been released. Please see the download page for more details.",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "February 2009: Lucene at ApacheCon Europe 2009 in Amsterdam",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "paragraph",
+      "text": "Lucene will be extremely well represented at ApacheCon EU 2009 in Amsterdam, Netherlands this March 23-27, 2009:",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Lucene Boot Camp - A two day training session, March 23 & 24th",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Solr Boot Camp - A one day training session, March 24th",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Introducing Apache Mahout - Grant Ingersoll. March 25th @ 10:30",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Lucene/Solr Case Studies - Erik Hatcher. March 25th @ 11:30",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Advanced Indexing Techniques with Apache Lucene - Michael Busch. March 25th @ 14:00",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Apache Solr - A Case Study - Uri Boness. March 26th @ 17:30",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Best of breed - httpd, forrest, solr and droids - Thorsten Scherler. March 27th @ 17:30",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "Apache Droids - an intelligent standalone robot framework - Thorsten Scherler. March 26th @ 15:00",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    },
+    {
+      "kind": "list-item",
+      "level": 0,
+      "ordered": false,
+      "text": "A software module for extracting text from binary files. Apache Tika is a subproject of the Lucene",
+      "path": [],
+      "source": {
+        "format": "docx",
+        "part": "body"
+      }
+    }
+  ],
+  "warnings": [],
+  "hidden": {
+    "found": false,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 0,
+    "rows": 0,
+    "columns": 0,
+    "shapes": 0,
+    "paragraphs": 0
+  }
+}
