@@ -12,7 +12,7 @@ import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
 import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
 import { heldWhileReading, MiB, retainedBytes } from '../helpers/heap.ts'
-import { buildPptx, CORE, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
+import { buildPptx, CORE, type PptxSpec, PRES_EMPTY, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
 const read = async (spec: PptxSpec) => asSuccess(await extract(buildPptx(spec)))
 
@@ -350,6 +350,33 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
     expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
     expect(kept).toBeLessThan(6 * MiB)
     expect(held).toBeLessThan(30 * MiB)
+  })
+  it('100k slide ids that lead nowhere are not held while the deck is read; one warning names the first', async () => {
+    // Held one each until the slides were read (about 170 B for an id of 100 characters), they took some 17 MiB here,
+    // from a file of 0.54 MiB; a 16 MiB list can name some 160k of them. Now the list is parsed again once the
+    // relationships are known, and only the ids that act are held: the first that leads nowhere, and slide 100,001.
+    const id = (i: number) => `rIdX${i}`.padEnd(100, 'x')
+    const ids = Array.from({ length: 100_000 }, (_, i) => `<p:sldId id="${256 + i}" r:id="${id(i)}"/>`)
+    const presentation = PRES_EMPTY.replace(
+      '<p:sldIdLst/>',
+      `<p:sldIdLst>${ids.join('')}<p:sldId id="1" r:id="rId1"/></p:sldIdLst>`,
+    )
+    const deck = buildPptx({ slides: [{ shapes: shape.title('A') }], extra: { 'ppt/presentation.xml': presentation } })
+    const { held, kept, checks, r } = await heldWhileReading(deck, { limits: EDGE_LIMITS })
+    expect(checks).toBeGreaterThan(64 * 4) // measured while the list was parsed, not only after
+    expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
+    expect([r.status, r.text, r.blocks[0]?.source, r.warnings]).toEqual([
+      'partial',
+      'A',
+      { format: 'pptx', slide: 100_001, hidden: false, part: 'slide' },
+      [
+        {
+          code: 'PART_SKIPPED',
+          part: 'ppt/_rels/presentation.xml.rels',
+          message: `The part could not be read and was skipped: Relationship ${id(0).slice(0, 40)}… not found or not a slide`,
+        },
+      ],
+    ])
   })
 })
 

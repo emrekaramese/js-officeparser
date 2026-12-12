@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A PPTX file whose slide list has many entries that lead nowhere no longer makes the reader hold one string per entry:
+  memory stays small however long the list is, and the result is unchanged.
+
 ## 2.1.0
 
 ### Added

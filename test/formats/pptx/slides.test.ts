@@ -1,4 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { ByteBudget } from '../../../src/core/budget.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import { readPptx } from '../../../src/formats/pptx/read.ts'
 import { type HiddenScope, readSlide, type SlideState } from '../../../src/formats/pptx/slide.ts'
@@ -6,7 +7,7 @@ import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asSuccess, ctx } from '../../helpers/common.ts'
-import { buildPptx, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../../helpers/pptx.ts'
+import { buildPptx, type PptxSpec, PRES_EMPTY, REL, shape, slideXml, smartArtDeck } from '../../helpers/pptx.ts'
 import { readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
@@ -456,21 +457,197 @@ it('a missing presentation rels part is CORRUPT when slides are listed: nothing 
   const none = asSuccess(await read({ slides: [], omit: [rels] }))
   expect([none.status, none.warnings]).toEqual(['empty', []])
 })
-it('checks the signal between slides, even when no slide part is read', async () => {
-  const controller = new AbortController()
-  const reason = new Error('stop')
-  const c = ctx({ signal: controller.signal })
-  const layout = { type: REL.slideLayout, target: 'slideLayouts/slideLayout1.xml' }
-  const bytes = buildPptx({ slides: [{ shapes: '', presRel: layout }], order: [0, 0, 0] })
-  const pkg = await openPackage(await readZip(await toSource(bytes, 1e9), c), c)
-  const rel = pkg.rel.bind(pkg)
-  // The first lookup parses the rels part (which checks the signal itself); the second is answered from the cache.
-  const lookups = vi.spyOn(pkg, 'rel').mockImplementation((source, id) => {
-    if (lookups.mock.calls.length === 2) controller.abort(reason)
-    return rel(source, id)
+describe('the slide list (p:sldIdLst)', () => {
+  const RELS_PART = 'ppt/_rels/presentation.xml.rels'
+  const skipped = (reason: string) => `The part could not be read and was skipped: ${reason}`
+  /**
+   * `spec` with a `p:sldIdLst` of one `p:sldId` per item of `ids` instead of the generated one: its `r:id`, or none for
+   * null. The generated presentation relationships stay: rId1… for the slides of `spec.order`, then the master's.
+   */
+  const listing = (spec: PptxSpec, ids: ReadonlyArray<string | null>): PptxSpec => {
+    const items = ids.map((id, k) => `<p:sldId id="${256 + k}"${id === null ? '' : ` r:id="${id}"`}/>`)
+    const presentation = PRES_EMPTY.replace('<p:sldIdLst/>', `<p:sldIdLst>${items.join('')}</p:sldIdLst>`)
+    return { ...spec, extra: { ...spec.extra, 'ppt/presentation.xml': presentation } }
+  }
+  /** More entries than are held while the list is parsed (1,024): such a list is parsed again. */
+  const LONG = 5000
+  /**
+   * Reads `spec` listing `ids`, and again with LONG entries `pad` after them, which must change nothing (a slide named
+   * before, or '' after an entry that leads nowhere); both must give the same result, which is returned.
+   */
+  const readListing = async (spec: PptxSpec, ids: ReadonlyArray<string | null>, pad: string, opts?: ExtractOptions) => {
+    const r = asSuccess(await read(listing(spec, ids), opts))
+    expect(await read(listing(spec, [...ids, ...Array<string>(LONG).fill(pad)]), opts)).toEqual(r)
+    return r
+  }
+  /** Opens `spec` as a package, with a fresh context of `opts`. */
+  const open = async (spec: PptxSpec, opts?: ExtractOptions) => {
+    const c = ctx(opts)
+    return openPackage(await readZip(await toSource(buildPptx(spec), 1e9), c), c)
+  }
+
+  it('numbers each slide by its position in the list, the entries that lead nowhere counted', async () => {
+    // rId1 and rId2 name slides 1 and 2, rId3 slide 3 as an external target, rId4 the master; rIdX names nothing.
+    const spec: PptxSpec = {
+      slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') }, { shapes: '', presRel: { external: true } }],
+    }
+    const r = await readListing(spec, ['', null, 'rIdX', 'rId4', 'rId3', 'rId2', 'rId1'], 'rId2')
+    expect([r.status, r.text]).toEqual(['partial', 'B\n\nA'])
+    expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 6 }, { slide: 7 }])
+    expect(r.warnings).toEqual([
+      { code: 'PART_SKIPPED', part: RELS_PART, message: skipped('A slide id has no relationship id') },
+    ])
   })
-  await expect(readPptx(pkg, 'ppt/presentation.xml', new ResultBuilder('pptx', c.opts))).rejects.toBe(reason)
-  expect(lookups).toHaveBeenCalledTimes(2)
+  it('warns once, for the first entry that leads nowhere, in its place among the warnings of the slides', async () => {
+    const spec: PptxSpec = {
+      slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') }, { shapes: shape.title('C') }],
+      omit: ['ppt/slides/slide1.xml', 'ppt/slides/slide2.xml'],
+    }
+    const r = await readListing(spec, ['rId1', 'rIdX', '', 'rId3', 'rId2'], '')
+    expect([r.status, r.text]).toEqual(['partial', 'C'])
+    expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 4 }])
+    expect(r.warnings.map((w) => [w.part, w.message])).toEqual([
+      ['ppt/slides/slide1.xml', skipped('Part not found')],
+      [RELS_PART, skipped('Relationship rIdX not found or not a slide')],
+      ['ppt/slides/slide2.xml', skipped('Part not found')],
+    ])
+  })
+  it('gives no warning for an entry that leads nowhere once the output has stopped before it', async () => {
+    const spec: PptxSpec = {
+      slides: [{ shapes: shape.title('A') + shape.textBox(['b']) }, { shapes: shape.title('C') }],
+    }
+    const ids = ['rId1', 'rIdX', 'rId2']
+    const cut = await readListing(spec, ids, 'rId1', { limits: { maxBlocks: 1 } })
+    expect([cut.status, cut.text, cut.warnings.map((w) => w.code)]).toEqual(['partial', 'A', ['OUTPUT_TRUNCATED']])
+    // Slide 1's two blocks fit: the output stops at slide 3's, after the warning.
+    const later = await readListing(spec, ids, 'rId1', { limits: { maxBlocks: 2 } })
+    expect([later.text, later.warnings.map((w) => [w.code, w.part])]).toEqual([
+      'A\n\nb',
+      [
+        ['PART_SKIPPED', RELS_PART],
+        ['OUTPUT_TRUNCATED', undefined],
+      ],
+    ])
+  })
+  it('reads a slide part named by several entries once, at the first of them', async () => {
+    // rId1 and rId3 name slide 1, rId2 slide 2 (order [0, 1, 0]); rId4 is the master's.
+    const spec: PptxSpec = { slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') }], order: [0, 1, 0] }
+    const r = await readListing(spec, ['rId3', 'rId2', 'rId1', 'rId3', 'rId2'], 'rId1')
+    expect([r.status, r.text, r.warnings]).toEqual(['ok', 'A\n\nB', []])
+    expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 1 }, { slide: 2 }])
+    // One that cannot be read is not tried again either.
+    const missing = await readListing({ ...spec, omit: ['ppt/slides/slide1.xml'] }, ['rId1', 'rId2', 'rId3'], 'rId1')
+    expect([missing.text, missing.warnings.map((w) => w.part)]).toEqual(['B', ['ppt/slides/slide1.xml']])
+  })
+  it('of a relationship Id written twice, follows the first; the Id "" names no slide', async () => {
+    const rel = (id: string, type: string, target: string, external = false) =>
+      `<Relationship Id="${id}" Type="${type}" Target="${target}"${external ? ' TargetMode="External"' : ''}/>`
+    const rels =
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      rel('rId1', REL.slide, 'slides/slide1.xml', true) +
+      rel('rId1', REL.slide, 'slides/slide1.xml') +
+      rel('rId2', REL.slideLayout, 'slideLayouts/slideLayout1.xml') +
+      rel('rId2', REL.slide, 'slides/slide2.xml') +
+      rel('rId3', REL.slide, 'slides/slide3.xml') +
+      rel('rId3', REL.slideLayout, 'slideLayouts/slideLayout1.xml') +
+      rel('', REL.slide, 'slides/slide2.xml') +
+      '</Relationships>'
+    const spec: PptxSpec = {
+      slides: [{ shapes: shape.title('A') }, { shapes: shape.title('B') }, { shapes: shape.title('C') }],
+      extra: { [RELS_PART]: rels },
+    }
+    // rId1's first relationship is external and rId2's a layout: they lead nowhere; the first of them warns.
+    const r = await readListing(spec, ['rId1', 'rId2', 'rId3', ''], '')
+    expect(r.text).toBe('C')
+    expect(r.blocks.map((b) => b.source)).toMatchObject([{ slide: 3 }])
+    expect(r.warnings.map((w) => w.message)).toEqual([skipped('Relationship rId1 not found or not a slide')])
+  })
+  it('does not read as a slide a part read before as notes', async () => {
+    // Slide 1's notes relationship names slide 2's part: read as notes (and skipped, its root being p:sld), it is not
+    // read again when the list names it.
+    const notes = { id: 'rId9', type: REL.notesSlide, target: 'slide2.xml' }
+    const spec: PptxSpec = { slides: [{ shapes: shape.title('A'), rels: [notes] }, { shapes: shape.title('B') }] }
+    const r = await readListing(spec, ['rId1', 'rId2'], 'rId1', { include: { notes: true } })
+    expect([r.text, r.warnings.map((w) => [w.part, w.message])]).toEqual([
+      'A',
+      [['ppt/slides/slide2.xml', skipped('Unexpected root element <p:sld>')]],
+    ])
+  })
+  it('without a presentation rels part, any entry is CORRUPT, even one without an r:id; an empty list is not', async () => {
+    const spec: PptxSpec = { slides: [{ shapes: shape.title('A') }], omit: [RELS_PART] }
+    const corrupt = { code: 'CORRUPT', part: RELS_PART, message: 'The presentation has no relationships part' }
+    for (const ids of [[null], [''], ['rIdX'], ['rId1'], Array<null>(LONG).fill(null)])
+      expect(await read(listing(spec, ids))).toMatchObject({ status: 'error', error: corrupt })
+    const none = asSuccess(await read(listing(spec, [])))
+    expect([none.status, none.warnings]).toEqual(['empty', []])
+  })
+  it('reads the presentation rels part after the list, and only for an entry with an r:id', async () => {
+    const spec: PptxSpec = { slides: [{ shapes: shape.title('A') }], extra: { [RELS_PART]: '<broken' } }
+    // A broken rels part fails the deck only when an id is looked up in it.
+    const idless = asSuccess(await read(listing(spec, [null, ''])))
+    expect([idless.status, idless.warnings.map((w) => w.message)]).toEqual([
+      'partial',
+      [skipped('A slide id has no relationship id')],
+    ])
+    expect(await read(listing(spec, ['', 'rId1']))).toMatchObject({ status: 'error', error: { part: RELS_PART } })
+    // The list is parsed first: a wrong root fails the deck, whether the rels part is broken or missing.
+    const root = PRES_EMPTY.replaceAll('p:presentation', 'p:notesMaster')
+    const error = { code: 'CORRUPT', part: 'ppt/presentation.xml', message: 'Unexpected root element <p:notesMaster>' }
+    for (const deck of [spec, { slides: spec.slides, omit: [RELS_PART] }])
+      expect(await read({ ...deck, extra: { ...deck.extra, 'ppt/presentation.xml': root } })).toMatchObject({ error })
+  })
+  it('holds the ids of up to 1,024 entries and 65,536 characters; past that parses the list again, charged once', async () => {
+    /** Reads a deck listing `ids` after slide 1: its text, and how often the presentation part was parsed. */
+    const reading = async (ids: string[]) => {
+      const pkg = await open(listing({ slides: [{ shapes: shape.title('A') }] }, ['rId1', ...ids]))
+      const size = pkg.zip.get('ppt/presentation.xml')?.uncompressedSize
+      const charge = vi.spyOn(ByteBudget.prototype, 'charge')
+      const out = new ResultBuilder('pptx', pkg.ctx.opts)
+      // Each parse charges a budget; the second one a budget of its own, which counts toward no limit.
+      const calls: Array<{ delta: number; budget: unknown }> = []
+      try {
+        await readPptx(pkg, 'ppt/presentation.xml', out)
+      } finally {
+        const { mock } = charge
+        mock.calls.forEach(([part, , delta], i) => {
+          if (part === 'ppt/presentation.xml') calls.push({ delta, budget: mock.contexts[i] })
+        })
+        charge.mockRestore()
+      }
+      const budgets = new Set(calls.map((call) => call.budget))
+      const charged = calls.filter((call) => call.budget === pkg.ctx.bytes).reduce((n, call) => n + call.delta, 0)
+      expect(charged).toBe(size)
+      return { text: out.finish({}).text, parses: budgets.size }
+    }
+    expect(await reading(Array<string>(1023).fill('rId1'))).toEqual({ text: 'A', parses: 1 })
+    expect(await reading(Array<string>(1024).fill('rId1'))).toEqual({ text: 'A', parses: 2 })
+    // rId1 (4 characters) and one more id: 65,536 characters in all, then 65,537.
+    expect(await reading(['x'.repeat(65_532)])).toEqual({ text: 'A', parses: 1 })
+    expect(await reading(['x'.repeat(65_533)])).toEqual({ text: 'A', parses: 2 })
+  })
+  it('checks the signal as a long list is parsed: an abort there stops the reading before the relationships', async () => {
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const pkg = await open(listing({ slides: [] }, Array<string>(100_000).fill('rIdX')), { signal: controller.signal })
+    const rels = vi.spyOn(pkg, 'rels')
+    // The parser calls it every 64K tokens; the list has 100k elements.
+    vi.spyOn(pkg.ctx.scheduler, 'check').mockImplementationOnce(() => controller.abort(reason))
+    await expect(readPptx(pkg, 'ppt/presentation.xml', new ResultBuilder('pptx', pkg.ctx.opts))).rejects.toBe(reason)
+    expect(rels).not.toHaveBeenCalled()
+  })
+  it('checks the signal between the slides of the list, even after an entry that reads no part', async () => {
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const layout = { type: REL.slideLayout, target: 'slideLayouts/slideLayout1.xml' }
+    const spec: PptxSpec = { slides: [{ shapes: '', presRel: layout }, { shapes: shape.title('B') }] }
+    const pkg = await open(spec, { signal: controller.signal })
+    const parse = vi.spyOn(pkg, 'parse')
+    const out = new ResultBuilder('pptx', pkg.ctx.opts)
+    // The first entry names the layout: it warns, and the slide after it is never read.
+    vi.spyOn(out, 'skipPart').mockImplementation(() => controller.abort(reason))
+    await expect(readPptx(pkg, 'ppt/presentation.xml', out)).rejects.toBe(reason)
+    expect(parse.mock.calls.map(([part]) => part)).toEqual(['ppt/presentation.xml'])
+  })
 })
 
 describe('readSlide', () => {
