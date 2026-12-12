@@ -5,8 +5,8 @@ import { assertInput } from '../../../src/api/options.ts'
 import { toSource } from '../../../src/io/source.ts'
 
 const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251)
-/** A stream is cancelled on a timer after the read fails (see cancelQuietly). */
-const cancelled = () => new Promise((r) => setTimeout(r, 0))
+/** A stream is cancelled in a setImmediate after the read fails (see cancelQuietly); this one runs after it. */
+const cancelled = () => new Promise((r) => setImmediate(r))
 it('reads a Uint8Array view honouring byteOffset without copying', async () => {
   const backing = bytes(100)
   const view = backing.subarray(10, 60)

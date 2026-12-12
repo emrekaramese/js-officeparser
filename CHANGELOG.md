@@ -5,8 +5,9 @@
 ### Fixed
 
 - On Node 22, a read that stops early (at a limit, on an abort, or when a `Readable.toWeb()` input passes
-  `maxInputBytes`) no longer crashes the process with an uncaught `ERR_INVALID_STATE` from Node's web streams
-  (nodejs/node#64529). An input stream is now cancelled just after the call settles instead of just before.
+  `maxInputBytes`, for example) no longer crashes the process with an uncaught `ERR_INVALID_STATE` from Node's web
+  streams (nodejs/node#64529). An input stream that is read no further is now cancelled just after the call settles
+  instead of just before; on an abort, a stalled stream is still cancelled first, since that ends the wait.
 - A PPTX file whose slide list has many entries that lead nowhere no longer makes the reader hold one string per entry:
   memory stays small however long the list is, and the result is unchanged.
 - PPTX and DOCX files with many relationships (tens of thousands in one part) are read with far less memory: the reader

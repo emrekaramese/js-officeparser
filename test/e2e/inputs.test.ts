@@ -72,8 +72,8 @@ function chunkedStream(bytes: Uint8Array, size: number) {
   return { stream, cancel, delivered: () => Math.min(at, bytes.length) }
 }
 
-/** A stream is cancelled on a timer after reading stops (see cancelQuietly in src/io/source.ts). */
-const cancelled = () => new Promise((r) => setTimeout(r, 0))
+/** A stream is cancelled in a setImmediate after reading stops (see cancelQuietly in src/io/source.ts). */
+const cancelled = () => new Promise((r) => setImmediate(r))
 
 describe('a Blob is read lazily: only the byte ranges reading needs', () => {
   it('extract and extractText give the result of the same bytes', async () => {

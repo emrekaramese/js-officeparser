@@ -384,7 +384,7 @@ it('stops early under fake timers installed after loading', async () => {
   } finally {
     vi.useRealTimers()
   }
-})
+}, 2000)
 it('never leaves an unhandled rejection behind', async () => {
   const seen: unknown[] = []
   const onUnhandled = (e: unknown) => seen.push(e)
