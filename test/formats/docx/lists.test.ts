@@ -300,9 +300,9 @@ describe('choices the rules leave open', () => {
       w.p(box + w.r('metin'), numPr('2'))
     expect(await items({ numbering: NUMBERING, body })).toEqual([
       ['eski', 'paragraph'],
+      ['metin', 0, true],
       ['kutu', 'paragraph'],
       ['kutu madde', 0, false],
-      ['metin', 0, true],
     ])
   })
   it('numFmt is compared as written; one in mc:AlternateContent (Word 2010 custom formats) is read from the Fallback', async () => {

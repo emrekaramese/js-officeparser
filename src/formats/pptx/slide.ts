@@ -14,6 +14,7 @@ import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
+import { lastSegment, unsupportedKind } from '../drawingml/graphic'
 import { readSmartArt } from '../drawingml/smartart'
 import { type DmlParagraph, TextBodyReader } from '../drawingml/text-body'
 import { TableReader } from './table'
@@ -142,28 +143,6 @@ function roleOf(kind: PartKind, placeholder: string | undefined, footers: boolea
       return footers ? 'footer' : 'none'
     default:
       return 'textBox'
-  }
-}
-
-/** The last path segment of a URI: what follows its last '/'. */
-function lastSegment(uri: string | undefined): string | undefined {
-  const s = uri?.trim()
-  return s?.slice(s.lastIndexOf('/') + 1)
-}
-
-/**
- * The content a graphic frame holds that is reported as not extracted (UNSUPPORTED_CONTENT), by the last path segment
- * of its `a:graphicData@uri`; undefined for any other content.
- */
-function unsupportedKind(segment: string | undefined): WarningKind | undefined {
-  switch (segment) {
-    case 'chart':
-    case 'chartex':
-      return 'chart'
-    case 'ole':
-      return 'ole'
-    default:
-      return undefined
   }
 }
 

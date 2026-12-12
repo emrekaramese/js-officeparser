@@ -212,7 +212,7 @@ describe('choices the rules leave open', () => {
     const body =
       w.para('eski', `<w:pPrChange w:id="1" w:author="a"><w:pPr>${pStyle('B1')}</w:pPr></w:pPrChange>`) +
       w.p(box + w.r('metin'), pStyle('B2'))
-    expect(await kinds({ styles, body })).toEqual(['paragraph:eski', 'h1:kutu', 'h2:metin'])
+    expect(await kinds({ styles, body })).toEqual(['paragraph:eski', 'h2:metin', 'h1:kutu'])
   })
   it("the main part's relationships that cannot be read are skipped and the body is read without styles", async () => {
     const r = await readDocument({

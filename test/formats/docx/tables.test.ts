@@ -301,12 +301,17 @@ describe('choices the rules leave open', () => {
       ])
     }
   })
-  it('a table in a text box keeps its events in order (until text boxes are read: Task 14)', async () => {
+  it("a table in a text box is flattened into the box's text, after the anchor", async () => {
     const box = (content: string) =>
       `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
-    const body = w.p(w.r('Çapa ') + box(w.tbl(w.tr(tc('k')), 1)) + w.r('devam'))
-    // `read` fails on any error; where the box's table goes is Task 14's.
-    expect((await read({ body })).text).toContain('devam')
+    const table = w.tbl(w.tr(tc('k1') + tc('k2')) + w.tr(tc('k3') + tc('')), 2)
+    const body = w.p(w.r('Çapa ') + box(w.para('önce') + table + w.para('sonra')) + w.r('devam'))
+    expect((await read({ body })).blocks.map((b) => [b.kind, b.text])).toEqual([
+      ['paragraph', 'Çapa devam'],
+      ['paragraph', 'önce'],
+      ['paragraph', 'k1 | k2\nk3'],
+      ['paragraph', 'sonra'],
+    ])
   })
   it('adversarial table shapes read without error and give no text that is not read', async () => {
     const nested = (text: string) => w.tbl(w.tr(tc(text)), 1)

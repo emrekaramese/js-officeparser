@@ -1,7 +1,10 @@
+import type { WarningKind } from '../../api/types'
 import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isOn } from '../../xml/xsd'
+import { lastSegment, unsupportedKind } from '../drawingml/graphic'
+import { OmmlLinearizer } from '../omml'
 import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
 import { checkBoxText, FieldStack } from './fields'
 import type { ListKind, Numbering } from './numbering'
@@ -32,6 +35,13 @@ export interface StoryEnv {
   readonly numbering: Numbering
   /** include.hidden: whether hidden text is written (it is counted either way). */
   readonly includeHidden: boolean
+  /**
+   * The texts of the part's SmartArt diagrams, read before the part (readSmartArt), by the Id of the part's
+   * `diagramData` relationship: what a `dgm:relIds@r:dm` naming it plays as a text box.
+   */
+  readonly smartArt: ReadonlyMap<string, readonly string[]>
+  /** Reports content of the part that is not extracted: one UNSUPPORTED_CONTENT per part and kind, counted. */
+  readonly warn: (kind: WarningKind) => void
 }
 
 /** What a `w:rPr` gives the hidden-text decision so far: its toggles (readToggle) and its first `w:rStyle@w:val`. */
@@ -42,13 +52,21 @@ interface RunFormat extends ToggleState {
 /** An open `w:r` of a paragraph: its depth, and what its own `w:rPr` gives so far. */
 interface OpenRun extends RunFormat {
   readonly depth: number
+  /** Whether it is in the content of a hidden run (see StoryReader.#outerHidden): then it is hidden whatever it says. */
+  readonly outer: boolean
 }
 
-/** An open `w:p`: its depth, and the properties of its own `w:pPr` read so far. */
+/** An open `w:p`: its depth, its text, and the properties of its own `w:pPr` read so far. */
 interface OpenParagraph {
   readonly depth: number
   /** Whether it is in the content of a content control whose text is not read (see #quietDepth): it is not written. */
   readonly quiet: boolean
+  /** Whether it is in the content of a hidden run (see StoryReader.#outerHidden): its text is hidden. */
+  readonly outer: boolean
+  /** The room its text was given (see StoryReader.#openParagraph). */
+  readonly room: number
+  /** Its text so far: bounded by `room` (TextBuffer), of the kind of text it ends up in (a cell's, or a block's). */
+  readonly text: TextBuffer
   /** The first `w:pStyle@w:val`. */
   pStyle: string | undefined
   /** The first valid `w:outlineLvl@w:val` (see outlineLevel). */
@@ -77,6 +95,8 @@ type ControlPlace = 'inline' | 'block' | 'row'
 interface OpenControl {
   readonly depth: number
   readonly place: ControlPlace
+  /** Whether it is in the content of a hidden run (see StoryReader.#outerHidden): its checkbox state is hidden. */
+  readonly outer: boolean
   /** The first `w:showingPlcHdr` (isOn): its content is placeholder text. */
   placeholder: boolean | undefined
   /** Whether it has a `w14:checkbox`. */
@@ -143,8 +163,8 @@ interface OpenCell {
 
 /**
  * What the innermost open element the reader tracks is (see StoryReader.#context): a paragraph, a table outside its
- * rows, a row outside its cells, a cell, or none of them (`flow`: the story). A cell's content is read where blocks go,
- * as the story's.
+ * rows, a row outside its cells, a cell, or none of them (`flow`: the story, or a text box). A cell's content is read
+ * where blocks go, as the story's.
  */
 type Context = 'flow' | 'paragraph' | 'table' | 'row' | 'cell'
 
@@ -183,6 +203,21 @@ interface FormData {
   entries: number
   /** The selected entry, as a block holds it (see StoryReader.#held). */
   entry: string | undefined
+}
+
+/** An open `w:object` (an embedded or linked object): its depth, and whether it has been found to be an OLE object. */
+interface OpenObject {
+  readonly depth: number
+  ole: boolean
+}
+
+/** An open `m:oMathPara` of a paragraph: its equations are written with a space between them. */
+interface OpenMathPara {
+  readonly depth: number
+  /** The paragraph it is in: only the equations of that paragraph are its own (not those of a text box in it). */
+  readonly paragraph: OpenParagraph
+  /** Whether an equation of it has written text. */
+  written: boolean
 }
 
 const PARAGRAPH: ParaKind = { kind: 'paragraph' }
@@ -311,13 +346,35 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   would be written: at its end, into the paragraph's text when it is inline (ControlPlace), as a plain paragraph of
  *   its own as a block; around rows or cells, as the text of the first cell read in it (a plain paragraph of that
  *   cell, at its end; when no cell is read, nowhere).
+ * - Text boxes (DOCX-01, spec §8.3): a `w:txbxContent`, whatever holds it (`wps:txbx`, `v:textbox`), in a paragraph or
+ *   where blocks go, is a text box: sink.beginTextBox at its start, sink.endTextBox at its end, and between them its
+ *   content, read where blocks go (its paragraphs with their own properties, its tables, its block controls). In a
+ *   table outside its cells it is not read, as a paragraph there. The parser chooses the branch of an
+ *   `mc:AlternateContent` (its first `mc:Choice`, see parseXml), so a box Word writes twice (wps and VML) is read once,
+ *   and so is each box of a group (`wpg`), in document order. The paragraph a box is in (its anchor) keeps its text,
+ *   properties and flags while the box is read, and reading goes on in it after the box; WordprocBuilder places the
+ *   box's paragraphs after it.
+ * - SmartArt (DOCX-36): a `dgm:relIds` in a paragraph or where blocks go whose `r:dm` names a diagram of
+ *   `env.smartArt` plays that diagram's texts as a text box, a plain paragraph each, where text is written; once per
+ *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
+ * - Equations (DOCX-23, DOCX-24): the events inside an `m:oMath` of a paragraph (not the `m:oMath` itself, nor the
+ *   excluded subtrees in it) go to an OmmlLinearizer, whose text is written at its end; the equations of an
+ *   `m:oMathPara` of that paragraph that give text are written with one space between them. An `m:oMath` outside a
+ *   paragraph, or where text is not written, is skipped whole.
+ * - Content that is not extracted (DOCX-37): an `a:graphicData` whose `uri` names a chart (unsupportedKind of its
+ *   lastSegment) reports that kind (env.warn); a `w:object` that holds an `o:OLEObject`, a `w:objectEmbed` or a
+ *   `w:objectLink` (at any depth) reports `ole`, once. Neither is reported where text is not written (see #writes),
+ *   nor when it is hidden, as text there would be, while `env.includeHidden` is off; nor in a table outside its cells.
  * - Hidden text (DOCX-27…DOCX-31, spec §8.6): text is hidden when StyleSheet.runHidden says so for the innermost open
  *   `w:r` of its paragraph (the first `w:vanish`, `w:specVanish` and `w:rStyle` of its own `w:rPr`) and the
- *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. A checkbox's state is hidden
- *   as the last `w:r` that ended in its content was, else as a run whose own properties are the `w:rPr` of the
- *   control's `w:sdtPr` (see #glyphHidden; a block checkbox is a paragraph of its own). Hidden text is written only
- *   with `env.includeHidden`; either way, a paragraph to which hidden text that the output would keep (hasText) is
- *   written, or would be, is passed with `hidden` (once, however many runs). What is not written anyway (see above:
+ *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. Whatever is in the content of a
+ *   hidden run is hidden with it, whatever its own properties say (Word hides a run's whole content: a ruby base, a
+ *   text box or SmartArt in a drawing); each run, paragraph and control knows when it opens whether it is in such
+ *   content (#outerHidden). A checkbox's state is hidden as the last `w:r` that ended in its content was, else as a
+ *   run whose own properties are the `w:rPr` of the control's `w:sdtPr` (see #glyphHidden; a block checkbox is a
+ *   paragraph of its own). Hidden text is written only with `env.includeHidden`; either way, a paragraph to which
+ *   hidden text that the output would keep (hasText) is written, or would be, is passed with `hidden` (once, however
+ *   many runs); so is each paragraph of a hidden SmartArt diagram. What is not written anyway (see above:
  *   instructions, cached values of nested fields, placeholders, excluded subtrees) is not counted. A paragraph is
  *   passed with `joinNext` when its mark (its own `w:pPr/w:rPr`: the first `w:vanish` and `w:specVanish`) is hidden
  *   'always' by StyleSheet.markHidden, or 'hidden' while `env.includeHidden` is off; when the mark is deleted (a
@@ -328,10 +385,13 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02), but for what Tables says; the parser has
  *   already skipped the ignorable ones.
  *
- * The open paragraph's text is held in a TextBuffer, so what is held is bounded by the output limit (spec §5.2, §9);
- * so is a dropdown's entry (#held), and the FieldStack is bounded by `env.maxDepth`. A `w:p` inside an open one (in a
- * text box) ends a paragraph of its own, of the kind its own `w:pPr` gives; the text of the outer one so far goes
- * with it. Errors of `sink` (StopReading once the output has stopped) and of the FieldStack pass through.
+ * Each open paragraph's text is held in a TextBuffer, bounded together with the paragraphs it is anchored in (see
+ * #openParagraph), so what is held is bounded by the output limit (spec §5.2, §9); so are a dropdown's entry (#held)
+ * and an equation's text (OmmlLinearizer), and the FieldStack is bounded by `env.maxDepth`. A `w:p` inside an open one
+ * (in a text box, or anywhere else) is a paragraph of its own, of the kind its own `w:pPr` gives: written when it
+ * ends, before the one around it, whose reading then goes on. Every sink.beginTextBox has its sink.endTextBox, at the
+ * end of the element that began it. Errors of `sink` (StopReading once the output has stopped) and of the FieldStack
+ * pass through.
  */
 export class StoryReader implements XmlHandler {
   readonly #sink: WordprocSink
@@ -366,15 +426,31 @@ export class StoryReader implements XmlHandler {
   #quietControl: OpenControl | undefined
   /** The depth of the open `w:t`; 0 when there is none. */
   #tDepth = 0
-  /** The open paragraph's text. */
-  readonly #text: TextBuffer
+  /**
+   * The texts of the outermost open paragraph, one of a block and one of a cell (see #openParagraph): at most one such
+   * paragraph is open, so they are used again; the paragraphs inside it get their own.
+   */
+  readonly #blockText: TextBuffer
+  readonly #cellText: TextBuffer
+  /** The depths of the open `w:txbxContent` (text boxes), innermost last. */
+  readonly #boxes: number[] = []
+  /** The open `w:object`, innermost last. */
+  readonly #objects: OpenObject[] = []
+  /** The linearizer of the open `m:oMath`, and its depth; undefined and 0 when there is none. */
+  #math: OmmlLinearizer | undefined
+  #mathDepth = 0
+  /** The open `m:oMathPara` of a paragraph, the outermost; undefined when there is none. */
+  #mathPara: OpenMathPara | undefined
+  /** The `r:dm` of the SmartArt diagrams played so far (see #smartArt). */
+  readonly #played = new Set<string>()
   /** The open fields of the story. */
   readonly #fields: FieldStack
 
   constructor(sink: WordprocSink, env: StoryEnv) {
     this.#sink = sink
     this.#env = env
-    this.#text = new TextBuffer(env.maxChars, 'block')
+    this.#blockText = new TextBuffer(env.maxChars, 'block')
+    this.#cellText = new TextBuffer(env.maxChars, 'cell')
     this.#fields = new FieldStack(env.maxDepth, env.part)
   }
 
@@ -389,6 +465,12 @@ export class StoryReader implements XmlHandler {
     if (this.#storyDepth === 0) {
       if (depth === 2 && w && this.#env.root === 'document' && name.local === 'body') this.#storyDepth = depth
       else this.#skipDepth = depth
+      return
+    }
+    if (this.#math !== undefined) {
+      // In an equation: everything goes to its linearizer, but for the excluded subtrees.
+      if (w && EXCLUDED.has(name.local)) this.#skipDepth = depth
+      else this.#math.start(name, attrs)
       return
     }
     if (w && EXCLUDED.has(name.local)) {
@@ -415,12 +497,17 @@ export class StoryReader implements XmlHandler {
     // D02).
     const content = !(w && MARKERS.has(local))
     if ((context === 'row' || context === 'cell') && content && !this.#decide(context, depth)) return
-    if (!w) return
+    if (!w) {
+      // Drawings and equations are not read in a table outside its cells, as paragraphs there.
+      if (context !== 'table' && context !== 'row') this.#foreign(name, attrs, depth, context)
+      return
+    }
     if (local === 'sdt') {
       const place = context === 'paragraph' ? 'inline' : context === 'table' || context === 'row' ? 'row' : 'block'
       this.#controls.push({
         depth,
         place,
+        outer: this.#outerHidden(),
         placeholder: undefined,
         checkbox: false,
         checked: undefined,
@@ -443,23 +530,31 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (local === 'p') {
-      this.#paragraphs.push({
-        depth,
-        quiet: this.#quietDepth !== 0,
-        pStyle: undefined,
-        outline: undefined,
-        numId: undefined,
-        ilvl: undefined,
-        mark: { vanish: undefined, specVanish: undefined },
-        deleted: false,
-        dropCap: undefined,
-        hidden: false,
-      })
+      this.#openParagraph(depth)
+      return
+    }
+    if (local === 'txbxContent') {
+      this.#sink.beginTextBox()
+      this.#boxes.push(depth)
+      return
+    }
+    if (local === 'object') {
+      this.#objects.push({ depth, ole: false })
+      return
+    }
+    if (local === 'objectEmbed' || local === 'objectLink') {
+      this.#oleObject(context)
       return
     }
     if (context !== 'paragraph') return
     if (local === 'r') {
-      this.#runs.push({ depth, vanish: undefined, specVanish: undefined, rStyle: undefined })
+      this.#runs.push({
+        depth,
+        outer: this.#outerHidden(),
+        vanish: undefined,
+        specVanish: undefined,
+        rStyle: undefined,
+      })
       return
     }
     if (local === 't') {
@@ -475,13 +570,18 @@ export class StoryReader implements XmlHandler {
     else if (local === 'sym') this.#write(symbolChar(attrs.get('font', NS.w), attrs.get('char', NS.w)))
   }
 
-  end(): void {
+  end(name: XmlName): void {
     const depth = this.#depth--
     if (this.#skipDepth !== 0) {
       if (depth === this.#skipDepth) {
         this.#skipDepth = 0
         this.#instrDepth = 0
       }
+      return
+    }
+    if (this.#math !== undefined) {
+      if (depth === this.#mathDepth) this.#endMath()
+      else this.#math.end(name)
       return
     }
     if (this.#propDepth !== 0) {
@@ -497,6 +597,11 @@ export class StoryReader implements XmlHandler {
     if (depth === this.#tDepth) this.#tDepth = 0
     else if (depth === this.#runs.at(-1)?.depth) this.#endRun()
     else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
+    else if (depth === this.#boxes.at(-1)) {
+      this.#boxes.pop()
+      this.#sink.endTextBox()
+    } else if (depth === this.#objects.at(-1)?.depth) this.#objects.pop()
+    else if (depth === this.#mathPara?.depth) this.#mathPara = undefined
     else if (depth === this.#quietDepth) {
       this.#quietDepth = 0
       this.#quietControl = undefined
@@ -513,6 +618,7 @@ export class StoryReader implements XmlHandler {
   text(text: string): void {
     if (this.#instrDepth !== 0 && this.#depth === this.#instrDepth) this.#fields.instruction(text)
     else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(text)
+    else if (this.#math !== undefined && this.#skipDepth === 0) this.#math.text(text)
   }
 
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
@@ -521,15 +627,19 @@ export class StoryReader implements XmlHandler {
   }
 
   /**
-   * What the innermost open element of the paragraphs, tables, rows and cells is (Context): the deepest of the
-   * innermost paragraph and the innermost table's open cell, else its open row, else the table itself.
+   * What the innermost open element of the paragraphs, text boxes, tables, rows and cells is (Context): the deepest of
+   * the innermost paragraph, the innermost text box (`flow`: its content is read where blocks go) and the innermost
+   * table's open cell, else its open row, else the table itself.
    */
   #context(): Context {
     const table = this.#tables.at(-1)
     const row = table?.row
     const cell = row?.cell
     const depth = cell?.depth ?? row?.depth ?? table?.depth ?? 0
-    if ((this.#paragraphs.at(-1)?.depth ?? 0) > depth) return 'paragraph'
+    const box = this.#boxes.at(-1) ?? 0
+    const paragraph = this.#paragraphs.at(-1)?.depth ?? 0
+    if (paragraph > depth && paragraph > box) return 'paragraph'
+    if (box > depth) return 'flow'
     if (cell !== undefined) return 'cell'
     if (row !== undefined) return 'row'
     return table === undefined ? 'flow' : 'table'
@@ -555,8 +665,8 @@ export class StoryReader implements XmlHandler {
 
   /**
    * A `w:<local>` at `depth` in the innermost table outside its rows (`table`) or in its open row outside its cells
-   * (`row`): a row or a cell starts; a paragraph or a table is skipped, as its paragraphs would be outside the cells;
-   * anything else is read through.
+   * (`row`): a row or a cell starts; a paragraph, a table or a text box is skipped, as its paragraphs would be outside
+   * the cells; anything else is read through.
    */
   #tableContent(local: string, depth: number, context: 'table' | 'row'): void {
     const table = this.#tables.at(-1) as OpenTable
@@ -572,7 +682,7 @@ export class StoryReader implements XmlHandler {
         deleted: false,
         glyph: undefined,
       }
-    else if (local === 'p' || local === 'tbl') this.#skipDepth = depth
+    else if (local === 'p' || local === 'tbl' || local === 'txbxContent') this.#skipDepth = depth
   }
 
   /**
@@ -662,19 +772,159 @@ export class StoryReader implements XmlHandler {
       if (!paragraph.hidden && hasText(text)) paragraph.hidden = true
       if (!this.#env.includeHidden) return
     }
-    this.#text.append(text)
+    paragraph.text.append(text)
   }
 
   /**
-   * Whether text written now in `paragraph` (the innermost open one) is hidden (StyleSheet.runHidden): the innermost
-   * open `w:r` of that paragraph decides with its own toggles and `w:rStyle`, not the runs around it (a ruby base in a
-   * run). Text outside a run (only in a malformed paragraph: a checkbox's state is decided apart, see #glyphHidden)
-   * is decided as a run without properties: by the paragraph chain and docDefaults.
+   * Whether text written now in `paragraph` (the innermost open one) is hidden: when it is in the content of a hidden
+   * run (OpenRun.outer, OpenParagraph.outer), else as StyleSheet.runHidden says for the innermost open `w:r` of that
+   * paragraph, with its own toggles and `w:rStyle`. Text outside a run (only in a malformed paragraph: a checkbox's
+   * state is decided apart, see #glyphHidden) is decided as a run without properties: by the paragraph chain and
+   * docDefaults.
    */
   #runHidden(paragraph: OpenParagraph): boolean {
-    const last = this.#runs.at(-1)
-    const run = last !== undefined && last.depth > paragraph.depth ? last : undefined
-    return this.#env.styles.runHidden(run ?? NO_TOGGLES, run?.rStyle, paragraph.pStyle)
+    const run = this.#runs.at(-1)
+    if (run !== undefined && run.depth > paragraph.depth)
+      return run.outer || this.#env.styles.runHidden(run, run.rStyle, paragraph.pStyle)
+    return paragraph.outer || this.#env.styles.runHidden(NO_TOGGLES, undefined, paragraph.pStyle)
+  }
+
+  /**
+   * Whether what opens now (a run, a paragraph, a control) is in the content of a hidden run: Word hides a run's whole
+   * content, whatever the content's own properties say (a ruby base, a text box or SmartArt in a drawing). That is so
+   * when the innermost open run is in the innermost open paragraph and is hidden (#runHidden, with that paragraph) or
+   * itself in such content; else (no run is open in that paragraph) when that paragraph is in such content, which
+   * covers the runs open around it. Each run, paragraph and control asks once, when it opens: no chain is walked.
+   */
+  #outerHidden(): boolean {
+    const paragraph = this.#paragraphs.at(-1)
+    if (paragraph === undefined) return false
+    const run = this.#runs.at(-1)
+    return run !== undefined && run.depth > paragraph.depth ? this.#runHidden(paragraph) : paragraph.outer
+  }
+
+  /**
+   * Whether content met in `context` is hidden as text there would be: in a paragraph as #runHidden says; elsewhere
+   * (where blocks go) as what is around it (#outerHidden).
+   */
+  #hiddenAt(context: Context): boolean {
+    return context === 'paragraph' ? this.#runHidden(this.#paragraphs.at(-1) as OpenParagraph) : this.#outerHidden()
+  }
+
+  /**
+   * A `w:p` at `depth`: a paragraph opens, of the kind of text it ends up in (a cell's when it is in a cell, else a
+   * block's: TextBuffer counts the output length as that text has it), with the room its text may take (what
+   * limits.maxOutputChars leaves; spec §5.2, §9). The open paragraphs around it are held while it is read, so their
+   * texts are bounded together. The outermost paragraph has the whole limit. In a text box of the innermost open
+   * paragraph (its anchor), a paragraph's text comes after the anchor's in the output (WordprocBuilder places the box
+   * right after its anchor, or at the end of the cell in a cell), so its room is what the anchor's room leaves after
+   * the anchor's text so far: a lower bound on what comes before it, as the builder's (counting the anchor's text that
+   * follows the box would not be). Otherwise (directly in the anchor, or in a table in it) its text comes before the
+   * anchor's, after what comes before the anchor, so its room is the anchor's.
+   */
+  #openParagraph(depth: number): void {
+    const outer = this.#paragraphs.at(-1)
+    // An open cell of the outermost table holds every open table and paragraph inside it (a table outside its cells
+    // reads no paragraph and no table).
+    const cell = this.#tables[0]?.row?.cell !== undefined
+    let room = this.#env.maxChars
+    let text = cell ? this.#cellText : this.#blockText
+    if (outer !== undefined) {
+      const boxed = (this.#boxes.at(-1) ?? 0) > outer.depth
+      room = boxed ? Math.max(0, outer.room - outer.text.length) : outer.room
+      text = new TextBuffer(room, cell ? 'cell' : 'block')
+    }
+    this.#paragraphs.push({
+      depth,
+      quiet: this.#quietDepth !== 0,
+      outer: this.#outerHidden(),
+      room,
+      text,
+      pStyle: undefined,
+      outline: undefined,
+      numId: undefined,
+      ilvl: undefined,
+      mark: { vanish: undefined, specVanish: undefined },
+      deleted: false,
+      dropCap: undefined,
+      hidden: false,
+    })
+  }
+
+  /**
+   * An element `name` at `depth` of a namespace other than `w`, in a paragraph or where blocks go (`context`): an
+   * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, or an OLE
+   * object of a `w:object`. Any other is read through.
+   */
+  #foreign(name: XmlName, attrs: XmlAttrs, depth: number, context: Context): void {
+    const local = name.local
+    if (name.ns === NS.m) {
+      if (local === 'oMath') {
+        if (context === 'paragraph' && this.#writes()) {
+          this.#math = new OmmlLinearizer(this.#env.maxChars, 'block')
+          this.#mathDepth = depth
+        } else this.#skipDepth = depth
+      } else if (local === 'oMathPara' && context === 'paragraph')
+        this.#mathPara ??= { depth, paragraph: this.#paragraphs.at(-1) as OpenParagraph, written: false }
+    } else if (name.ns === NS.a && local === 'graphicData') {
+      const kind = unsupportedKind(lastSegment(attrs.get('uri')))
+      // An OLE graphic in a `w:object` is that object's: it is reported once with it.
+      if (kind === 'ole' && this.#objects.length > 0) this.#oleObject(context)
+      else if (kind !== undefined) this.#unsupported(kind, context)
+    } else if (name.ns === NS.dgm && local === 'relIds') this.#smartArt(attrs.get('dm', NS.r), context)
+    else if (name.ns === NS.o && local === 'OLEObject') this.#oleObject(context)
+  }
+
+  /**
+   * The open `m:oMath` has ended: its text is written to its paragraph (#write), after a space when it is one of the
+   * equations of the paragraph's open `m:oMathPara` and an earlier one wrote text.
+   */
+  #endMath(): void {
+    const text = (this.#math as OmmlLinearizer).text()
+    this.#math = undefined
+    this.#mathDepth = 0
+    if (text === '') return
+    const para = this.#mathPara
+    if (para !== undefined && para.paragraph === this.#paragraphs.at(-1)) {
+      if (para.written) this.#write(' ')
+      para.written = true
+    }
+    this.#write(text)
+  }
+
+  /**
+   * A SmartArt frame (`dgm:relIds`) in `context` whose diagram is the target of the relationship `relId`: the first
+   * frame of a diagram of env.smartArt plays its texts as a text box, a plain paragraph each, where text is written;
+   * hidden as content there is (#hiddenAt), then written only with include.hidden and counted either way.
+   */
+  #smartArt(relId: string | undefined, context: Context): void {
+    if (relId === undefined || this.#played.has(relId)) return
+    const texts = this.#env.smartArt.get(relId)
+    if (texts === undefined) return
+    this.#played.add(relId)
+    if (!this.#writes()) return
+    const hidden = this.#hiddenAt(context)
+    const shown = !hidden || this.#env.includeHidden
+    this.#sink.beginTextBox()
+    // The texts are normalized and not empty (readSmartArt): each counts when it is hidden.
+    for (const text of texts) this.#sink.paragraph(shown ? text : '', PARAGRAPH, { hidden })
+    this.#sink.endTextBox()
+  }
+
+  /**
+   * Content of `kind` that is not extracted, met in `context`: reported (env.warn) where text is written (#writes),
+   * unless it is hidden as content there is (#hiddenAt) and include.hidden is off.
+   */
+  #unsupported(kind: WarningKind, context: Context): void {
+    if (this.#writes() && (this.#env.includeHidden || !this.#hiddenAt(context))) this.#env.warn(kind)
+  }
+
+  /** What makes the innermost open `w:object` an OLE object, in `context`: reported once per object (#unsupported). */
+  #oleObject(context: Context): void {
+    const object = this.#objects.at(-1)
+    if (object === undefined || object.ole) return
+    object.ole = true
+    this.#unsupported('ole', context)
   }
 
   /** A property container `w:<local>` at `depth`, outside any other: decides what of it is read (ReadProperties). */
@@ -898,12 +1148,19 @@ export class StoryReader implements XmlHandler {
    * paragraph of style `pStyle` (a block control: undefined, the default paragraph style).
    */
   #glyphHidden(control: OpenControl, pStyle: string | undefined): boolean {
-    return control.content ?? this.#env.styles.runHidden(control.format, control.format.rStyle, pStyle)
+    return (
+      control.content ?? (control.outer || this.#env.styles.runHidden(control.format, control.format.rStyle, pStyle))
+    )
   }
 
-  /** Writes the innermost open paragraph, which has ended, unless it is quiet (its text is the outer one's). */
+  /**
+   * Writes the innermost open paragraph, which has ended, unless it is quiet (nothing was written to it); reading goes
+   * on in the paragraph around it, if any.
+   */
   #endParagraph(): void {
     const paragraph = this.#paragraphs.pop() as OpenParagraph
+    // Taken in any case: the outermost paragraph's text is used again.
+    const text = paragraph.text.take()
     if (paragraph.quiet) return
     const level = this.#env.styles.headingLevel(paragraph.pStyle, paragraph.outline)
     let kind = PARAGRAPH
@@ -912,7 +1169,7 @@ export class StoryReader implements XmlHandler {
       const list = this.#listKind(paragraph)
       if (list !== undefined) kind = { kind: 'list-item', level: list.level, ordered: list.ordered }
     }
-    this.#sink.paragraph(this.#text.take(), kind, this.#flags(paragraph))
+    this.#sink.paragraph(text, kind, this.#flags(paragraph))
   }
 
   /**

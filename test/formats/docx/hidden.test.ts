@@ -233,13 +233,19 @@ describe('choices the rules leave open', () => {
     const [hidden] = await both({ body })
     expect(hidden).toEqual([['a', 'b', 'c', 'd'], 3])
   })
-  it('a run inside another run (a ruby base) is decided by its own properties', async () => {
+  it('a run inside a hidden run (a ruby base) is hidden with it; inside a shown run, its own properties decide', async () => {
     const ruby = (outer: string, inner: string) =>
       `<w:r><w:rPr>${outer}</w:rPr><w:ruby><w:rt>${w.r('かん')}</w:rt><w:rubyBase>${w.r('漢', inner)}</w:rubyBase></w:ruby></w:r>`
-    const body = w.p(w.r('a') + ruby(vanish, '')) + w.p(w.r('b') + ruby('', vanish))
+    const off = '<w:vanish w:val="0"/>'
+    const body =
+      w.p(w.r('a') + ruby(vanish, '')) +
+      w.p(w.r('b') + ruby('', vanish)) +
+      // Word hides a run's whole content: the base's own w:vanish off does not show it.
+      w.p(w.r('c') + ruby(vanish, off)) +
+      w.p(w.r('d') + ruby(off, ''))
     expect(await both({ body })).toEqual([
-      [['a漢', 'b'], 1],
-      [['a漢', 'b漢'], 1],
+      [['a', 'b', 'c', 'd漢'], 3],
+      [['a漢', 'b漢', 'c漢', 'd漢'], 3],
     ])
   })
   it("a checkbox's glyph is hidden as the last run of its content, else as its w:sdtPr/w:rPr says", async () => {

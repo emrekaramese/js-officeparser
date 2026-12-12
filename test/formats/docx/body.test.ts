@@ -183,8 +183,11 @@ describe('choices the rules leave open', () => {
     const r = asFailure(await readDocument({ body: deep }, { limits: { maxXmlDepth: 8 } }))
     expect(r.error).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth', part: 'word/document.xml' })
   })
-  it('a paragraph inside a paragraph ends a paragraph of its own (until text boxes are read: Task 14)', async () => {
+  it('a paragraph inside a paragraph is a paragraph of its own: after it in a text box, else before it', async () => {
     const box = `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${w.para('Kutu')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
-    expect(await texts({ body: w.p(w.r('Çapa ') + box + w.r('devam')) })).toEqual(['Çapa Kutu', 'devam'])
+    expect(await texts({ body: w.p(w.r('Çapa ') + box + w.r('devam')) })).toEqual(['Çapa devam', 'Kutu'])
+    // Outside a text box (not schema-valid): written when it ends, before the paragraph around it, which goes on.
+    const link = `<w:hyperlink w:anchor="x">${w.para('iç')}</w:hyperlink>`
+    expect(await texts({ body: w.p(w.r('dış ') + link + w.r('son')) })).toEqual(['iç', 'dış son'])
   })
 })
