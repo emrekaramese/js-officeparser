@@ -354,6 +354,28 @@ it('reports an aborted signal rather than the stream error of corrupt data', asy
   // The stream fails before any chunk, so no tick() runs: only the stream-error rule can report the abort.
   await expect(readEntryBytes(z, entry(z, 'g'), ctx)).rejects.toBe(reason)
 })
+it('stops quietly when a consumer that waits between chunks stops early (Node 22)', async () => {
+  // Node 22's DecompressionStream throws an uncatchable ERR_INVALID_STATE when it is cancelled while a resume of its
+  // paused zlib stream is pending (nodejs/node#64529). A timer between reads fills the queue, so the next read
+  // schedules that resume, and the consumer then stops on the chunk it got.
+  const seen: unknown[] = []
+  const onUncaught = (e: unknown) => seen.push(e)
+  process.on('uncaughtExceptionMonitor', onUncaught)
+  try {
+    const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(4 * 1024 * 1024) }, { level: 6 }))
+    for (let i = 0; i < 20; i++) {
+      let n = 0
+      for await (const _ of inflateEntry(z, entry(z, 'a.xml'), ctx)) {
+        if (++n > 1 + (i % 3)) break
+        await new Promise((r) => setTimeout(r, 1))
+      }
+    }
+    await new Promise((r) => setTimeout(r, 20))
+    expect(seen).toEqual([])
+  } finally {
+    process.off('uncaughtExceptionMonitor', onUncaught)
+  }
+})
 it('never leaves an unhandled rejection behind', async () => {
   const seen: unknown[] = []
   const onUnhandled = (e: unknown) => seen.push(e)

@@ -150,6 +150,8 @@ async function* inflateStream(
   // Cancelling the reader rejects the pending write; that rejection is expected.
   writing.catch(() => {})
   let produced = 0
+  // Set once the stream has ended or failed, when cancelling it has nothing left to stop.
+  let ended = false
   // Throws the error to report for a failed stream, or returns when the failure can be ignored.
   const failed = (err: unknown): void => {
     if (signal?.aborted) throw signal.reason
@@ -166,9 +168,13 @@ async function* inflateStream(
       let chunk: Uint8Array
       try {
         const result = await reader.read()
-        if (result.done) break
+        if (result.done) {
+          ended = true
+          break
+        }
         chunk = result.value
       } catch (err) {
+        ended = true
         failed(err)
         // Ignored after all declared bytes arrived; the writer then rejects with the same error, so it is not awaited.
         return
@@ -179,6 +185,9 @@ async function* inflateStream(
     await writing.catch(failed)
   } finally {
     // An early exit (limit, abort, size check, or a consumer that stops) cancels the stream and so ends the writer.
+    // The timer first lets a read's pending resume of Node's zlib stream run: cancelled with one pending, Node 22 throws
+    // an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
+    if (!ended) await new Promise<void>((resolve) => setTimeout(() => resolve(), 0))
     await reader.cancel().catch(() => {})
   }
 }

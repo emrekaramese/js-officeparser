@@ -1,9 +1,12 @@
+import { Readable } from 'node:stream'
 import { runInNewContext } from 'node:vm'
 import { InputReadError } from '../../../src/api/errors.ts'
 import { assertInput } from '../../../src/api/options.ts'
 import { toSource } from '../../../src/io/source.ts'
 
 const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251)
+/** A stream is cancelled on a timer after the read fails (see cancelQuietly). */
+const cancelled = () => new Promise((r) => setTimeout(r, 0))
 it('reads a Uint8Array view honouring byteOffset without copying', async () => {
   const backing = bytes(100)
   const view = backing.subarray(10, 60)
@@ -153,7 +156,30 @@ it('cancels the stream when it exceeds maxInputBytes', async () => {
     cancel,
   })
   await expect(toSource(stream, 250)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' })
+  expect(cancel).not.toHaveBeenCalled()
+  await cancelled()
   expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('cancels a Node stream quietly when it exceeds maxInputBytes (Node 22)', async () => {
+  // Node 22's Readable.toWeb() stream throws an uncatchable ERR_INVALID_STATE when it is cancelled while a resume of
+  // the paused Node stream is pending (nodejs/node#64529); a stream that buffered before it is read gets there.
+  const seen: unknown[] = []
+  const onUncaught = (e: unknown) => seen.push(e)
+  process.on('uncaughtExceptionMonitor', onUncaught)
+  try {
+    for (let i = 0; i < 20; i++) {
+      const node = new Readable({ read() {} })
+      for (let k = 0; k < 64; k++) node.push(bytes(16 * 1024))
+      const web = Readable.toWeb(node) as ReadableStream<Uint8Array>
+      await new Promise((r) => setTimeout(r, 1))
+      await expect(toSource(web, 200_000 + i * 16_384)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+    }
+    await new Promise((r) => setTimeout(r, 20))
+    expect(seen).toEqual([])
+  } finally {
+    process.off('uncaughtExceptionMonitor', onUncaught)
+  }
 })
 
 it('reports a stream chunk that is not a Uint8Array as an InputReadError with a TypeError', async () => {
@@ -167,6 +193,7 @@ it('reports a stream chunk that is not a Uint8Array as an InputReadError with a 
   const err = await toSource(stream as ReadableStream<Uint8Array>, 100).catch((e: unknown) => e)
   expect(err).toBeInstanceOf(InputReadError)
   expect((err as InputReadError).original).toBeInstanceOf(TypeError)
+  await cancelled()
   expect(cancel).toHaveBeenCalledOnce()
 })
 
@@ -199,6 +226,7 @@ it('stops buffering a stream when the signal aborts between chunks', async () =>
     cancel,
   })
   await expect(toSource(stream, 1000, controller.signal)).rejects.toBe(reason)
+  await cancelled()
   expect(cancel).toHaveBeenCalledOnce()
 })
 

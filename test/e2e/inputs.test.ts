@@ -72,6 +72,9 @@ function chunkedStream(bytes: Uint8Array, size: number) {
   return { stream, cancel, delivered: () => Math.min(at, bytes.length) }
 }
 
+/** A stream is cancelled on a timer after reading stops (see cancelQuietly in src/io/source.ts). */
+const cancelled = () => new Promise((r) => setTimeout(r, 0))
+
 describe('a Blob is read lazily: only the byte ranges reading needs', () => {
   it('extract and extractText give the result of the same bytes', async () => {
     for (const read of [extract, extractPptx]) {
@@ -106,6 +109,7 @@ describe('a ReadableStream is buffered, then read like the bytes', () => {
   it('a stream of exactly maxInputBytes is read; a longer one is LIMIT_EXCEEDED, read no further', async () => {
     const exact = chunkedStream(deck, 7919)
     expect(await extract(exact.stream, { limits: { maxInputBytes: deck.length } })).toEqual(expected)
+    await cancelled()
     expect(exact.cancel).not.toHaveBeenCalled()
 
     // One byte too many: the last chunk crosses the limit.
@@ -134,6 +138,7 @@ describe('a ReadableStream is buffered, then read like the bytes', () => {
         format: 'unknown',
         error: { code: 'LIMIT_EXCEEDED', limit: 'maxInputBytes' },
       })
+      await cancelled()
       expect(long.cancel).toHaveBeenCalledOnce()
       expect(long.delivered()).toBeLessThan(quarter + 2 * 7919)
     }
@@ -144,6 +149,7 @@ describe('a ReadableStream is buffered, then read like the bytes', () => {
       limit: 'maxInputBytes',
       format: 'unknown',
     })
+    await cancelled()
     expect(text.cancel).toHaveBeenCalledOnce()
   })
 })

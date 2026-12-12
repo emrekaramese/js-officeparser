@@ -147,10 +147,14 @@ async function nextChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal
 }
 
 function cancelQuietly(reader: ReadableStreamDefaultReader<Uint8Array>, reason: unknown): void {
-  // Not awaited: a source whose cancel rejects or never settles must not change or delay the outcome.
-  try {
-    Promise.resolve(reader.cancel(reason)).catch(() => undefined)
-  } catch {
-    // A reader that cannot be cancelled is left as it is.
-  }
+  // Not awaited: a source whose cancel rejects or never settles must not change or delay the outcome. On a timer, so
+  // that a read's pending resume of a Node stream (Readable.toWeb) runs first: cancelled with one pending, Node 22
+  // throws an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
+  setTimeout(() => {
+    try {
+      Promise.resolve(reader.cancel(reason)).catch(() => undefined)
+    } catch {
+      // A reader that cannot be cancelled is left as it is.
+    }
+  }, 0)
 }
