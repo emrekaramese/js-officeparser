@@ -91,9 +91,10 @@ it('a plain-text altChunk of one 100M-character line is held only as far as the 
   })
 })
 it('a million rows without cells are not stored and give no table', async () => {
-  const { held, r } = await heldWhileReading(
+  const { held, checks, r } = await heldWhileReading(
     buildDocx({ body: w.tbl('<w:tr></w:tr>'.repeat(1_000_000)) + w.para('son') }),
   )
+  expect(checks).toBeGreaterThan(64 * 20) // checked per inflated chunk and per 64K tokens: some 1,600 here
   expect(held).toBeLessThan(16 * MiB)
   expect([r.status, r.text]).toEqual(['ok', 'son'])
 })
@@ -108,6 +109,23 @@ it('a header referenced by hundreds of sections is read once', async () => {
   const sect = '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'
   const body = Array.from({ length: 500 }, (_, i) => w.p(w.r(`b${i}`), sect)).join('')
   const r = asSuccess(await run({ body, headers: { rIdH: w.para('Üst bilgi') } }))
+  expect(r.blocks.filter((b) => b.source.part === 'header').map((b) => b.text)).toEqual(['Üst bilgi'])
+})
+it('a header part named by 500 relationships is read once: its bytes count once toward maxTotalBytes', async () => {
+  // 1 MiB of whitespace in the part: read once per relationship, its reads would pass maxTotalBytes by the fourth. Each
+  // section names its own relationship, so only the parts read (not the references) can be deduplicated here.
+  const ids = Array.from({ length: 500 }, (_, i) => `rIdH${i}`)
+  const body = ids
+    .map((id, i) => w.p(w.r(`b${i}`), `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/></w:sectPr>`))
+    .join('')
+  const rels = ids.slice(1).map((id) => ({ id, type: DOCX_REL.header, target: 'header-rIdH0.xml' }))
+  const r = asSuccess(
+    await run(
+      { body, rels, headers: { rIdH0: w.para('Üst bilgi') + ' '.repeat(1 << 20) } },
+      { maxTotalBytes: 4 << 20 },
+    ),
+  )
+  expect(r.status).toBe('ok')
   expect(r.blocks.filter((b) => b.source.part === 'header').map((b) => b.text)).toEqual(['Üst bilgi'])
 })
 it('relationships that point out of the package lead to a missing part', async () => {
@@ -183,13 +201,9 @@ it('style chains resolve in bounded time: 50k styles whose chains are maxXmlDept
     Array.from({ length: n }, (_, i) =>
       style(`S${i}`, i === 0 ? 'heading 2' : `s${i}`, i > 0 ? `S${i - 1}` : cyclic ? `S${n - 1}` : undefined),
     ).join('')
-  // Each leaf is based on S510: its chain is 512 styles long (the default maxXmlDepth) in the line of 512, and in the
-  // cycle of 511 (the leaf, then the whole cycle). Walked whole for each leaf, that is 26M steps.
-  const leaves = Array.from({ length: 50_000 }, (_, i) => style(`L${i}`, `l${i}`, 'S510')).join('')
-  for (const [n, cyclic] of [
-    [512, false],
-    [511, true],
-  ] as const) {
+  /** The time `extract` takes for S0…S<n-1> and 50k leaf styles based on `base`, all of whose paragraphs are h2. */
+  const timed = async (n: number, cyclic: boolean, base: string): Promise<number> => {
+    const leaves = Array.from({ length: 50_000 }, (_, i) => style(`L${i}`, `l${i}`, base)).join('')
     const body =
       w.para('zincir', `<w:pStyle w:val="S${n - 1}"/>`) +
       Array.from({ length: 1000 }, (_, i) => w.para(`yaprak${i}`, `<w:pStyle w:val="L${i * 49}"/>`)).join('')
@@ -202,6 +216,15 @@ it('style chains resolve in bounded time: 50k styles whose chains are maxXmlDept
       1001,
       true,
     ])
-    expect(ms).toBeLessThan(2000)
+    return ms
   }
+  // The baseline: leaves based on S0 of the line, whose chains are 2 styles long; the same document otherwise.
+  const baseline = await timed(512, false, 'S0')
+  // Leaves based on S510: each chain is 512 styles long (the default maxXmlDepth) in the line of 512, and in the cycle
+  // of 511 (the leaf, then the whole cycle). Walked whole for each leaf, that is 26M steps, some 25 times the baseline.
+  for (const [n, cyclic] of [
+    [512, false],
+    [511, true],
+  ] as const)
+    expect(await timed(n, cyclic, 'S510')).toBeLessThan(3 * baseline + 300)
 })

@@ -642,10 +642,10 @@ describe('a cut chunk keeps what precedes it', () => {
       { limits: fitting },
     )
     expect([last.text, last.warnings]).toEqual(['önce\n\niçerik', truncated])
-    // A text box that ended before the cut chunk in that chunk's paragraph is placed at the cut as well, as at the end
-    // of a note (decision 127), though it does not precede the cut: it waits for that paragraph, its anchor, which the
-    // output places after the chunk. A side effect tolerated for malformed input, an altChunk inside a w:p (decision
-    // 160).
+    // A text box that ended before the cut chunk in that chunk's paragraph waits for the next paragraph the sink is
+    // given, the chunk's first. The cut recording here gave none, so the box still waits when draining ends and is
+    // placed at the cut, as at the end of a note (decision 127), though uncut it would follow the chunk's first
+    // paragraph, past the cut: a side effect tolerated for malformed input, an altChunk inside a w:p (decision 160).
     const boxed = w.p(`${box(w.para('kutu'))}${w.r('a')}<w:altChunk r:id="rIdC"/>${w.r('b')}`)
     const placed = await read(allSpent(w.para('önce') + boxed + w.para('sonra')), { limits: fitting })
     expect([placed.blocks.map((b) => b.text), placed.warnings]).toEqual([['önce', 'kutu'], truncated])

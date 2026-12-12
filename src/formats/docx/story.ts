@@ -489,8 +489,9 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `env.stop(cut)` is called. So the rows, anchored boxes and joins that precede the cut, and the cut recording
  *   itself, are kept, and nothing that follows the cut is written, but for one side effect tolerated for malformed
  *   input (an altChunk inside a `w:p`, which the schema does not allow): the text boxes that ended in that paragraph
- *   before the altChunk wait for it as their anchor, which the output places after the chunk, so after the cut; that
- *   empty paragraph places them at the cut all the same.
+ *   before the altChunk wait for the next paragraph the sink is given, the chunk's first; when the cut recording gave
+ *   none, they still wait when draining ends, and that empty paragraph places them at the cut, though uncut they would
+ *   follow the chunk's first paragraph, past the cut.
  * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
  *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
  *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through, but for the content
