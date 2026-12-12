@@ -32,8 +32,24 @@ export interface Num {
 const MAX_LEVEL = 8
 
 /**
- * The numbering definitions of a Word document (spec §8.3; see readNumbering). Ids are integers (see integer) used
- * only as map keys.
+ * What the `w:numStyleLink` chain of an abstract numbering resolves to (see Numbering.#definition): the abstract
+ * numbering it ends at (undefined for a link that does not resolve, or a cycle) and the number of abstract numberings
+ * it holds; or 'too long' for a chain of more than maxXmlDepth.
+ */
+type ChainEnd = { readonly end: AbstractNum | undefined; readonly length: number } | 'too long'
+
+/**
+ * An id of the numbering part (`numId`, `abstractNumId`, `ilvl` of a definition): an integer (see integer) that is
+ * safe, so two different ids never meet as one number; undefined otherwise, and the value is not an id.
+ */
+export function numberingId(value: string | undefined): number | undefined {
+  const n = integer(value)
+  return n !== undefined && Number.isSafeInteger(n) ? n : undefined
+}
+
+/**
+ * The numbering definitions of a Word document (spec §8.3; see readNumbering). Ids are safe integers (see numberingId)
+ * used only as map keys.
  */
 export class Numbering {
   /** No definitions: a document without a numbering part, or whose numbering part was skipped. */
@@ -43,6 +59,10 @@ export class Numbering {
   readonly #abstracts: ReadonlyMap<number, AbstractNum>
   readonly #maxDepth: number
   readonly #part: string
+  /** What the chain of each abstract numbering resolved to so far, by abstractNumId, for the style sheet #endsOf. */
+  readonly #ends: Map<number, ChainEnd> = new Map()
+  /** The style sheet the chains in #ends were resolved with: the links go through its numbering styles. */
+  #endsOf: StyleSheet | undefined
 
   /** The `w:num`s by `numId` and `w:abstractNum`s by `abstractNumId`, the bound on link chains and the part's name. */
   constructor(
@@ -69,7 +89,8 @@ export class Numbering {
    *   level. Neither `w:lvl` gives undefined; a level without `w:numFmt` is `decimal`.
    * - `bullet` gives an unordered item, `none` undefined, any other format an ordered one.
    *
-   * Throws DocError LIMIT_EXCEEDED (`maxXmlDepth`) when the link chain is longer than maxXmlDepth.
+   * Throws DocError LIMIT_EXCEEDED (`maxXmlDepth`) when the link chain is longer than maxXmlDepth, on every call that
+   * meets it.
    */
   listKind(ref: NumRef, styles: StyleSheet): ListKind | undefined {
     const num = this.#num(ref.numId)
@@ -84,42 +105,103 @@ export class Numbering {
     return format === 'none' ? undefined : { level, ordered: format === 'numbered' }
   }
 
-  /** The `w:num` that `numId` names, compared as an integer; numId 0 (numbering removed) names none. */
+  /** The `w:num` that `numId` names, compared as an id (see numberingId); numId 0 (numbering removed) names none. */
   #num(numId: string | undefined): Num | undefined {
-    const id = integer(numId)
+    const id = numberingId(numId)
     return id === undefined || id === 0 ? undefined : this.#nums.get(id)
   }
 
   /**
    * The abstract numbering that defines `num`'s levels: its own, or where its `w:numStyleLink` chain ends. The chain
-   * holds each abstract numbering it reaches once: reaching one again is a cycle (undefined). One that would hold more
-   * than maxXmlDepth throws LIMIT_EXCEEDED.
+   * of an abstract numbering is itself, then the chain of the one its link leads to; it holds each abstract numbering
+   * once, so reaching one again is a cycle (undefined). One that holds more than maxXmlDepth throws LIMIT_EXCEEDED.
+   *
+   * Each chain is resolved once for a style sheet (see #resolve) and kept in #ends: a paragraph costs a few lookups,
+   * however long its chain, and a document's chains cost one step per abstract numbering in all. A call with another
+   * style sheet starts over.
    */
   #definition(num: Num, styles: StyleSheet): AbstractNum | undefined {
-    const chain = new Set<number>()
-    let id = num.abstractNumId
-    for (;;) {
-      const abstract = id === undefined ? undefined : this.#abstracts.get(id)
-      if (id === undefined || abstract === undefined || chain.has(id)) return undefined
-      if (chain.size === this.#maxDepth)
-        throw new DocError('LIMIT_EXCEEDED', `Numbering style links are longer than maxXmlDepth (${this.#maxDepth})`, {
-          limit: 'maxXmlDepth',
-          part: this.#part,
-        })
-      chain.add(id)
-      if (abstract.link === undefined) return abstract
-      id = this.#num(styles.styleNumbering(abstract.link)?.numId)?.abstractNumId
+    if (styles !== this.#endsOf) {
+      this.#ends.clear()
+      this.#endsOf = styles
     }
+    const start = num.abstractNumId
+    if (start === undefined || !this.#abstracts.has(start)) return undefined
+    const chain = this.#ends.get(start) ?? this.#resolve(start, styles)
+    if (chain === 'too long')
+      throw new DocError('LIMIT_EXCEEDED', `Numbering style links are longer than maxXmlDepth (${this.#maxDepth})`, {
+        limit: 'maxXmlDepth',
+        part: this.#part,
+      })
+    return chain.end
+  }
+
+  /**
+   * Resolves the chain of the abstract numbering `start` and keeps it in #ends, with the chain of every abstract
+   * numbering the walk passes (the method of resolveChains in styles.ts): the walk follows the links from `start`
+   * until an abstract numbering without a link, a link that does not resolve, one whose chain is known, or one already
+   * on the walk (a cycle), then resolves the ones it passed from the last back. When the walk would pass more than
+   * maxXmlDepth, only `start` is kept, as too long.
+   */
+  #resolve(start: number, styles: StyleSheet): ChainEnd {
+    const path: number[] = []
+    const onPath = new Map<number, number>()
+    let next: number | undefined = start
+    /** The chain after the walk's last abstract numbering; undefined when that one ends the chain. */
+    let rest: ChainEnd | undefined
+    let cycle = -1
+    while (next !== undefined) {
+      const known = this.#ends.get(next)
+      if (known !== undefined) {
+        rest = known
+        break
+      }
+      const at = onPath.get(next)
+      if (at !== undefined) {
+        cycle = at
+        break
+      }
+      if (path.length === this.#maxDepth) {
+        this.#ends.set(start, 'too long')
+        return 'too long'
+      }
+      onPath.set(next, path.length)
+      path.push(next)
+      const link: string | undefined = (this.#abstracts.get(next) as AbstractNum).link
+      const linked: number | undefined =
+        link === undefined ? undefined : this.#num(styles.styleNumbering(link)?.numId)?.abstractNumId
+      next = linked !== undefined && this.#abstracts.has(linked) ? linked : undefined
+    }
+    let last = path.length
+    if (cycle !== -1) {
+      // Each abstract numbering of a cycle holds the whole cycle, then meets itself again.
+      rest = { end: undefined, length: path.length - cycle }
+      for (let i = cycle; i < path.length; i++) this.#ends.set(path[i] as number, rest)
+      last = cycle
+    }
+    for (let i = last - 1; i >= 0; i--) {
+      const id = path[i] as number
+      let chain: ChainEnd
+      if (rest === undefined) {
+        // The walk's last one, and nothing after it: the end when it has no link, else a link that does not resolve.
+        const abstract = this.#abstracts.get(id) as AbstractNum
+        chain = { end: abstract.link === undefined ? abstract : undefined, length: 1 }
+      } else if (rest === 'too long' || rest.length === this.#maxDepth) chain = 'too long'
+      else chain = { end: rest.end, length: rest.length + 1 }
+      this.#ends.set(id, chain)
+      rest = chain
+    }
+    return this.#ends.get(start) as ChainEnd
   }
 }
 
 /**
  * Reads the numbering part `part` of a Word document (spec §8.3): each `w:abstractNum` with its `w:numStyleLink` and
  * its `w:lvl`s' `w:numFmt`, each `w:num` with its `w:abstractNumId` and its `w:lvlOverride`s' `w:lvl/w:numFmt`.
- * `numId`, `abstractNumId` and `ilvl` are integers (see integer); an element whose id is not one is left out. Of an
- * id, the first `w:num`, the first `w:abstractNum` and in each the first `w:lvl` of a level count; of each property
- * the first valid one (an integer `w:abstractNumId`, a `w:numStyleLink` or `w:numFmt` with a value). The `w:ilvl` of
- * a `w:lvl` in a `w:lvlOverride` is not read: the override's own decides.
+ * `numId`, `abstractNumId` and `ilvl` are safe integers (see numberingId); an element whose id is not one is left
+ * out. Of an id, the first `w:num`, the first `w:abstractNum` and in each the first `w:lvl` of a level count; of each
+ * property the first valid one (an id `w:abstractNumId`, a `w:numStyleLink` or `w:numFmt` with a value). The `w:ilvl`
+ * of a `w:lvl` in a `w:lvlOverride` is not read: the override's own decides.
  *
  * Throws the errors of OpcPackage.parse, and CORRUPT (unexpectedRoot) when the root element is not `w:numbering`: the
  * caller reads the part as one that may be skipped (readSecondary).
@@ -165,8 +247,8 @@ class NumberingReader implements XmlHandler {
     if (name.ns !== NS.w) return
     const local = name.local
     if (depth === 2) {
-      if (local === 'abstractNum') this.#startAbstract(integer(attrs.get('abstractNumId', NS.w)))
-      else if (local === 'num') this.#startNum(integer(attrs.get('numId', NS.w)))
+      if (local === 'abstractNum') this.#startAbstract(numberingId(attrs.get('abstractNumId', NS.w)))
+      else if (local === 'num') this.#startNum(numberingId(attrs.get('numId', NS.w)))
     } else if (depth === 3) {
       const abstract = this.#abstract
       const num = this.#num
@@ -174,10 +256,10 @@ class NumberingReader implements XmlHandler {
         if (local === 'numStyleLink') {
           const val = attrs.get('val', NS.w)
           abstract.link ??= val === undefined ? undefined : detach(val)
-        } else if (local === 'lvl') this.#startLevel(abstract.levels, integer(attrs.get('ilvl', NS.w)), depth)
+        } else if (local === 'lvl') this.#startLevel(abstract.levels, numberingId(attrs.get('ilvl', NS.w)), depth)
       } else if (num !== undefined) {
-        if (local === 'abstractNumId') num.abstractNumId ??= integer(attrs.get('val', NS.w))
-        else if (local === 'lvlOverride') this.#overrideLevel = integer(attrs.get('ilvl', NS.w))
+        if (local === 'abstractNumId') num.abstractNumId ??= numberingId(attrs.get('val', NS.w))
+        else if (local === 'lvlOverride') this.#overrideLevel = numberingId(attrs.get('ilvl', NS.w))
       }
     } else if (depth === 4 && local === 'lvl' && this.#num !== undefined && this.#overrideLevel !== undefined) {
       this.#startLevel(this.#num.overrides, this.#overrideLevel, depth)

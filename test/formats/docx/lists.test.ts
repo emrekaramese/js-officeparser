@@ -1,4 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import { asFailure, asSuccess } from '../../helpers/common.ts'
 import { DOCX_REL, type DocxSpec, w } from '../../helpers/docx.ts'
 import { readDocument } from '../../helpers/read.ts'
@@ -108,6 +109,18 @@ describe('choices the rules leave open', () => {
   const list = (format: string) =>
     `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="${format}"/></w:lvl></w:abstractNum>` +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+  // abstractNum i (w:num i + 1) links to style L<i>, whose numId i + 2 names abstractNum i + 1; the last is a bullet list.
+  const chain = (n: number) => {
+    let numbering = ''
+    let styles = ''
+    for (let i = 0; i < n; i++) {
+      const last = i === n - 1
+      const inner = last ? '<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>' : `<w:numStyleLink w:val="L${i}"/>`
+      numbering += `<w:abstractNum w:abstractNumId="${i}">${inner}</w:abstractNum><w:num w:numId="${i + 1}"><w:abstractNumId w:val="${i}"/></w:num>`
+      if (!last) styles += w.style('numbering', `L${i}`, `<w:pPr>${numPr(String(i + 2))}</w:pPr>`)
+    }
+    return { numbering, styles }
+  }
 
   it('ilvl is the nearest of the style chain on its own, whichever style gives the numId', async () => {
     const styles =
@@ -232,27 +245,53 @@ describe('choices the rules leave open', () => {
     ])
   })
   it('a numStyleLink chain of maxXmlDepth abstract numberings is read; a longer one is LIMIT_EXCEEDED once used', async () => {
-    // abstractNum i links to style L<i>, whose numId i + 2 names abstractNum i + 1; the last one is a bullet list.
-    const chain = (n: number) => {
-      let numbering = ''
-      let styles = ''
-      for (let i = 0; i < n; i++) {
-        const last = i === n - 1
-        const inner = last ? '<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>' : `<w:numStyleLink w:val="L${i}"/>`
-        numbering += `<w:abstractNum w:abstractNumId="${i}">${inner}</w:abstractNum><w:num w:numId="${i + 1}"><w:abstractNumId w:val="${i}"/></w:num>`
-        if (!last) styles += w.style('numbering', `L${i}`, `<w:pPr>${numPr(String(i + 2))}</w:pPr>`)
-      }
-      return { numbering, styles }
-    }
     const opts = { limits: { maxXmlDepth: 32 } }
     expect(await items({ ...chain(32), body: w.para('x', numPr('1')) }, opts)).toEqual([['x', 0, false]])
     expect(await items({ ...chain(33), body: w.para('x', numPr('2')) }, opts)).toEqual([['x', 0, false]])
-    expect(asFailure(await readDocument({ ...chain(33), body: w.para('x', numPr('1')) }, opts)).error).toMatchObject({
-      code: 'LIMIT_EXCEEDED',
-      message: 'Numbering style links are longer than maxXmlDepth (32)',
-      limit: 'maxXmlDepth',
-      part: 'word/numbering.xml',
-    })
+    // The second paragraph's chain is the first one's (known by then) and one more abstract numbering.
+    for (const body of [w.para('x', numPr('1')), w.para('x', numPr('2')) + w.para('y', numPr('1'))])
+      expect(asFailure(await readDocument({ ...chain(33), body }, opts)).error).toMatchObject({
+        code: 'LIMIT_EXCEEDED',
+        message: 'Numbering style links are longer than maxXmlDepth (32)',
+        limit: 'maxXmlDepth',
+        part: 'word/numbering.xml',
+      })
+  })
+  it('resolves each numStyleLink once per document, however many paragraphs use its chain', async () => {
+    const spy = vi.spyOn(StyleSheet.prototype, 'styleNumbering')
+    try {
+      const spec = chain(6)
+      expect(await items({ ...spec, body: w.para('x', numPr('1')) })).toEqual([['x', 0, false]])
+      const one = spy.mock.calls.length
+      spy.mockClear()
+      const body = Array.from({ length: 300 }, (_, i) => w.p('', numPr(String((i % 6) + 1)))).join('')
+      expect(await items({ ...spec, body: body + w.para('son', numPr('3')) })).toEqual([['son', 0, false]])
+      expect([one, spy.mock.calls.length]).toEqual([5, 5])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+  it('an id beyond the safe integers (2^53 - 1) is not an id; a level that large is still above 8', async () => {
+    const numbering =
+      NUMBERING +
+      '<w:num w:numId="9007199254740993"><w:abstractNumId w:val="0"/></w:num>' +
+      '<w:num w:numId="9007199254740992"><w:abstractNumId w:val="1"/></w:num>' +
+      '<w:num w:numId="9007199254740991"><w:abstractNumId w:val="1"/></w:num>' +
+      '<w:abstractNum w:abstractNumId="9007199254740993"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>' +
+      '<w:num w:numId="30"><w:abstractNumId w:val="9007199254740992"/></w:num>'
+    const body =
+      w.para('a', numPr('9007199254740992')) +
+      w.para('b', numPr('9007199254740993')) +
+      w.para('c', numPr('9007199254740991')) +
+      w.para('d', numPr('30')) +
+      w.para('e', numPr('2', '99999999999999999999'))
+    expect(await items({ numbering, body })).toEqual([
+      ['a', 'paragraph'],
+      ['b', 'paragraph'],
+      ['c', 0, true],
+      ['d', 'paragraph'],
+      ['e', 8, true],
+    ])
   })
   it("reads numPr only from the paragraph's own w:pPr: not from old properties or a text box's paragraphs", async () => {
     const box = `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${w.para('kutu') + w.para('kutu madde', numPr('1'))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
@@ -266,9 +305,10 @@ describe('choices the rules leave open', () => {
       ['metin', 0, true],
     ])
   })
-  it('numFmt is compared as written; a Word 2010 custom format is read through its Fallback', async () => {
+  it('numFmt is compared as written; one in mc:AlternateContent (Word 2010 custom formats) is read from the Fallback', async () => {
+    // Word writes `custom` in the Choice; `none` there tells the branches apart (the Choice would give a paragraph).
     const custom =
-      '<mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="custom" w:format="001, 002, 003, ..."/></mc:Choice>' +
+      '<mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="none" w:format="001, 002, 003, ..."/></mc:Choice>' +
       '<mc:Fallback><w:numFmt w:val="decimal"/></mc:Fallback></mc:AlternateContent>'
     const numbering =
       '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="Bullet"/></w:lvl>' +
