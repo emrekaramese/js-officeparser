@@ -4,8 +4,9 @@
 
 ### Fixed
 
-- PPTX and DOCX files with many relationships to missing slides or SmartArt parts no longer make the reader hold memory
-  for each of them while it reads: each such part still gives at most one warning, and the result is unchanged.
+- PPTX and DOCX files with many relationships to missing parts (slides, SmartArt diagrams, footnotes, endnotes, comments,
+  headers or footers) no longer make the reader hold memory for each of them while it reads: each such part still gives
+  at most one warning, and the result is unchanged.
 
 ## 2.1.1
 

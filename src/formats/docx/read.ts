@@ -1,5 +1,5 @@
 import type { WarningKind } from '../../api/types'
-import { isSkippable, readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { claim, isSkippable, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
@@ -21,8 +21,8 @@ interface Reading {
   readonly sink: WordprocBuilder
   /**
    * The keys (see partKey) of the parts read so far: the main part, the story parts and the diagram parts. Each is
-   * read once (spec §8.3, §9), whatever relationship names it again. A diagram part the archive lacks, along with its
-   * rels part, is not held, as no attempt reads it (see claim); a story part is held all the same (readStoryPart).
+   * read once (spec §8.3, §9), whatever relationship names it again. A part the archive lacks, along with its rels
+   * part, is not held, as no attempt reads it (see claim).
    */
   readonly seen: Set<string>
   /** What the recordings of the document's altChunks may hold, all of them together (see readChunks). */
@@ -128,6 +128,9 @@ async function readNotes(
 ): Promise<void> {
   for (const rel of rels.of(kind)) {
     if (doc.out.stopped) return
+    // Many relationships may name parts read already or missing, which read nothing, so nothing else would yield or
+    // check the signal.
+    await doc.pkg.ctx.scheduler.tick()
     await readStoryPart(doc, rel.target, story, kind)
   }
 }
@@ -173,19 +176,21 @@ async function readSectionParts(
 
 /**
  * Reads the story part `part` as one story of `story` (DOCX-39), unless it was read already (doc.seen; it is claimed
- * now) or the output has stopped. Its relationships are read first (readRelsOrSkip: they may be skipped, and then the
- * part is read without its diagrams), and the texts of its SmartArt diagrams through them (see storyEnv). A part that
- * cannot be read, or whose root element is not `w:<root>`, is skipped (readSecondary: PART_SKIPPED), what it added
- * taken back: its story is abandoned where it broke, however deep in tables and text boxes (WordprocBuilder.abortStory),
- * so the builder is ready for the next story and nothing of the broken one counts as kept for the repeats of headers
- * and footers. Other errors pass through; when the output stops while the part is read (StopReading), what it added
- * so far stays and nothing more is read.
+ * now, see claim) or the output has stopped. A part the archive lacks, along with its rels part, is skipped at once
+ * with the PART_SKIPPED warning ('Part not found') its reading would end with. Its relationships are read first
+ * (readRelsOrSkip: they may be skipped, and then the part is read without its diagrams), and the texts of its SmartArt
+ * diagrams through them (see storyEnv). A part that cannot be read, or whose root element is not `w:<root>`, is
+ * skipped (readSecondary: PART_SKIPPED), what it added taken back: its story is abandoned where it broke, however deep
+ * in tables and text boxes (WordprocBuilder.abortStory), so the builder is ready for the next story and nothing of the
+ * broken one counts as kept for the repeats of headers and footers. Other errors pass through; when the output stops
+ * while the part is read (StopReading), what it added so far stays and nothing more is read.
  */
 async function readStoryPart(doc: Reading, part: string, story: StoryPart, root: StoryEnv['root']): Promise<void> {
   const { pkg, out, sink, seen } = doc
-  const key = partKey(part)
-  if (out.stopped || seen.has(key)) return
-  seen.add(key)
+  if (out.stopped || !claim(pkg, part, seen)) return
+  // Neither the part nor its rels part: reading it would read nothing and end with this warning (see claim), after a
+  // story begun and abandoned, which leaves a range of voided marks in the builder for each attempt.
+  if (!pkg.has(part) && !pkg.has(relsPartFor(part))) return out.skipPart(part, 'Part not found')
   const env = await storyEnv(doc, part, root, await readRelsOrSkip(pkg, out, part))
   await readSecondary(out, part, async () => {
     sink.beginStory(story)

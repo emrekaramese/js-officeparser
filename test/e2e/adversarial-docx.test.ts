@@ -180,6 +180,34 @@ it('50k diagram relationships to missing parts are held compactly while the docu
     message: 'More parts could not be read and were skipped; only the first 1,000 are named',
   })
 }, 120_000) // some 50k checks of the signal, each 64th with a full garbage collection
+it('50k footnotes relationships to missing parts are held compactly while the document is read, under EDGE_LIMITS', async () => {
+  // Each missing part was held as seen, and its failed read left a range of voided marks in the builder, for the whole
+  // reading: some 7.7 MiB here, from a file of 0.25 MiB. Now a story part the archive lacks, along with its rels part,
+  // is skipped without being held or attempted (see readStoryPart).
+  const doc = buildDocx({
+    body: w.para('x'),
+    rels: Array.from({ length: 50_000 }, (_, k) => ({
+      id: `rId${k + 1}`,
+      type: DOCX_REL.footnotes,
+      target: `footnotes${k + 1}.xml`,
+    })),
+  })
+  // Not measured, so that what the measure sees does not depend on which test runs first (see above).
+  await extract(doc, { limits: EDGE_LIMITS })
+  const { held, kept, r } = await heldWhileReading(doc, { limits: EDGE_LIMITS })
+  expect(Math.max(held, kept)).toBeLessThan(4 * MiB)
+  expect([r.status, r.text, r.warnings.length]).toEqual(['partial', 'x', 1001])
+  expect(r.warnings[0]).toEqual({
+    code: 'PART_SKIPPED',
+    part: 'word/footnotes1.xml',
+    message: 'The part could not be read and was skipped: Part not found',
+  })
+  expect(r.warnings[999]?.part).toBe('word/footnotes1000.xml')
+  expect(r.warnings[1000]).toEqual({
+    code: 'PART_SKIPPED',
+    message: 'More parts could not be read and were skipped; only the first 1,000 are named',
+  })
+}, 120_000) // some 50k checks of the signal, each 64th with a full garbage collection
 it('a header part named by 500 relationships is read once: its bytes count once toward maxTotalBytes', async () => {
   // 1 MiB of whitespace in the part: read once per relationship, its reads would pass maxTotalBytes by the fourth. Each
   // section names its own relationship, so only the parts read (not the references) can be deduplicated here.
