@@ -1028,3 +1028,283 @@ it('costs a paragraph a text box holds at the story level its length plus the bl
   // 'çapa' and 99,998 of them fill the output: 4 + 99,998 × 3 characters.
   expect([r.status, r.blocks.length]).toEqual(['partial', 99_999])
 })
+
+// Fix round 2: what waits in a cell and pending joins count in the budget; the paragraph that reports a cut is kept.
+/** Opens `depth` nested tables, each with a row and a cell; `fill` runs in each new cell. Closes them with `close`. */
+const nest = (wb: WordprocBuilder, depth: number, fill: (d: number) => void) => {
+  for (let d = 0; d < depth; d++) {
+    wb.beginTable()
+    wb.beginRow()
+    wb.beginCell()
+    fill(d)
+  }
+}
+const close = (wb: WordprocBuilder, depth: number, each: () => void = () => {}) => {
+  for (let d = depth - 1; d > 0; d--) {
+    each()
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+  }
+  each()
+  wb.endCell()
+  wb.endRow()
+  expect(() => wb.endTable()).toThrow(StopReading)
+}
+it('counts the text boxes waiting in the cells around a nested table in its budget', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      nest(wb, 40, () => {
+        wb.beginTextBox()
+        wide(wb, 60)
+        wb.endTextBox()
+      })
+      // Each level held up to maxOutputChars in its box would keep about 4 MiB.
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      close(wb, 40)
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  expect([r.status, r.blocks]).toEqual(['partial', []])
+})
+it('counts the pending joins of the cells around a text box in its budget', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      nest(wb, 40, (d) => {
+        wb.paragraph(bigString(d, 100_000), P, { joinNext: true })
+        wb.beginTextBox()
+      })
+      // Each level held a join of maxOutputChars characters: about 4 MiB.
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      close(wb, 40, () => wb.endTextBox())
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  expect([r.status, r.blocks]).toEqual(['partial', []])
+})
+it('counts a pending join and the boxes waiting at the story level in the budget of a text box there', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      for (let d = 0; d < 40; d++) {
+        wb.paragraph(bigString(d, 100_000), P, { joinNext: true })
+        wb.beginTextBox()
+      }
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      for (let d = 0; d < 40; d++) wb.endTextBox()
+      expect(() => wb.endStory()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  // The story's own join fits; what the first box holds is past maxOutputChars.
+  expect([r.status, r.blocks.length]).toEqual(['partial', 1])
+})
+it('bounds tables in cells of a story-level text box whose boxes wait in their cells', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      wb.beginTextBox()
+      for (let d = 0; d < 40; d++) {
+        wb.beginTextBox()
+        wide(wb, 60)
+        wb.endTextBox()
+        wb.beginTable()
+        wb.beginRow()
+        wb.beginCell()
+      }
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      for (let d = 0; d < 40; d++) {
+        wb.endCell()
+        wb.endRow()
+        wb.endTable()
+      }
+      wb.endTextBox()
+      expect(() => wb.endStory()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  expect(r.status).toBe('partial')
+})
+it('counts no pending join that has no text yet in the budget of a text box: its text fits whole', () => {
+  for (const inBox of [false, true])
+    for (const join of ['', '\u00ad']) {
+      const r = build(
+        (wb) => {
+          wb.beginStory('footnote')
+          if (inBox) wb.beginTextBox()
+          wb.paragraph(join, P, { joinNext: true })
+          wb.beginTextBox()
+          wb.paragraph('Ünlü kelime', P)
+          wb.endTextBox()
+          if (inBox) wb.endTextBox()
+          wb.endStory()
+        },
+        { limits: { maxOutputChars: 11, maxBlocks: 1 } },
+      )
+      expect([r.status, r.text]).toEqual(['ok', 'Ünlü kelime'])
+    }
+})
+describe('keeps the text box paragraph that reports a cut (spec §9)', () => {
+  const truncated = (limit: string) => [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit })]
+  /** build, where `fn` must end with StopReading: the call that adds the paragraph past the limit throws it. */
+  const stops = (fn: (wb: WordprocBuilder) => void, opts: ExtractOptions) =>
+    build((wb) => expect(() => fn(wb)).toThrow(StopReading), opts)
+  const box = (wb: WordprocBuilder, ...texts: string[]) => {
+    wb.beginTextBox()
+    for (const t of texts) wb.paragraph(t, P)
+    wb.endTextBox()
+  }
+  it('one paragraph past maxBlocks, with an empty anchor or none', () => {
+    for (const anchor of [true, false]) {
+      const r = stops(
+        (wb) => {
+          wb.beginStory('body')
+          box(wb, 'x0', 'x1', 'x2', 'x3')
+          if (anchor) wb.paragraph('', P)
+          wb.endStory()
+        },
+        { limits: { maxBlocks: 3 } },
+      )
+      expect([r.status, r.text, r.warnings]).toEqual(['partial', 'x0\n\nx1\n\nx2', truncated('maxBlocks')])
+    }
+  })
+  it('with maxBlocks 0', () => {
+    const r = stops(
+      (wb) => {
+        wb.beginStory('body')
+        box(wb, 'x')
+        wb.endStory()
+      },
+      { limits: { maxBlocks: 0 } },
+    )
+    expect([r.status, r.blocks, r.warnings]).toEqual(['partial', [], truncated('maxBlocks')])
+  })
+  it('one paragraph past maxOutputChars, as the first block of the output', () => {
+    const r = stops(
+      (wb) => {
+        wb.beginStory('body')
+        box(wb, 'abcd', 'e')
+        wb.paragraph('', P)
+        wb.endStory()
+      },
+      { limits: { maxOutputChars: 5 } },
+    )
+    expect([r.status, r.text, r.warnings]).toEqual(['partial', 'abcd', truncated('maxOutputChars')])
+  })
+  it('one paragraph past maxOutputChars after the pending join that anchors it', () => {
+    const r = stops(
+      (wb) => {
+        wb.beginStory('body')
+        wb.paragraph('abcd', P, { joinNext: true })
+        box(wb, 'e')
+        wb.paragraph('', P)
+        wb.endStory()
+      },
+      { limits: { maxOutputChars: 4 } },
+    )
+    expect([r.status, r.text, r.warnings]).toEqual(['partial', 'abcd', truncated('maxOutputChars')])
+  })
+  it('when nested boxes are let go of at their anchor', () => {
+    const r = stops(
+      (wb) => {
+        wb.beginStory('body')
+        wb.beginTextBox()
+        box(wb, 'in0', 'in1', 'in2')
+        wb.paragraph('a', P)
+        wb.endTextBox()
+        wb.paragraph('', P)
+        wb.endStory()
+      },
+      { limits: { maxBlocks: 3 } },
+    )
+    expect([r.status, r.text, r.warnings]).toEqual(['partial', 'a\n\nin0\n\nin1', truncated('maxBlocks')])
+  })
+  it('one paragraph past maxOutputChars when nested boxes are placed at an empty anchor', () => {
+    const r = stops(
+      (wb) => {
+        wb.beginStory('body')
+        wb.beginTextBox()
+        box(wb, 'abcd', 'e')
+        wb.paragraph('', P)
+        wb.endTextBox()
+        wb.paragraph('', P)
+        wb.endStory()
+      },
+      { limits: { maxOutputChars: 5 } },
+    )
+    expect([r.status, r.text, r.warnings]).toEqual(['partial', 'abcd', truncated('maxOutputChars')])
+  })
+})
+it('outputs whole a document whose limits are just what it needs, and reports any limit below (2,000 programs)', () => {
+  // A seeded generator of nested paragraphs, joins, text boxes and tables in body and footnote stories (a header or
+  // footer story taken back as a repeat gives its share back only at its end).
+  let seed = 7
+  const next = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 2147483648
+  }
+  const pick = <T>(a: readonly T[]): T => a[Math.floor(next() * a.length)] as T
+  const texts = ['', ' ', '­', 'a', 'b c', 'x\ny', 'Ünlü kelime', '|', 'aa\n\nbb']
+  type Call = (wb: WordprocBuilder) => void
+  const flow = (calls: Call[], depth: number, n: number): void => {
+    for (let i = 0; i < n; i++) {
+      const c = next()
+      if (c < 0.55 || depth >= 3) {
+        const text = pick(texts)
+        const joinNext = next() < 0.25
+        calls.push((wb) => wb.paragraph(text, P, { joinNext }))
+      } else if (c < 0.8) {
+        calls.push((wb) => wb.beginTable())
+        for (let row = Math.floor(next() * 3); row > 0; row--) {
+          calls.push((wb) => wb.beginRow())
+          for (let cell = 1 + Math.floor(next() * 3); cell > 0; cell--) {
+            calls.push((wb) => wb.beginCell())
+            flow(calls, depth + 1, Math.floor(next() * 3))
+            calls.push((wb) => wb.endCell())
+          }
+          calls.push((wb) => wb.endRow())
+        }
+        calls.push((wb) => wb.endTable())
+      } else {
+        calls.push((wb) => wb.beginTextBox())
+        flow(calls, depth + 1, Math.floor(next() * 4))
+        calls.push((wb) => wb.endTextBox())
+      }
+    }
+  }
+  const run = (calls: Call[], opts: ExtractOptions = {}) =>
+    build((wb) => {
+      try {
+        for (const call of calls) call(wb)
+      } catch (e) {
+        if (!(e instanceof StopReading)) throw e
+      }
+    }, opts)
+  let checked = 0
+  for (let p = 0; p < 2000; p++) {
+    const calls: Call[] = []
+    for (let s = 1 + Math.floor(next() * 2); s > 0; s--) {
+      const part = pick(['body', 'footnote'] as const)
+      calls.push((wb) => wb.beginStory(part))
+      flow(calls, 0, 1 + Math.floor(next() * 5))
+      calls.push((wb) => wb.endStory())
+    }
+    const full = run(calls)
+    if (full.status !== 'ok' || full.blocks.length === 0) continue
+    checked++
+    const chars = full.text.length
+    const blocks = full.blocks.length
+    const exact = run(calls, { limits: { maxOutputChars: chars, maxBlocks: blocks } })
+    expect([exact.status, exact.text]).toEqual(['ok', full.text])
+    // Any limit below what it needs cuts it, and the cut is reported.
+    expect(run(calls, { limits: { maxOutputChars: Math.floor(next() * chars) } }).status).toBe('partial')
+    expect(run(calls, { limits: { maxBlocks: Math.floor(next() * blocks) } }).status).toBe('partial')
+  }
+  expect(checked).toBeGreaterThan(1000)
+})

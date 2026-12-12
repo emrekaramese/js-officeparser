@@ -103,7 +103,10 @@ interface StoryFlow extends FlowState {
 /** A text box whose text ends up at the story level (it is there, or in such a box): its paragraphs become blocks. */
 interface BoxFlow extends FlowState {
   readonly type: 'box'
-  /** The cost and the number of the paragraphs held before this box's own (see the class). */
+  /**
+   * The cost and the number of what comes before this box's own paragraphs in the output (see the class): the
+   * paragraphs held around it, a pending join and the boxes waiting before it, when it began.
+   */
   readonly before: number
   readonly beforeCount: number
   readonly held: Segment
@@ -116,7 +119,10 @@ interface CellFlow extends FlowState {
   readonly type: 'cell'
   /** The grid positions the cell spans (beginCell's `columns`). */
   readonly columns: number
-  /** The output length of the text before the cell's in its story-level table (see the class). */
+  /**
+   * The output length of the text known, when it began, in the row or paragraph its text ends up in (see the class):
+   * #known of the table it is in.
+   */
   readonly before: number
   readonly content: Lines
   readonly waiting: Lines[]
@@ -152,7 +158,7 @@ interface FlatTable {
   readonly type: 'flat'
   /** knownColumns of beginTable's `columns`: spans are capped to it as in TableGrid (spanAt). */
   readonly columns: number | undefined
-  /** As CellFlow.before: the size of what comes before the table's text (#precede of its flow). */
+  /** As CellFlow.before: #known of the flow it is in when it began. */
   readonly before: number
   /** Its text so far; its TextKind is that of the flow it is in. */
   readonly text: TextBuffer
@@ -216,15 +222,25 @@ interface Heading {
  *   the stack when it is added.
  *
  * What is held is bounded by the output limits together, not per container (spec §5.2, §9): each new cell, flattened
- * table, join or text box gets as room what limits.maxOutputChars leaves after what is known to come before its text
- * where that text ends up (`before`; a lower bound), and its TextBuffer holds no more than that room and one more
- * character, so a cut is still reported (the row or block that holds it cannot be output). For a story-level table
- * that is the text of the cells ended so far, of the open cells and flattened tables around it, and of the boxes held
- * there before it. At the story level each paragraph a box holds costs its length plus the block separator and counts
- * as one block: it is not held when the paragraphs held before it (not those waiting in its own box, which come after
- * it) already cost more than maxOutputChars or are maxBlocks; when boxes are placed after an anchor, their paragraphs
- * past those bounds are let go from the end. A paragraph with no text is not held there, as it adds nothing. A box in
- * a cell is held like the cell's text, in one TextBuffer: its paragraphs with no text are line breaks.
+ * table, join or text box gets as room what limits.maxOutputChars leaves after the text known so far that the output
+ * must also hold for its text to be shown (`before`), and its TextBuffer holds no more than that room and one more
+ * character, so a cut is still reported (the row or block that holds it cannot be output). `before` is a lower bound:
+ * counting text the output may not hold would cut text that then fits, and the output would show it cut with no
+ * warning.
+ *
+ * - A block is added whole or not at all, and so is each row of a table block (its rows that fit are added). A cell's
+ *   text ends up in such a row, or in a paragraph of a story-level box (a flattened table); so in a cell, or a table or
+ *   box in one, all the text known so far in that row or paragraph counts, whatever its order: the cells ended before
+ *   (in a story-level table, those of the earlier rows too), the text of the open cells and flattened tables around
+ *   it, the boxes waiting in those cells and their pending joins, and what the story-level box holds before it.
+ * - At the story level and in a text box there, whose paragraphs are blocks of their own, what comes before it in the
+ *   output counts: the paragraphs held before it, a pending join that has text, the boxes waiting before it. Each
+ *   costs its length plus the block separator and counts as one block. A paragraph is held unless what comes before
+ *   it (not the boxes waiting in its own box, which come after it) costs more than maxOutputChars and one separator
+ *   (the first block of the output has none) or is more than maxBlocks blocks: the paragraph that reports a cut is
+ *   kept, as TextBuffer keeps the character that does. When boxes are placed after an anchor, their paragraphs past
+ *   those bounds are let go from the end. A paragraph with no text is not held there, as it adds nothing.
+ * - A box in a cell is held like the cell's text, in one TextBuffer: its paragraphs with no text are line breaks.
  *
  * - A header or footer story whose text (its normalized block texts, tables included, joined with '\n\n') equals that
  *   of an earlier kept story of the same part is taken back (ResultBuilder.mark/rollback), its hidden counts included.
@@ -297,7 +313,7 @@ export class WordprocBuilder {
       join.text.append(text)
       if (flags?.joinNext !== true) this.#flush(flow)
     } else if (flags?.joinNext === true) {
-      const held = new TextBuffer(this.#room(this.#precede(flow)), textKind(flow))
+      const held = new TextBuffer(this.#room(this.#known(flow)), textKind(flow))
       held.append(text)
       flow.join = { kind, text: held }
     } else {
@@ -318,7 +334,7 @@ export class WordprocBuilder {
       this.#frames.push({ type: 'grid', grid, row: false, held: 0 })
       return
     }
-    const before = this.#precede(flow)
+    const before = this.#known(flow)
     this.#frames.push({
       type: 'flat',
       columns: knownColumns(columns),
@@ -415,13 +431,17 @@ export class WordprocBuilder {
 
   beginTextBox(): void {
     const flow = this.#flow('beginTextBox')
-    // The box's paragraphs come after those already waiting in `flow`.
-    const before = this.#precede(flow) + flow.waitingSize
     if (flow.type === 'story' || flow.type === 'box') {
-      const beforeCount = (flow.type === 'box' ? flow.beforeCount + flow.held.count : 0) + flow.waitingCount
+      // The box's paragraphs come after the boxes already waiting in `flow`, and after its pending join (the paragraph
+      // that anchors them) once that has text: one with none may add no block, and `before` must stay a lower bound.
+      const length = flow.join?.text.length ?? 0
+      const join = length > 0 ? 1 : 0
+      const before = this.#known(flow) + flow.waitingSize + join * (length + BLOCK_SEPARATOR)
+      const beforeCount = (flow.type === 'box' ? flow.beforeCount + flow.held.count : 0) + flow.waitingCount + join
       const held = segment()
       this.#frames.push({ type: 'box', before, beforeCount, held, waiting: [], waitingCount: 0, ...flowState() })
     } else {
+      const before = this.#known(flow)
       this.#frames.push({ type: 'cell-box', before, content: lines(this.#room(before)), waiting: [], ...flowState() })
     }
   }
@@ -485,14 +505,15 @@ export class WordprocBuilder {
   }
 
   /**
-   * The size of what is known to come before the next paragraph of `flow` where its text ends up (see the class): at
-   * the story level nothing that is held; in a story-level box, the cost of the paragraphs held before it; in a cell
-   * or a box in one, the output length of the text before it in its story-level table.
+   * The size of the text known so far that the output must also hold for the next paragraph or table of `flow` to be
+   * shown (see the class): at the story level nothing that is held; in a story-level box, what it holds (what comes
+   * before); in a cell or a box in one, all the text known in the row or paragraph it ends up in, its own text, its
+   * pending join and the boxes waiting in it included.
    */
-  #precede(flow: Flow): number {
+  #known(flow: Flow): number {
     if (flow.type === 'story') return 0
     if (flow.type === 'box') return flow.before + flow.held.cost
-    return flow.before + flow.content.text.length
+    return flow.before + flow.content.text.length + flow.waitingSize + (flow.join?.text.length ?? 0)
   }
 
   /** Ends `flow`: adds its pending join, then places the text boxes whose anchor never came at its end. */
@@ -545,10 +566,10 @@ export class WordprocBuilder {
     }
   }
 
-  /** Holds one paragraph in a story-level `box`, unless no output could show it (see the class). */
+  /** Holds one paragraph in a story-level `box`, unless no output could show it or report its cut (see the class). */
   #hold(box: BoxFlow, kind: ParaKind, text: string): void {
     const before = box.before + box.held.cost
-    if (before > this.#maxChars || box.beforeCount + box.held.count >= this.#maxBlocks) return
+    if (before > this.#maxChars + BLOCK_SEPARATOR || box.beforeCount + box.held.count > this.#maxBlocks) return
     const buffer = new TextBuffer(this.#room(before), 'block')
     buffer.append(text)
     const length = buffer.length
@@ -573,7 +594,8 @@ export class WordprocBuilder {
     }
     while (count > 0) {
       const tail = box.held.tail as Node
-      if (before + cost - tail.cost <= this.#maxChars && beforeCount + count - 1 < this.#maxBlocks) return
+      if (before + cost - tail.cost <= this.#maxChars + BLOCK_SEPARATOR && beforeCount + count - 1 <= this.#maxBlocks)
+        return
       pop(box.held)
       cost -= tail.cost
       count--
