@@ -82,6 +82,12 @@ it('partial wins over empty; warnings dedupe with counts', () => {
   expect(r.status).toBe('partial')
   expect(r.warnings.find((w) => w.kind === 'chart')?.count).toBe(2)
 })
+it('exposes the resolved output limits', () => {
+  expect(builder({ limits: { maxOutputChars: 7, maxCells: 3 } }).limits).toMatchObject({
+    maxOutputChars: 7,
+    maxCells: 3,
+  })
+})
 it('caps path elements at 200 chars', () => {
   const b = builder()
   b.add({ kind: 'paragraph', text: 'x', path: ['y'.repeat(300)], source: src })

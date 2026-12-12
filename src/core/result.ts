@@ -210,6 +210,11 @@ export class ResultBuilder implements BlockSink {
     return this.#stopped
   }
 
+  /** The output limits (opts.limits), for readers that hold text before they add it (WordprocBuilder's joins). */
+  get limits(): Readonly<Limits> {
+    return this.#limits
+  }
+
   add(block: TextBlock): AddResult {
     if (this.#stopped) return 'stopped'
     const made = this.#admit(block)
