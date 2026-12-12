@@ -148,6 +148,14 @@ it('keeps the elements and attributes of the Word 2010 and VML namespaces that m
     '+p:a[,,,,] +p:b[1,2,3,4,5] +w14:c[,,,,] a +wps:c[,,,,] b +wpg:c[,,,,] c +v:c[,,,,] d +o:c[,,,,] e',
   )
 })
+it('a first Choice whose only text is in a VML element that mc:Ignorable names wins over its Fallback', async () => {
+  const V = 'xmlns:v="urn:schemas-microsoft-com:vml"'
+  expect(
+    await run(
+      `<p:a ${P} ${MC} ${V} mc:Ignorable="v"><mc:AlternateContent><mc:Choice><v:x>t</v:x></mc:Choice><mc:Fallback>f</mc:Fallback></mc:AlternateContent></p:a>`,
+    ),
+  ).toBe('+p:a +v:x "t" -x -a')
+})
 
 describe('namespace table', () => {
   it('maps Transitional and Strict URIs to one key and leaves unknown URIs as they are', () => {

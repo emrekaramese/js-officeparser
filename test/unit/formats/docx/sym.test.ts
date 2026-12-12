@@ -14,8 +14,8 @@ it.each([
   ['Symbol', 'F0B8', '÷'],
   ['Symbol', 'F0AE', '→'],
   ['Symbol', 'F0B0', '°'],
-  ['Symbol', 'F057', 'Ω'],
-  ['Symbol', 'F06D', 'μ'], // Greek, not the Ohm and micro signs
+  ['Symbol', 'F057', '\u03A9'],
+  ['Symbol', 'F06D', '\u03BC'], // Greek, not the Ohm and micro signs
   ['Symbol', 'F020', ' '],
   ['Wingdings', 'F0A8', '☐'],
   ['Wingdings', 'F0FD', '☒'],
@@ -44,10 +44,10 @@ it('maps the 160 Adobe Symbol codes whose Unicode value is outside the Private U
   const chars = Array.from({ length: 0xe0 }, (_, i) => symbolChar('Symbol', (0xf020 + i).toString(16)))
   const mapped = chars.filter((c) => c !== '')
   expect(mapped).toHaveLength(160)
-  expect(mapped.every((c) => c.length === 1 && !(c >= '' && c <= ''))).toBe(true)
+  expect(mapped.every((c) => c.length === 1 && !(c >= '\uE000' && c <= '\uF8FF'))).toBe(true)
 })
 it('keeps the angle brackets U+2329 and U+232A, which Unicode normalization would turn into U+3008 and U+3009', () => {
-  expect([symbolChar('Symbol', 'F0E1'), symbolChar('Symbol', 'F0F1')]).toEqual(['〈', '〉'])
+  expect([symbolChar('Symbol', 'F0E1'), symbolChar('Symbol', 'F0F1')]).toEqual(['\u2329', '\u232A'])
 })
 
 describe('choices the rules leave open', () => {
@@ -60,7 +60,7 @@ describe('choices the rules leave open', () => {
   })
   it('takes the code with the white space xsd:hexBinary collapses around it, and nothing else', () => {
     expect([symbolChar('Symbol', ' F061\t'), symbolChar('Arial', '\r\n0041 ')]).toEqual(['α', 'A'])
-    expect([symbolChar('Arial', '00 41'), symbolChar('Arial', ' 0041'), symbolChar('Arial', '+41')]).toEqual([
+    expect([symbolChar('Arial', '00 41'), symbolChar('Arial', '\u00A00041'), symbolChar('Arial', '+41')]).toEqual([
       '',
       '',
       '',
@@ -80,7 +80,7 @@ describe('choices the rules leave open', () => {
   })
   it('a Symbol code the mapping file gives two values takes the smallest, except those the rules name', () => {
     // 0xA4: U+2044 FRACTION SLASH and U+2215 DIVISION SLASH.
-    expect(symbolChar('Symbol', 'F0A4')).toBe('⁄')
+    expect(symbolChar('Symbol', 'F0A4')).toBe('\u2044')
   })
   it('the Wingdings checkboxes also come from their low-byte codes; other Wingdings codes give nothing', () => {
     expect([symbolChar('Wingdings', '00FC'), symbolChar('Wingdings', '00A8'), symbolChar('Wingdings', '01FC')]).toEqual(
@@ -93,7 +93,7 @@ describe('choices the rules leave open', () => {
   it('another font gives the code itself: C1 controls, noncharacters and the highest code point included', () => {
     expect([symbolChar('Arial', '007F'), symbolChar('Arial', 'FFFF'), symbolChar('Arial', '10FFFF')]).toEqual([
       '\u007F',
-      '￿',
+      '\uFFFF',
       '\u{10FFFF}',
     ])
     expect([

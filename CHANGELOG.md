@@ -20,8 +20,8 @@
   gives `CORRUPT` and any other part `PART_SKIPPED`.
 - Elements and attributes in the Word 2010 (`w14`, `wps`, `wpg`) and VML (`v`, `o`) namespaces are no longer skipped
   when `mc:Ignorable` names those namespaces. In a PPTX file, text inside such an element in a text body or an
-  equation is read; PowerPoint writes none there. A root element in these namespaces is named with its prefix in
-  `CORRUPT` and `PART_SKIPPED` messages, for example `<v:shape>`.
+  equation is read; PowerPoint writes none there. A root element in these namespaces is named by its namespace key,
+  for example `<v:shape>`, instead of its URI in `CORRUPT` and `PART_SKIPPED` messages.
 - Leading whitespace in a document property no longer counts towards the 65,536-character limit of a metadata field.
 - The warning about more than 1,000 skipped parts writes the number as "1,000".
 
