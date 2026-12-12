@@ -1,8 +1,11 @@
+import { EDGE_LIMITS } from '../../../src/api/limits.ts'
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { readDocx } from '../../../src/formats/docx/read.ts'
 import { cfb } from '../../helpers/cfb.ts'
 import { asFailure, asSuccess, concat, enc, utf16le } from '../../helpers/common.ts'
 import { buildDocx, DOCX_REL, type DocxRel, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
+import { MiB, retainedBytes } from '../../helpers/heap.ts'
+import { SMARTART_REL_ID } from '../../helpers/pptx.ts'
 import { extractWith, readDocument } from '../../helpers/read.ts'
 import { zip } from '../../helpers/zip.ts'
 
@@ -380,19 +383,6 @@ describe('what plays where', () => {
       2,
       ['altchunk'],
     ])
-    // A hidden chunk whose recording was cut stops the output all the same: its hidden count is incomplete.
-    const cut = await read(
-      {
-        body: w.para('önce') + hiddenBox('<w:altChunk r:id="rIdC"/>') + w.para('sonra'),
-        ...chunk('a.txt', 'text/plain', 'a'.repeat(200)),
-      },
-      { limits: { maxOutputChars: 100 } },
-    )
-    expect([cut.text, cut.hidden, cut.warnings]).toEqual([
-      'önce',
-      expect.objectContaining({ paragraphs: 1, complete: false }),
-      [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' })],
-    ])
   })
   it('the hidden text of an embedded document counts when its chunk plays', async () => {
     const inner = buildDocx({ body: w.p(w.r('gizli', '<w:vanish/>')) + w.para('görünür') })
@@ -417,6 +407,40 @@ describe('what plays where', () => {
     const inner = buildDocx({ body: w.para('iç', '<w:rPr><w:vanish/></w:rPr>') })
     const r = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, inner)))
     expect(r.blocks.map((b) => b.text)).toEqual(['Dış', 'önce', 'içsonra'])
+  })
+  it('reads the SmartArt of an embedded document as the outer document reads its own', async () => {
+    const frame = `<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="${SMARTART_REL_ID.dm}"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+    const inner = buildDocx({
+      body: w.p(w.r('Şema') + frame),
+      smartArt: {
+        data: [{ type: 'doc' }, { text: 'veri' }],
+        cxn: [{ src: 0, dest: 1 }],
+        drawing: ['Adım 1', 'Adım 2'],
+      },
+    })
+    const r = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, inner)))
+    expect([r.blocks.map((b) => b.text), r.warnings]).toEqual([
+      ['Dış', 'önce', 'Şema', 'Adım 1', 'Adım 2', 'sonra'],
+      [],
+    ])
+    // A diagram part of it that cannot be read is skipped as readSmartArt skips it, named as the embedded document
+    // names it; the rest of the chunk is read.
+    const broken = buildDocx({ body: w.p(w.r('Şema') + frame), smartArt: { rawData: '<dgm:dataModel' } })
+    const b = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, broken)))
+    expect([b.text, b.warnings]).toEqual([
+      'Dış\n\nönce\n\nŞema\n\nsonra',
+      [expect.objectContaining({ code: 'PART_SKIPPED', part: 'word/diagrams/data1.xml' })],
+    ])
+  })
+  it('an embedded document is read no further than its recording: a limit its rest would pass does not fail', async () => {
+    const deep = `${'<w:customXml>'.repeat(600)}${'</w:customXml>'.repeat(600)}`
+    const inner = buildDocx({ body: w.para('x'.repeat(150)) + deep })
+    const r = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, inner)), { limits: { maxOutputChars: 100 } })
+    expect([r.status, r.text, r.warnings]).toEqual([
+      'partial',
+      'Dış\n\nönce',
+      [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' })],
+    ])
   })
   it('the warnings of an embedded document name the first-level part', async () => {
     const chart =
@@ -460,6 +484,181 @@ describe('what plays where', () => {
       overrides: { 'word/a.txt': 'text/plain' },
     })
     expect(r.blocks.map((b) => `${b.source.part}:${b.text}`)).toEqual(['body:x', 'body:bir kez', 'header:Üst'])
+  })
+})
+
+describe('a cut chunk keeps what precedes it', () => {
+  // Under maxOutputChars 100 the recording of this chunk is 'bir', 'iki' and the first 101 x's: it is cut there.
+  const cutChunk = chunk('a.txt', 'text/plain', `bir\niki\n${'x'.repeat(200)}`)
+  const box = (inner: string, hidden = false) =>
+    `<w:r>${hidden ? '<w:rPr><w:vanish/></w:rPr>' : ''}<w:pict><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+  const limits = { maxOutputChars: 100 }
+  const truncated = [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' })]
+
+  it('in a cell: the rows before it and the cells before it in its row are kept, nothing after it', async () => {
+    const table = w.tbl(
+      w.tr(w.tc(w.para('A1')) + w.tc(w.para('B1'))) +
+        w.tr(w.tc(`${w.para('A2')}<w:altChunk r:id="rIdC"/>${w.para('A2 sonra')}`) + w.tc(w.para('B2'))) +
+        w.tr(w.tc(w.para('A3')) + w.tc(w.para('B3'))),
+      2,
+    )
+    const fits = await read(
+      { body: w.para('önce') + table + w.para('sonra'), ...chunk('a.txt', 'text/plain', 'l1\nl2\nl3\nl4\nl5') },
+      // The recording holds three blocks, l1 to l3, and is cut at the fourth: the row it is in fits the output.
+      { limits: { maxBlocks: 3 } },
+    )
+    expect([fits.status, fits.blocks.map((b) => (b.kind === 'table' ? b.rows : b.text)), fits.warnings]).toEqual([
+      'partial',
+      [
+        'önce',
+        [
+          ['A1', 'B1'],
+          // B2 is not read: its position is null.
+          ['A2\nl1\nl2\nl3\nl4', null],
+        ],
+      ],
+      [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxBlocks' })],
+    ])
+    // A cut row that does not fit is dropped by the output, which stops there: the rows before it stay.
+    const r = await read({ body: w.para('önce') + table + w.para('sonra'), ...cutChunk }, { limits })
+    expect([r.text, r.warnings]).toEqual(['önce\n\nA1 | B1', truncated])
+  })
+  /**
+   * A chunk in quiet content, which never plays, spends 55 of the 60 characters first (decision 140): the recording of
+   * a.txt is then 'bir' and 'iki', cut there. It fits the output, so what the reader writes after it would show.
+   */
+  const spent = (body: string): DocxSpec => ({
+    body: `<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:altChunk r:id="rIdQ"/></w:sdtContent></w:sdt>${body}`,
+    rels: [
+      { id: 'rIdQ', type: DOCX_REL.aFChunk, target: 'q.txt' },
+      { id: 'rIdC', type: DOCX_REL.aFChunk, target: 'a.txt' },
+      { id: 'rIdH', type: DOCX_REL.aFChunk, target: 'h.html' },
+    ],
+    parts: { 'word/q.txt': 'q'.repeat(55), 'word/a.txt': 'bir\niki\nüç', 'word/h.html': '<p>x</p>' },
+    overrides: { 'word/q.txt': 'text/plain', 'word/a.txt': 'text/plain', 'word/h.html': 'text/html' },
+  })
+  const fitting = { maxOutputChars: 60 }
+  it('in a text box: its anchor, all its text, and the box up to the cut are kept; later boxes are not', async () => {
+    const anchor = w.p(
+      box(`${w.para('kutu1')}<w:altChunk r:id="rIdC"/>${w.para('kutu1 sonra')}`) +
+        w.r('çapa') +
+        box(w.para('kutu2')) +
+        w.r('son'),
+    )
+    const r = await read(spent(w.para('önce') + anchor + w.para('sonra')), { limits: fitting })
+    expect([r.blocks.map((b) => b.text), r.warnings]).toEqual([['önce', 'çapason', 'kutu1', 'bir', 'iki'], truncated])
+    // A cut recording that does not fit the output stops it where it does not: the anchor and the box before it stay.
+    const long = await read({ body: w.para('önce') + anchor + w.para('sonra'), ...cutChunk }, { limits })
+    expect([long.blocks.map((b) => b.text), long.warnings]).toEqual([
+      ['önce', 'çapason', 'kutu1', 'bir', 'iki'],
+      truncated,
+    ])
+    // After the cut the anchor's runs and equations are read; no paragraph, table, text box (even one written
+    // directly in a run), altChunk or element of another namespace (a chart) in it.
+    const chart =
+      '<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic></wp:inline></w:drawing></w:r>'
+    const rest = w.p(
+      box('<w:altChunk r:id="rIdC"/>') +
+        w.r('çapa') +
+        `<w:r><w:txbxContent>${w.para('kutu3')}</w:txbxContent></w:r>` +
+        w.para('iç') +
+        w.tbl(w.tr(w.tc(w.para('hücre'))), 1) +
+        '<w:altChunk r:id="rIdH"/>' +
+        chart +
+        w.r('son') +
+        '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>',
+    )
+    const after = await read(spent(w.para('önce') + rest + w.para('sonra')), { limits: fitting })
+    expect([after.blocks.map((b) => b.text), after.warnings]).toEqual([['önce', 'çapasonx', 'bir', 'iki'], truncated])
+  })
+  it('in a hidden text box: the same, hidden; counted either way, written with include.hidden', async () => {
+    const spec = {
+      body: w.para('önce') + w.p(box('<w:altChunk r:id="rIdC"/>', true) + w.r('çapa')) + w.para('sonra'),
+      ...cutChunk,
+    }
+    const off = await read(spec, { limits })
+    expect([off.blocks.map((b) => b.text), off.hidden, off.warnings]).toEqual([
+      ['önce', 'çapa'],
+      expect.objectContaining({ paragraphs: 3, complete: false }),
+      truncated,
+    ])
+    const on = await read(spec, { limits, include: { hidden: true } })
+    expect([on.blocks.map((b) => b.text), on.hidden, on.warnings]).toEqual([
+      ['önce', 'çapa', 'bir', 'iki'],
+      expect.objectContaining({ paragraphs: 3, complete: false }),
+      truncated,
+    ])
+  })
+  it('in a paragraph: the chunk plays before it, so the paragraph is not written', async () => {
+    const r = await read(spent(w.para('önce') + w.p(`${w.r('a')}<w:altChunk r:id="rIdC"/>${w.r('b')}`) + w.para('z')), {
+      limits: fitting,
+    })
+    expect([r.text, r.warnings]).toEqual(['önce\n\nbir\n\niki', truncated])
+  })
+  it('at the story level: the output stops after it at once', async () => {
+    const r = await read(outer(cutChunk), { limits })
+    expect([r.text, r.warnings]).toEqual(['Dış\n\nönce\n\nbir\n\niki', truncated])
+  })
+})
+
+describe('what the recordings hold, under EDGE_LIMITS (spec §5.2)', () => {
+  /**
+   * The most memory retained after a full garbage collection while the document `bytes` is read (sampled at every
+   * fourth check of the signal, which the reader makes per chunk, and once the result is returned), as
+   * test/e2e/pptx-regressions.test.ts measures it: what the reading held at once, without the garbage a collection
+   * frees (the peak in use after any collection also sees that, and varies from run to run by more than it measures).
+   */
+  const held = async (bytes: Uint8Array): Promise<number> => {
+    let checks = 0
+    let most = 0
+    const base = retainedBytes()
+    const signal = {
+      reason: undefined,
+      addEventListener() {},
+      removeEventListener() {},
+      get aborted() {
+        if (++checks % 4 === 0) most = Math.max(most, retainedBytes() - base)
+        return false
+      },
+    }
+    const r = asSuccess(
+      await extractWith({ docx: readDocx }, bytes, { limits: EDGE_LIMITS, signal: signal as unknown as AbortSignal }),
+    )
+    most = Math.max(most, retainedBytes() - base)
+    // The result stays reachable to here, so that freeing it does not hide what the reading held.
+    expect(r.status).not.toBe('error')
+    return most
+  }
+  /**
+   * What reading `direct` holds through an altChunk, and placed directly in the body: the first is at most twice the
+   * second and SMALL. Before the recordings were compact (Task 16, fix round 1), the peaks were 127 MB against 8 MB
+   * (400k empty cells) and 140 MB against 18 MB (450k one-character paragraphs).
+   */
+  const SMALL = 8 * MiB
+  const compare = async (direct: DocxSpec): Promise<{ chunk: number; body: number }> => {
+    const bytes = buildDocx(direct)
+    const chunked = buildDocx({
+      body: `${w.para('önce')}<w:altChunk r:id="rIdC"/>${w.para('sonra')}`,
+      ...chunk('c.docx', DOCX_PACKAGE, bytes),
+    })
+    return { body: await held(bytes), chunk: await held(chunked) }
+  }
+  const P = '<w:p><w:r><w:t>a</w:t></w:r></w:p>'
+
+  it('400k empty cells', async () => {
+    const { chunk, body } = await compare({
+      body: w.tbl(w.tr(w.tc('').repeat(1000)).repeat(400), 1000) + w.para('son'),
+    })
+    expect(chunk).toBeLessThanOrEqual(2 * body + SMALL)
+  })
+  it('450k one-character paragraphs', async () => {
+    const { chunk, body } = await compare({ body: P.repeat(450_000) })
+    expect(chunk).toBeLessThanOrEqual(2 * body + SMALL)
+  })
+  it('450k one-character paragraphs in one cell: no more than maxBlocks of them are recorded', async () => {
+    // Directly, a cell's paragraphs are joined into its bounded text (2 MiB here); recorded, each is an event.
+    const { chunk, body } = await compare({ body: w.tbl(w.tr(w.tc(P.repeat(450_000))), 1) })
+    expect(chunk).toBeLessThanOrEqual(2 * body + SMALL)
   })
 })
 

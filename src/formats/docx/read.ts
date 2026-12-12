@@ -7,9 +7,9 @@ import { partKey, relsPartFor } from '../../opc/part-name'
 import type { Relationship } from '../../opc/rels'
 import type { RecordBudget } from '../../xml/recorder'
 import { clip } from '../../xml/tokenizer'
-import { readSmartArt } from '../drawingml/smartart'
 import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
 import { readChunks } from './altchunk'
+import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
 import { type SectionRef, type StoryEnv, StoryReader } from './story'
 import { readStyles, StyleSheet } from './styles'
@@ -66,7 +66,7 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
     out,
     sink: new WordprocBuilder(out),
     seen: new Set([partKey(mainPart)]),
-    budget: { chars: maxChars, events: maxBlocks + maxCells, entries: pkg.zip.entries.length },
+    budget: { chars: maxChars, events: maxBlocks + maxCells, blocks: maxBlocks, entries: pkg.zip.entries.length },
     env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
   }
   const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels))
@@ -189,28 +189,6 @@ async function readStoryPart(doc: Reading, part: string, story: StoryPart, root:
     }
     sink.endStory()
   })
-}
-
-/**
- * The texts of the SmartArt diagrams of the story part `part` (DOCX-36), read before the part is parsed, by the Id of
- * each internal `diagramData` relationship of `rels` (the part's relationships; of an Id written twice, the first, as
- * OpcPackage.rel finds): what readSmartArt gives for it. `seen` holds the parts read so far in the document: each is
- * read once, so a second relationship to a part read gives []. What is held comes from the parts read, so
- * limits.maxTotalBytes bounds it (each diagram's texts are bounded by the output limit too, see readSmartArt); the
- * texts are normalized strings, which own their memory. Errors pass as readSmartArt passes them.
- */
-async function readDiagrams(
-  pkg: OpcPackage,
-  part: string,
-  rels: readonly Relationship[],
-  out: ResultBuilder,
-  seen: Set<string>,
-): Promise<Map<string, readonly string[]>> {
-  const diagrams = new Map<string, readonly string[]>()
-  for (const rel of rels)
-    if (!rel.external && rel.kind === 'diagramData' && !diagrams.has(rel.id))
-      diagrams.set(rel.id, await readSmartArt(pkg, part, rel.id, out, seen))
-  return diagrams
 }
 
 /**

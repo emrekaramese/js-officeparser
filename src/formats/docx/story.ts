@@ -83,7 +83,10 @@ const REFERENCE_TYPES: ReadonlyMap<string, SectionRef['type']> = new Map([
   ['even', 'even'],
 ])
 
-/** The element of each notes or comments root that holds one of its stories, its notes or comments (see StoryReader). */
+/** The `w` elements a reader that drains skips in an anchor it still reads (see StoryReader, Draining). */
+const DRAIN_SKIPPED: ReadonlySet<string> = new Set(['p', 'tbl', 'txbxContent', 'altChunk'])
+
+/** The element of each notes or comments root that holds one of its stories: a note or a comment (see StoryReader). */
 const NOTES: ReadonlyMap<string, string> = new Map([
   ['footnotes', 'footnote'],
   ['endnotes', 'endnote'],
@@ -397,10 +400,11 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   the elements that hold the part's stories (DOCX-16): of a `w:document`, its `w:body`; of a `w:hdr` or `w:ftr`, the
  *   root itself; of a `w:footnotes`, `w:endnotes` or `w:comments`, each `w:footnote`, `w:endnote` or `w:comment` child
  *   in order, but for the notes whose `w:type` is `separator`, `continuationSeparator` or `continuationNotice`, as
- *   written, whatever their id (DOCX-19: page layout, see LAYOUT_NOTES). Any other child of a root is skipped. Each such element is read as a story of its own: the fields it
- *   leaves open end with it (FieldStack.reset), and so, for a note or a comment, does what its paragraphs hold in the
- *   sink (a pending join, text boxes waiting for their anchor): one empty plain paragraph at its end places them, and
- *   adds nothing else, so a note never runs into the next. The marks of notes and comments give no text (EXCLUDED).
+ *   written, whatever their id (DOCX-19: page layout, see LAYOUT_NOTES). Any other child of a root is skipped. Each
+ *   such element is read as a story of its own: the fields it leaves open end with it (FieldStack.reset), and so, for a
+ *   note or a comment, does what its paragraphs hold in the sink (a pending join, text boxes waiting for their anchor):
+ *   one empty plain paragraph at its end places them, and adds nothing else, so a note never runs into the next. The
+ *   marks of notes and comments give no text (EXCLUDED).
  * - Sections (DOCX-17): in a body, each `w:sectPr` of a paragraph's own `w:pPr`, wherever the paragraph is, and each
  *   `w:sectPr` child of `w:body`, is a section, numbered from 0 in document order. The `w:headerReference` and
  *   `w:footerReference` children of each are collected in `sections` (SectionRef), in document order, but for one
@@ -467,10 +471,21 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   written (#writes), so in place, into a cell's text in a cell, before the paragraph around it in a paragraph (as a
  *   table there); hidden as content there is (#hiddenAt), then each paragraph that has text is passed with `hidden`,
  *   its text written only with include.hidden (HiddenSink). When the recording was cut and the replay did not stop the
- *   output, `env.stop(cut)` is called. `unsupported` is reported as `altchunk` (#unsupported: where text is written,
- *   unless hidden while include.hidden is off); `skipped` plays nothing. Where text is not written, the first reference
- *   plays nothing, no warning and no stop. With `env.chunks` 'unsupported' (an embedded document), every `w:altChunk`
- *   is reported (#unsupported). In a table outside its cells, as a paragraph there, it is not read.
+ *   output, the reader drains (see Draining), then calls `env.stop(cut)`. `unsupported` is reported as `altchunk`
+ *   (#unsupported: where text is written, unless hidden while include.hidden is off); `skipped` plays nothing. Where
+ *   text is not written, the first reference plays nothing, no warning and no stop. With `env.chunks` 'unsupported' (an
+ *   embedded document), every `w:altChunk` is reported (#unsupported). In a table outside its cells, as a paragraph
+ *   there, it is not read.
+ * - Draining (after a cut altChunk): what precedes the cut in the output is still held, by the sink (the open tables,
+ *   the text boxes waiting for their anchor) and here (the open paragraphs). So the output is stopped only once nothing
+ *   is open: until then nothing more is written and no row, cell, text box or paragraph begins (every element that
+ *   opens is skipped), and the open ones end as their elements do, balanced. The one exception is the anchors of the
+ *   text boxes open at the cut (#drainKeep): an anchor's text comes before its boxes in the output, so its runs, text,
+ *   fields and equations are still read, but no table, paragraph, text box, altChunk or element of another namespace (a
+ *   drawing, SmartArt) in it. The paragraph the cut altChunk is in, if any (it plays before that paragraph), is not
+ *   written. When the last open table, text box and paragraph has ended (at once, when none was open), `env.stop(cut)`
+ *   is called. So the rows and anchored boxes that precede the cut, and the cut recording itself, are kept, and nothing
+ *   that follows the cut is written.
  * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
  *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
  *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through, but for the content
@@ -570,6 +585,13 @@ export class StoryReader implements XmlHandler {
   readonly #played = new Set<string>()
   /** The `r:id` of the altChunks played so far (see #altChunk). */
   readonly #chunksPlayed = new Set<string>()
+  /** The limit a cut altChunk was cut at, while the reader drains before stopping there (see the class). */
+  #drain: OutputLimit | undefined = undefined
+  /**
+   * While draining: the depth of the innermost text box open at the cut (0 when none). The open paragraphs above it
+   * are the anchors whose text is still read (see the class).
+   */
+  #drainKeep = 0
   /** The open fields of the story, or of the innermost open text box: each box has its own (see the class). */
   #fields: FieldStack
   /** Whether the fields around the innermost open text box show text (the boxes around it, the story); true outside. */
@@ -610,6 +632,10 @@ export class StoryReader implements XmlHandler {
     if (this.#storyDepth === 0) {
       if (depth === 2 && w && this.#holdsStory(name.local, attrs)) this.#storyDepth = depth
       else this.#skipDepth = depth
+      return
+    }
+    if (this.#drain !== undefined && !this.#drainReads(name)) {
+      this.#skipDepth = depth
       return
     }
     if (this.#math !== undefined) {
@@ -780,6 +806,7 @@ export class StoryReader implements XmlHandler {
       // A note or comment places what its paragraphs hold in the sink, and that paragraph adds nothing (see the class).
       if (NOTES.has(this.#env.root)) this.#sink.paragraph('', PARAGRAPH)
     }
+    this.#stopWhenDrained()
   }
 
   text(text: string): void {
@@ -801,9 +828,37 @@ export class StoryReader implements XmlHandler {
     return type === undefined || !LAYOUT_NOTES.has(type)
   }
 
-  /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
+  /**
+   * Whether text is written here: not in a `w:sdtContent` whose text is not read, visible to the fields, and while
+   * draining only in an anchor still read (#drainKeep, see the class).
+   */
   #writes(): boolean {
-    return this.#quietDepth === 0 && this.#visible()
+    return this.#quietDepth === 0 && this.#visible() && (this.#drain === undefined || this.#inKeptAnchor())
+  }
+
+  /** While draining: whether the innermost open paragraph is an anchor still read and is what is innermost open. */
+  #inKeptAnchor(): boolean {
+    const paragraph = this.#paragraphs.at(-1)
+    return paragraph !== undefined && paragraph.depth < this.#drainKeep && this.#context() === 'paragraph'
+  }
+
+  /**
+   * While draining: whether the element `name` that opens now is read (see the class): in an equation or a property
+   * container, as what opened it was; in an anchor still read (#inKeptAnchor), unless it is a table, a paragraph, a
+   * text box, an altChunk or of a namespace other than `w` and `m`. Every other is skipped.
+   */
+  #drainReads(name: XmlName): boolean {
+    if (this.#math !== undefined || this.#propDepth !== 0) return true
+    if (!this.#inKeptAnchor()) return false
+    if (name.ns === NS.w) return !DRAIN_SKIPPED.has(name.local)
+    return name.ns === NS.m
+  }
+
+  /** While draining: once no table, text box or paragraph is open, stops the output at the cut (env.stop). */
+  #stopWhenDrained(): void {
+    if (this.#drain === undefined) return
+    if (this.#tables.length === 0 && this.#boxes.length === 0 && this.#paragraphs.length === 0)
+      this.#env.stop(this.#drain)
   }
 
   /** Whether the fields show text here: those of the innermost open text box (or story) and those around it. */
@@ -1143,8 +1198,8 @@ export class StoryReader implements XmlHandler {
   /**
    * An altChunk (`w:altChunk`) in `context`, which names the chunk `relId` (see the class): with env.chunks
    * 'unsupported' it is reported; else a chunk of env.chunks plays at its first reference, where text is written. A
-   * recording that was cut stops the output after it has played (env.stop), unless the replay stopped it already
-   * (StopReading passes through).
+   * recording that was cut makes the reader drain, then stop the output (see the class), unless the replay stopped it
+   * already (StopReading passes through).
    */
   #altChunk(relId: string | undefined, context: Context): void {
     const chunks = this.#env.chunks
@@ -1160,7 +1215,10 @@ export class StoryReader implements XmlHandler {
     if (chunk.kind !== 'events' || !this.#writes()) return
     const hidden = this.#hiddenAt(context)
     replay(chunk.events, hidden ? new HiddenSink(this.#sink, this.#env.includeHidden) : this.#sink)
-    if (chunk.cut !== undefined) this.#env.stop(chunk.cut)
+    if (chunk.cut === undefined) return
+    this.#drain = chunk.cut
+    this.#drainKeep = this.#boxes.at(-1)?.depth ?? 0
+    this.#stopWhenDrained()
   }
 
   /**
@@ -1444,7 +1502,8 @@ export class StoryReader implements XmlHandler {
     const paragraph = this.#paragraphs.pop() as OpenParagraph
     // Taken in any case: the outermost paragraph's text is used again.
     const text = paragraph.text.take()
-    if (paragraph.quiet) return
+    // While draining, a paragraph that is not an anchor still read comes after the cut (see the class).
+    if (paragraph.quiet || (this.#drain !== undefined && paragraph.depth > this.#drainKeep)) return
     const level = this.#env.styles.headingLevel(paragraph.pStyle, paragraph.outline)
     let kind = PARAGRAPH
     if (level !== undefined) kind = { kind: 'heading', level }

@@ -16,7 +16,7 @@ function calls(): { sink: WordprocSink; calls: unknown[] } {
 }
 
 it('records calls in order and stops after the event that spends the shared budget, closing what is open', () => {
-  const budget = { chars: 10, events: 100, entries: 0 }
+  const budget = { chars: 10, events: 100, blocks: 100, entries: 0 }
   const a = new Recorder(budget)
   a.paragraph('a'.repeat(8), P)
   a.beginTable(2)
@@ -51,7 +51,7 @@ it('records calls in order and stops after the event that spends the shared budg
   expect(calls).toEqual(a.events)
 })
 it('every event spends the shared event budget, so empty cells cannot pile up', () => {
-  const r = new Recorder({ chars: 1e9, events: 50, entries: 0 })
+  const r = new Recorder({ chars: 1e9, events: 50, blocks: 100, entries: 0 })
   r.beginTable()
   r.beginRow()
   for (let i = 0; i < 200_000; i++) {
@@ -67,7 +67,7 @@ it('every event spends the shared event budget, so empty cells cannot pile up', 
 
 describe('Recorder', () => {
   it('records the arguments as they were passed, every sink method included', () => {
-    const r = new Recorder({ chars: 100, events: 100, entries: 0 })
+    const r = new Recorder({ chars: 100, events: 100, blocks: 100, entries: 0 })
     const flags = { hidden: true, joinNext: false }
     const heading = { kind: 'heading', level: 2 } as const
     r.paragraph('a', heading, flags)
@@ -106,12 +106,12 @@ describe('Recorder', () => {
     expect(replayed).toStrictEqual(recorded)
   })
   it('a budget brought to exactly zero is not spent: the event after it cuts', () => {
-    const budget = { chars: 3, events: 3, entries: 7 }
+    const budget = { chars: 3, events: 3, blocks: 100, entries: 7 }
     const r = new Recorder(budget)
     r.paragraph('abc', P)
     r.paragraph('', P)
     r.beginTextBox()
-    expect([r.cut, budget]).toEqual([undefined, { chars: 0, events: 0, entries: 7 }])
+    expect([r.cut, budget]).toEqual([undefined, { chars: 0, events: 0, blocks: 99, entries: 7 }])
     r.paragraph('', P)
     expect(r.events).toEqual([
       ['paragraph', 'abc', P],
@@ -123,10 +123,10 @@ describe('Recorder', () => {
     // The closing events spend nothing; nothing is recorded or spent once cut.
     r.paragraph('x', P)
     r.endTextBox()
-    expect([r.cut, budget, r.events.length]).toEqual(['maxBlocks', { chars: 0, events: -1, entries: 7 }, 5])
+    expect([r.cut, budget, r.events.length]).toEqual(['maxBlocks', { chars: 0, events: -1, blocks: 99, entries: 7 }, 5])
   })
   it('closes the open containers innermost first: a text box in a cell of a table in a text box', () => {
-    const r = new Recorder({ chars: 4, events: 100, entries: 0 })
+    const r = new Recorder({ chars: 4, events: 100, blocks: 100, entries: 0 })
     r.beginTextBox()
     r.beginTable(1)
     r.beginRow()
@@ -137,17 +137,17 @@ describe('Recorder', () => {
     expect(r.cut).toBe('maxOutputChars')
   })
   it('a recorder that finds the budget spent records nothing; both spent is maxOutputChars', () => {
-    const events = new Recorder({ chars: 5, events: -1, entries: 0 })
+    const events = new Recorder({ chars: 5, events: -1, blocks: 100, entries: 0 })
     events.beginTable()
     expect([events.events, events.cut]).toEqual([[], 'maxBlocks'])
-    const both = new Recorder({ chars: -1, events: -1, entries: 0 })
+    const both = new Recorder({ chars: -1, events: -1, blocks: 100, entries: 0 })
     both.paragraph('', P)
     expect([both.events, both.cut]).toEqual([[], 'maxOutputChars'])
     // A recorder never called is not cut, however spent the budget is.
-    expect(new Recorder({ chars: -1, events: -1, entries: 0 }).cut).toBeUndefined()
+    expect(new Recorder({ chars: -1, events: -1, blocks: 100, entries: 0 }).cut).toBeUndefined()
   })
   it('the event that spends both budgets cuts at maxOutputChars', () => {
-    const r = new Recorder({ chars: 1, events: 0, entries: 0 })
+    const r = new Recorder({ chars: 1, events: 0, blocks: 100, entries: 0 })
     r.paragraph('ab', P)
     expect([r.events, r.cut]).toEqual([[['paragraph', 'ab', P]], 'maxOutputChars'])
   })

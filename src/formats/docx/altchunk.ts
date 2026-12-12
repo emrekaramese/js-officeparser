@@ -12,6 +12,7 @@ import { type RecordBudget, Recorder, type Recording } from '../../xml/recorder'
 import type { ZipEntry } from '../../zip/archive'
 import { inflateEntry, readEntryBytes } from '../../zip/inflate'
 import type { ParaKind } from '../wordproc/builder'
+import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
 import { type StoryEnv, StoryReader } from './story'
 import { readStyles, StyleSheet } from './styles'
@@ -124,16 +125,38 @@ async function readChunk(
   const type = mediaType(pkg.contentType(part))
   const text = type === TEXT_PLAIN
   if (!text && !WORD_TYPES.has(type)) return UNSUPPORTED
-  const recorder = new Recorder(budget)
-  const { chars, events } = budget
-  const ok = await readSecondary(out, part, () =>
-    text ? readText(pkg, entry, recorder) : readEmbedded(pkg, part, entry, out, budget, recorder),
-  )
+  const recorder = new StoppingRecorder(budget)
+  const { chars, events, blocks } = budget
+  const ok = await readSecondary(out, part, async () => {
+    try {
+      await (text ? readText(pkg, entry, recorder) : readEmbedded(pkg, part, entry, out, budget, recorder))
+    } catch (err) {
+      // The recording was cut: the rest of the part is not read (see StoppingRecorder).
+      if (!(err instanceof RecordingCut)) throw err
+    }
+  })
   if (ok) return { kind: 'events', events: recorder.events, cut: recorder.cut }
   // The recording is dropped, so what it spent is free again. The entries stay counted: that archive was opened.
   budget.chars = chars
   budget.events = events
+  budget.blocks = blocks
   return SKIPPED
+}
+
+/** Thrown by a StoppingRecorder once it is cut. */
+class RecordingCut extends Error {}
+
+/**
+ * A Recorder that throws RecordingCut once it is cut: what is read into it, an embedded document or plain text, is
+ * read no further, as nothing more would be recorded. So no CPU is spent on it, the rest of a plain text part is never
+ * inflated, and a security limit that the rest of an embedded document would pass (maxXmlDepth, maxTotalBytes) does
+ * not fail the document for content the output would never show. readChunk catches it.
+ */
+class StoppingRecorder extends Recorder {
+  protected override cutAt(limit: OutputLimit): void {
+    super.cutAt(limit)
+    throw new RecordingCut()
+  }
 }
 
 /** The media type of `contentType`, lower-cased and without its parameters; '' when there is none. */
@@ -199,11 +222,14 @@ function embeddedError(err: unknown, part: string): unknown {
 
 /**
  * Reads the body of the embedded document `pkg`, whose main part is `mainPart`, into `recorder`, as a body story: with
- * the styles and numbering definitions its main part's first internal `styles` and `numbering` relationships name.
- * Its other parts (notes, comments, headers and footers, SmartArt) are not read. Its altChunks are unsupported, so an
- * embedded document never reads another; its warnings (UNSUPPORTED_CONTENT) and errors name `part`, the outer
- * document's part it is in, as do the outer warnings of what it plays. Every error passes through: a relationships,
- * styles or numbering part that cannot be read breaks the embedded document, which is skipped whole.
+ * the styles and numbering definitions its main part's first internal `styles` and `numbering` relationships name,
+ * and the texts of the SmartArt diagrams its main part's relationships name (readDiagrams, as for the story parts of
+ * the outer document, with the embedded document's own `seen`). Its other parts (notes, comments, headers and
+ * footers) are not read. Its altChunks are unsupported, so an embedded document never reads another; its warnings
+ * (UNSUPPORTED_CONTENT) and errors name `part`, the outer document's part it is in, as do the outer warnings of what
+ * it plays. Every error passes through: a relationships, styles or numbering part that cannot be read breaks the
+ * embedded document, which is skipped whole. A SmartArt part that cannot be read is skipped as readSmartArt skips it,
+ * with a PART_SKIPPED that names it as the embedded document does.
  */
 async function readBody(
   pkg: OpcPackage,
@@ -215,6 +241,7 @@ async function readBody(
   const rels = await pkg.rels(mainPart)
   const styles = await firstOf(pkg, rels, 'styles', StyleSheet.EMPTY, readStyles)
   const numbering = await firstOf(pkg, rels, 'numbering', Numbering.EMPTY, readNumbering)
+  const smartArt = await readDiagrams(pkg, mainPart, rels, out, new Set([partKey(mainPart)]))
   const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
   const env: StoryEnv = {
     part,
@@ -224,7 +251,7 @@ async function readBody(
     styles,
     numbering,
     includeHidden: out.includeHidden,
-    smartArt: new Map(),
+    smartArt,
     warn: (kind) => out.warnUnsupported(part, kind),
     chunks: 'unsupported',
     stop: (limit) => {
@@ -250,16 +277,13 @@ async function firstOf<T>(
 /**
  * Reads the plain text of the entry `entry` into `recorder` (DOCX-21) as it is inflated: its byte order mark picks
  * UTF-8, UTF-16LE or UTF-16BE, else it is UTF-8 (BomDecoder). Each line (see Lines) that has text is a plain
- * paragraph. Once the recorder is cut, decoding stops and the rest of the entry is never inflated.
+ * paragraph. Once `recorder` is cut, it throws (StoppingRecorder): leaving the loop closes the inflater, so the rest of
+ * the entry is never inflated.
  */
 async function readText(pkg: OpcPackage, entry: ZipEntry, recorder: Recorder): Promise<void> {
   const lines = new Lines(pkg.ctx.limits.maxOutputChars, recorder)
   const decoder = new BomDecoder()
-  for await (const chunk of inflateEntry(pkg.zip, entry, pkg.ctx)) {
-    lines.feed(decoder.decode(chunk, false))
-    // Leaving the loop closes the inflater.
-    if (recorder.cut !== undefined) return
-  }
+  for await (const chunk of inflateEntry(pkg.zip, entry, pkg.ctx)) lines.feed(decoder.decode(chunk, false))
   lines.feed(decoder.decode(NO_BYTES, true))
   lines.end()
 }
@@ -270,7 +294,7 @@ async function readText(pkg: OpcPackage, entry: ZipEntry, recorder: Recorder): P
  * character the output keeps (its output length is not 0) is recorded as a plain paragraph, a line of white space only
  * is not. So a CRLF needs no care, even split between two pieces: the empty line between its CR and its LF gives
  * nothing. When the buffer is full the line is recorded at once: it is longer than the output limit, so the recorder
- * is cut by it (the budget's characters are at most that limit), and nothing more is read.
+ * is cut by it (the budget's characters are at most that limit), and throws (StoppingRecorder).
  */
 class Lines {
   readonly #line: TextBuffer
@@ -287,9 +311,8 @@ class Lines {
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i)
       if (c !== CR && c !== LF) continue
-      if (i > start && !this.#append(text.slice(start, i))) return
+      if (i > start) this.#append(text.slice(start, i))
       this.#end()
-      if (this.#recorder.cut !== undefined) return
       start = i + 1
     }
     if (start < text.length) this.#append(text.slice(start))
@@ -300,11 +323,10 @@ class Lines {
     this.#end()
   }
 
-  /** Appends `piece` to the line; when that fills it, records it at once. False once the recorder is cut. */
-  #append(piece: string): boolean {
+  /** Appends `piece` to the line; when that fills it, records it at once. */
+  #append(piece: string): void {
     this.#line.append(piece)
     if (this.#line.full) this.#end()
-    return this.#recorder.cut === undefined
   }
 
   /** The line has ended: recorded when it has text (see the class). */
