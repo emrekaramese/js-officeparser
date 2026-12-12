@@ -9,9 +9,9 @@
 
 ### Changed
 
-- A PPTX slide list of more than 1,024 entries or 65,536 characters of relationship ids is parsed twice: an
-  `inflateRaw` option is called twice for the presentation part, with the same arguments, and `maxTotalBytes` counts
-  the part once.
+- The presentation part of a PPTX whose slide list has more than 1,024 entries or 65,536 characters of relationship
+  ids is parsed twice: an `inflateRaw` option is called twice for that part, with the same arguments, and
+  `maxTotalBytes` counts the part once.
 
 ## 2.1.0
 
