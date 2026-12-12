@@ -67,11 +67,16 @@ interface OpenParagraph {
   hidden: boolean
 }
 
+/**
+ * Where a content control is (see StoryReader.#context): in a paragraph (`inline`), where blocks go (`block`: the
+ * story or a cell), or in a table outside its cells (`row`: around rows or cells).
+ */
+type ControlPlace = 'inline' | 'block' | 'row'
+
 /** An open `w:sdt` (a content control; DOCX-25, DOCX-26): its depth, and what its own `w:sdtPr` gives so far. */
 interface OpenControl {
   readonly depth: number
-  /** Whether it is inline: a `w:p` was open where it started. Else it is a block of its own. */
-  readonly inline: boolean
+  readonly place: ControlPlace
   /** The first `w:showingPlcHdr` (isOn): its content is placeholder text. */
   placeholder: boolean | undefined
   /** Whether it has a `w14:checkbox`. */
@@ -85,14 +90,70 @@ interface OpenControl {
    * with that run's paragraph); undefined when none did.
    */
   content: boolean | undefined
+  /** A `row` checkbox: whether the first cell read in its content has been given its state (see #beginCell). */
+  placed: boolean
 }
 
 /**
- * The property containers whose content is read: the own `w:pPr` of the innermost open `w:p` (`paragraph`), the own
- * `w:rPr` of the innermost open `w:r` (`run`), the own `w:sdtPr` of the innermost open `w:sdt` (`control`), and a
- * `w:fldChar` that begins a field (`field`: its `w:ffData`).
+ * Where the reading of an open `w:tr` or `w:tc` is: before its first content element (`open`: its own properties are
+ * read), read (its events are written), or not read (`skipped`: a deleted row, a covered cell; its content is skipped).
  */
-type ReadProperties = 'paragraph' | 'run' | 'control' | 'field'
+type Phase = 'open' | 'read' | 'skipped'
+
+/** An open `w:tbl` (DOCX-06, DOCX-07): its depth, its columns and its open row. */
+interface OpenTable {
+  readonly depth: number
+  /** The number of `w:gridCol` children of its own first `w:tblGrid`. */
+  columns: number
+  /** Whether its own first `w:tblGrid` has started. */
+  grid: boolean
+  /** Whether sink.beginTable has been called: at its first row read. */
+  begun: boolean
+  /** Its open `w:tr`; undefined when none. */
+  row: OpenRow | undefined
+}
+
+/** An open `w:tr` of a table: its depth, what its own `w:trPr` gives so far, and its open cell. */
+interface OpenRow {
+  readonly depth: number
+  phase: Phase
+  /** The first `w:gridBefore@w:val` and the first `w:gridAfter@w:val` (see gridCount). */
+  before: string | undefined
+  after: string | undefined
+  /** Whether its own `w:trPr` has a `w:del` (an EXCLUDED subtree: start() sees it). */
+  deleted: boolean
+  /** Its open `w:tc`; undefined when none. */
+  cell: OpenCell | undefined
+}
+
+/** An open `w:tc` of a row: its depth, and what its own `w:tcPr` gives so far. */
+interface OpenCell {
+  readonly depth: number
+  phase: Phase
+  /** The first `w:gridSpan@w:val` (see gridCount). */
+  span: string | undefined
+  /** Whether its first `w:vMerge`, and its first `w:hMerge`, make it covered (see covers); undefined: none. */
+  vMerge: boolean | undefined
+  hMerge: boolean | undefined
+  /** The `row` checkbox whose state is its text (see #beginCell); undefined when none. */
+  glyph: OpenControl | undefined
+}
+
+/**
+ * What the innermost open element the reader tracks is (see StoryReader.#context): a paragraph, a table outside its
+ * rows, a row outside its cells, a cell, or none of them (`flow`: the story). A cell's content is read where blocks go,
+ * as the story's.
+ */
+type Context = 'flow' | 'paragraph' | 'table' | 'row' | 'cell'
+
+/**
+ * The property containers whose content is read: the own `w:pPr` of the innermost open `w:p` (`paragraph`), the own
+ * `w:rPr` of the innermost open `w:r` (`run`), the own `w:sdtPr` of the innermost open `w:sdt` (`control`), a
+ * `w:fldChar` that begins a field (`field`: its `w:ffData`), the own first `w:tblGrid` of the innermost open `w:tbl`
+ * (`grid`), and the own `w:trPr` of its open row (`row`) and the own `w:tcPr` of that row's open cell (`cell`) before
+ * their first content element.
+ */
+type ReadProperties = 'paragraph' | 'run' | 'control' | 'field' | 'grid' | 'row' | 'cell'
 
 /**
  * The child of a read property container whose own children are read too: the `w:numPr` (`numbering`) and the
@@ -190,6 +251,19 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   tab, `w:br` (of any type) and `w:cr` a line break, `w:noBreakHyphen` a hyphen, `w:sym` its character
  *   (symbolChar); `w:softHyphen`, `w:lastRenderedPageBreak` and the white space between elements give nothing.
  *   Nothing outside a paragraph gives text.
+ * - Tables (DOCX-06, DOCX-07, spec §7.1): a `w:tbl` where blocks go (the story, a cell) or in a paragraph is a table:
+ *   sink.beginTable at its first row read, with the number of `w:gridCol` children of its own first `w:tblGrid`
+ *   (undefined when none), and sink.endTable at its end when it began. A `w:tr` of it is a row: not read, content
+ *   included, when its own `w:trPr` has a `w:del`; else sink.beginRow, sink.skipCells over its `w:gridBefore`, its
+ *   cells, sink.skipCells over its `w:gridAfter`, sink.endRow. A `w:tc` of a row read is a cell over its `w:gridSpan`
+ *   positions: covered (sink.coveredCell; its content is not read) when its first `w:vMerge` or its first `w:hMerge`
+ *   has no `w:val` or `continue`, as written; else sink.beginCell, its content where blocks go, sink.endCell. A row and
+ *   a cell are decided at their first content element (an element that is not a property container), else at their
+ *   end: only their own properties before it count, of each the first with a value (gridCount: not a finite integer
+ *   is 1 for a span, 0 for a skip; a skip below 1 is not written). Between a table and its rows, and a row and its
+ *   cells, `w:sdt`, `w:sdtContent`, `w:customXml` and unknown elements are read through, a stray `w:tr` or `w:tc` too;
+ *   a `w:p` or `w:tbl` there is not read, as it would be outside the cells. Rows and cells in content controls whose
+ *   text is not read are written all the same, without their text.
  * - Complex fields (DOCX-03, DOCX-26): the `w:fldChar`s of a paragraph (`w:fldCharType` exactly `begin`, `separate`
  *   or `end`) open, separate and close fields on a FieldStack, which spans paragraphs and is emptied at the end of the
  *   story; the text of a paragraph's `w:instrText`s is the instruction of the innermost open field, never text. Text
@@ -202,9 +276,11 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   where the field was, when visible there.
  * - Content controls (DOCX-25, DOCX-26): a `w:sdt` is read through, unless its own `w:sdtPr` has a `w:showingPlcHdr`
  *   that is on (isOn) or a `w14:checkbox`: then the text of its `w:sdtContent` is not written, nor the paragraphs
- *   that start in it, though its structure is read (the fields in it still open and close). A checkbox writes its
- *   state instead (`☒` when its first `w14:checked` is on, else `☐`): at its end, where text would be written, into
- *   the paragraph's text when it is inline (a `w:p` was open where it started), else as a plain paragraph of its own.
+ *   that start in it, though its structure is read (the fields in it still open and close; its tables keep their rows
+ *   and cells). A checkbox writes its state instead (`☒` when its first `w14:checked` is on, else `☐`), where text
+ *   would be written: at its end, into the paragraph's text when it is inline (ControlPlace), as a plain paragraph of
+ *   its own as a block; around rows or cells, as the text of the first cell read in it (a plain paragraph of that
+ *   cell, at its end; when no cell is read, nowhere).
  * - Hidden text (DOCX-27…DOCX-31, spec §8.6): text is hidden when StyleSheet.runHidden says so for the innermost open
  *   `w:r` of its paragraph (the first `w:vanish`, `w:specVanish` and `w:rStyle` of its own `w:rPr`) and the
  *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. A checkbox's state is hidden
@@ -219,8 +295,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `margin`, as written). `w:webHidden` is not hidden; the old properties of tracked changes are excluded subtrees.
  * - Property containers (see PROPERTIES) give no text. The subtrees of EXCLUDED are skipped whole, inside property
  *   containers too. Every other element, of any namespace (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`,
- *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02); the parser has already skipped the
- *   ignorable ones.
+ *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02), but for what Tables says; the parser has
+ *   already skipped the ignorable ones.
  *
  * The open paragraph's text is held in a TextBuffer, so what is held is bounded by the output limit (spec §5.2, §9);
  * so is a dropdown's entry (#held), and the FieldStack is bounded by `env.maxDepth`. A `w:p` inside an open one (in a
@@ -252,6 +328,8 @@ export class StoryReader implements XmlHandler {
   readonly #runs: OpenRun[] = []
   /** The open `w:sdt`, innermost last. */
   readonly #controls: OpenControl[] = []
+  /** The open `w:tbl`, innermost last; each holds its open row, and the row its open cell. */
+  readonly #tables: OpenTable[] = []
   /** The depth of the outermost open `w:sdtContent` whose text is not read (see the class); 0 when there is none. */
   #quietDepth = 0
   /** The control of that `w:sdtContent`; undefined when there is none. */
@@ -285,19 +363,51 @@ export class StoryReader implements XmlHandler {
     }
     if (w && EXCLUDED.has(name.local)) {
       this.#skipDepth = depth
-      if (name.local === 'instrText' && this.#propDepth === 0 && this.#paragraphs.length !== 0) this.#instrDepth = depth
+      if (name.local === 'instrText' && this.#propDepth === 0 && this.#context() === 'paragraph')
+        this.#instrDepth = depth
       else if (this.#inner === 'mark' && depth === this.#propDepth + 2 && DELETED_MARK.has(name.local))
         (this.#paragraphs.at(-1) as OpenParagraph).deleted = true
+      else if (this.#properties === 'row' && depth === this.#propDepth + 1 && name.local === 'del')
+        ((this.#tables.at(-1) as OpenTable).row as OpenRow).deleted = true
       return
     }
     if (this.#propDepth !== 0) {
       if (this.#properties !== undefined) this.#property(name, attrs, depth - this.#propDepth)
       return
     }
-    if (!w) return
     const local = name.local
-    if (PROPERTIES.has(local)) {
+    if (w && PROPERTIES.has(local)) {
       this.#openProperties(local, depth)
+      return
+    }
+    const context = this.#context()
+    // Any other element is a content element of the open row or cell: it decides it (unknown ones too, D02).
+    if ((context === 'row' || context === 'cell') && !this.#decide(context, depth)) return
+    if (!w) return
+    if (local === 'sdt') {
+      const place = context === 'paragraph' ? 'inline' : context === 'table' || context === 'row' ? 'row' : 'block'
+      this.#controls.push({
+        depth,
+        place,
+        placeholder: undefined,
+        checkbox: false,
+        checked: undefined,
+        format: { vanish: undefined, specVanish: undefined, rStyle: undefined },
+        content: undefined,
+        placed: false,
+      })
+      return
+    }
+    if (local === 'sdtContent') {
+      this.#controlContent(depth)
+      return
+    }
+    if (context === 'table' || context === 'row') {
+      this.#tableContent(local, depth, context)
+      return
+    }
+    if (local === 'tbl') {
+      this.#tables.push({ depth, columns: 0, grid: false, begun: false, row: undefined })
       return
     }
     if (local === 'p') {
@@ -315,24 +425,7 @@ export class StoryReader implements XmlHandler {
       })
       return
     }
-    if (local === 'sdt') {
-      const inline = this.#paragraphs.length !== 0
-      this.#controls.push({
-        depth,
-        inline,
-        placeholder: undefined,
-        checkbox: false,
-        checked: undefined,
-        format: { vanish: undefined, specVanish: undefined, rStyle: undefined },
-        content: undefined,
-      })
-      return
-    }
-    if (local === 'sdtContent') {
-      this.#controlContent(depth)
-      return
-    }
-    if (this.#paragraphs.length === 0) return
+    if (context !== 'paragraph') return
     if (local === 'r') {
       this.#runs.push({ depth, vanish: undefined, specVanish: undefined, rStyle: undefined })
       return
@@ -368,6 +461,7 @@ export class StoryReader implements XmlHandler {
       } else if (this.#properties === 'field' && depth === this.#propDepth + 2) this.#endFormChoice()
       return
     }
+    const table = this.#tables.at(-1)
     if (depth === this.#tDepth) this.#tDepth = 0
     else if (depth === this.#runs.at(-1)?.depth) this.#endRun()
     else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
@@ -375,6 +469,9 @@ export class StoryReader implements XmlHandler {
       this.#quietDepth = 0
       this.#quietControl = undefined
     } else if (depth === this.#controls.at(-1)?.depth) this.#endControl()
+    else if (table !== undefined && depth === table.row?.cell?.depth) this.#endCell(table.row)
+    else if (table !== undefined && depth === table.row?.depth) this.#endRow(table, table.row)
+    else if (depth === table?.depth) this.#endTable()
     else if (depth === this.#storyDepth) {
       this.#storyDepth = 0
       this.#fields.reset()
@@ -389,6 +486,129 @@ export class StoryReader implements XmlHandler {
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
   #writes(): boolean {
     return this.#quietDepth === 0 && this.#fields.visible
+  }
+
+  /**
+   * What the innermost open element of the paragraphs, tables, rows and cells is (Context): the deepest of the
+   * innermost paragraph and the innermost table's open cell, else its open row, else the table itself.
+   */
+  #context(): Context {
+    const table = this.#tables.at(-1)
+    const row = table?.row
+    const cell = row?.cell
+    const depth = cell?.depth ?? row?.depth ?? table?.depth ?? 0
+    if ((this.#paragraphs.at(-1)?.depth ?? 0) > depth) return 'paragraph'
+    if (cell !== undefined) return 'cell'
+    if (row !== undefined) return 'row'
+    return table === undefined ? 'flow' : 'table'
+  }
+
+  /**
+   * An element at `depth` that is a content element of the innermost table's open row (`row`) or of that row's open
+   * cell (`cell`): decides that row or cell, if it is still open. False when its content is not read (a deleted row, a
+   * covered cell): the element is skipped with its subtree.
+   */
+  #decide(context: 'row' | 'cell', depth: number): boolean {
+    const table = this.#tables.at(-1) as OpenTable
+    const row = table.row as OpenRow
+    const open = context === 'row' ? row : (row.cell as OpenCell)
+    if (open.phase === 'open') {
+      if (context === 'row') this.#beginRow(table, row)
+      else this.#beginCell(row.cell as OpenCell)
+    }
+    if (open.phase === 'read') return true
+    this.#skipDepth = depth
+    return false
+  }
+
+  /**
+   * A `w:<local>` at `depth` in the innermost table outside its rows (`table`) or in its open row outside its cells
+   * (`row`): a row or a cell starts; a paragraph or a table is skipped, as its paragraphs would be outside the cells;
+   * anything else is read through.
+   */
+  #tableContent(local: string, depth: number, context: 'table' | 'row'): void {
+    const table = this.#tables.at(-1) as OpenTable
+    if (local === 'tr' && context === 'table')
+      table.row = { depth, phase: 'open', before: undefined, after: undefined, deleted: false, cell: undefined }
+    else if (local === 'tc' && context === 'row')
+      (table.row as OpenRow).cell = {
+        depth,
+        phase: 'open',
+        span: undefined,
+        vMerge: undefined,
+        hMerge: undefined,
+        glyph: undefined,
+      }
+    else if (local === 'p' || local === 'tbl') this.#skipDepth = depth
+  }
+
+  /**
+   * Decides the open `row` of `table`: a deleted row is skipped; else the table begins if it has not (with the columns
+   * of its grid, when it has any), then the row, then its gridBefore positions.
+   */
+  #beginRow(table: OpenTable, row: OpenRow): void {
+    if (row.deleted) {
+      row.phase = 'skipped'
+      return
+    }
+    row.phase = 'read'
+    if (!table.begun) {
+      table.begun = true
+      this.#sink.beginTable(table.columns > 0 ? table.columns : undefined)
+    }
+    this.#sink.beginRow()
+    const before = gridCount(row.before, 0)
+    if (before >= 1) this.#sink.skipCells(before)
+  }
+
+  /**
+   * Decides the open `cell`: covered (its content is skipped) or read. A cell read is the first one of the content of
+   * a `row` checkbox whose text is not read when that checkbox's state has not been given to a cell yet: it gets it.
+   */
+  #beginCell(cell: OpenCell): void {
+    const span = gridCount(cell.span, 1)
+    if (cell.vMerge === true || cell.hMerge === true) {
+      cell.phase = 'skipped'
+      this.#sink.coveredCell(span)
+      return
+    }
+    cell.phase = 'read'
+    const control = this.#quietControl
+    if (control?.place === 'row' && control.checkbox && !control.placed) {
+      control.placed = true
+      cell.glyph = control
+    }
+    this.#sink.beginCell(span)
+  }
+
+  /**
+   * The open cell of `row` has ended: decided now if it was still open. A cell read ends, with the state of its
+   * checkbox first (#glyphParagraph) when it has one and text is written outside that checkbox's content.
+   */
+  #endCell(row: OpenRow): void {
+    const cell = row.cell as OpenCell
+    if (cell.phase === 'open') this.#beginCell(cell)
+    row.cell = undefined
+    if (cell.phase !== 'read') return
+    // Inside the checkbox's content text is not written (#writes); outside it, it is where the fields show it.
+    if (cell.glyph !== undefined && this.#fields.visible) this.#glyphParagraph(cell.glyph)
+    this.#sink.endCell()
+  }
+
+  /** The open `row` of `table` has ended: decided now if it was still open. A row read ends after its gridAfter. */
+  #endRow(table: OpenTable, row: OpenRow): void {
+    if (row.phase === 'open') this.#beginRow(table, row)
+    table.row = undefined
+    if (row.phase !== 'read') return
+    const after = gridCount(row.after, 0)
+    if (after >= 1) this.#sink.skipCells(after)
+    this.#sink.endRow()
+  }
+
+  /** The innermost table has ended: it ends when it began. */
+  #endTable(): void {
+    const table = this.#tables.pop() as OpenTable
+    if (table.begun) this.#sink.endTable()
   }
 
   /**
@@ -426,9 +646,17 @@ export class StoryReader implements XmlHandler {
     const paragraph = this.#paragraphs.at(-1)
     const run = this.#runs.at(-1)
     const control = this.#controls.at(-1)
+    const table = this.#tables.at(-1)
+    const row = table?.row
+    const cell = row?.cell
     if (local === 'pPr' && paragraph !== undefined && depth === paragraph.depth + 1) this.#properties = 'paragraph'
     else if (local === 'rPr' && run !== undefined && depth === run.depth + 1) this.#properties = 'run'
     else if (local === 'sdtPr' && control !== undefined && depth === control.depth + 1) this.#properties = 'control'
+    else if (local === 'tblGrid' && table !== undefined && depth === table.depth + 1 && !table.grid) {
+      table.grid = true
+      this.#properties = 'grid'
+    } else if (local === 'trPr' && row?.phase === 'open' && depth === row.depth + 1) this.#properties = 'row'
+    else if (local === 'tcPr' && cell?.phase === 'open' && depth === cell.depth + 1) this.#properties = 'cell'
   }
 
   /** An element `level` levels inside (1: a child of) the open property container that is read. */
@@ -443,6 +671,9 @@ export class StoryReader implements XmlHandler {
     } else if (this.#properties === 'control') {
       if (level === 1) this.#controlProperty(name, attrs)
       else if (level === 2) this.#controlInner(name, attrs)
+    } else if (this.#properties === 'grid' || this.#properties === 'row' || this.#properties === 'cell') {
+      // No child of these is read: `level` is 1 here.
+      if (name.ns === NS.w) this.#gridProperty(this.#properties, name.local, attrs)
     } else if (level === 1) {
       if (name.ns === NS.w && name.local === 'ffData') {
         this.#inner = 'form'
@@ -496,6 +727,29 @@ export class StoryReader implements XmlHandler {
     if (this.#inner === 'glyph') {
       if (name.ns === NS.w) readFormat(control.format, name.local, attrs)
     } else if (name.ns === NS.w14 && name.local === 'checked') control.checked ??= isOn(attrs.get('val', NS.w14))
+  }
+
+  /**
+   * A child `w:<local>` of the own first `w:tblGrid` of the innermost open table (`grid`), or of the own `w:trPr` of
+   * its open row (`row`) or the own `w:tcPr` of that row's open cell (`cell`) before their first content element. A
+   * `w:del` of the `w:trPr` is an excluded subtree: start() sees it.
+   */
+  #gridProperty(properties: 'grid' | 'row' | 'cell', local: string, attrs: XmlAttrs): void {
+    const table = this.#tables.at(-1) as OpenTable
+    if (properties === 'grid') {
+      if (local === 'gridCol') table.columns++
+      return
+    }
+    const row = table.row as OpenRow
+    if (properties === 'row') {
+      if (local === 'gridBefore') row.before ??= attrs.get('val', NS.w)
+      else if (local === 'gridAfter') row.after ??= attrs.get('val', NS.w)
+      return
+    }
+    const cell = row.cell as OpenCell
+    if (local === 'gridSpan') cell.span ??= attrs.get('val', NS.w)
+    else if (local === 'vMerge') cell.vMerge ??= covers(attrs.get('val', NS.w))
+    else if (local === 'hMerge') cell.hMerge ??= covers(attrs.get('val', NS.w))
   }
 
   /** A `w:<local>` `level` levels inside a begin `w:fldChar`, in its `w:ffData` (level 1). */
@@ -573,18 +827,29 @@ export class StoryReader implements XmlHandler {
 
   /**
    * The innermost open control has ended: a checkbox writes its state where text would be written, hidden as
-   * #glyphHidden says. Inline, it goes to the paragraph's text (#write); as a block, it is a paragraph of its own.
+   * #glyphHidden says. Inline, it goes to the paragraph's text (#write); as a block, it is a paragraph of its own
+   * (#glyphParagraph); around rows or cells, it has gone to the first cell read in it (#endCell), if any.
    */
   #endControl(): void {
     const control = this.#controls.pop() as OpenControl
-    if (!control.checkbox || !this.#writes()) return
-    const text = checkBoxText(control.checked === true)
-    if (control.inline) {
-      this.#write(text, this.#glyphHidden(control, (this.#paragraphs.at(-1) as OpenParagraph).pStyle))
+    if (!control.checkbox || control.place === 'row' || !this.#writes()) return
+    if (control.place === 'block') {
+      this.#glyphParagraph(control)
       return
     }
+    const pStyle = (this.#paragraphs.at(-1) as OpenParagraph).pStyle
+    this.#write(checkBoxText(control.checked === true), this.#glyphHidden(control, pStyle))
+  }
+
+  /**
+   * Writes the state of the checkbox `control` as a plain paragraph of its own: a block one's, or the text of the
+   * first cell read in one around rows or cells. Hidden as #glyphHidden says, with the default paragraph style; then
+   * written only with include.hidden, and counted either way.
+   */
+  #glyphParagraph(control: OpenControl): void {
     const hidden = this.#glyphHidden(control, undefined)
-    this.#sink.paragraph(hidden && !this.#env.includeHidden ? '' : text, PARAGRAPH, { hidden })
+    const text = hidden && !this.#env.includeHidden ? '' : checkBoxText(control.checked === true)
+    this.#sink.paragraph(text, PARAGRAPH, { hidden })
   }
 
   /**
@@ -646,6 +911,25 @@ export class StoryReader implements XmlHandler {
 function readFormat(format: RunFormat, local: string, attrs: XmlAttrs): void {
   if (local === 'rStyle') format.rStyle ??= attrs.get('val', NS.w)
   else readToggle(format, local, attrs.get('val', NS.w))
+}
+
+/**
+ * A grid count of a table (DOCX-06, DOCX-07): the `w:val` of a `w:gridSpan`, `w:gridBefore` or `w:gridAfter` as an
+ * integer as written (see integer: surrounding white space, a sign and leading zeros allowed), any value; `fallback`
+ * (1 for a span, 0 for a skip) when there is no value or it is not a finite integer. TableGrid caps it.
+ */
+function gridCount(value: string | undefined, fallback: number): number {
+  const n = integer(value)
+  return n !== undefined && Number.isFinite(n) ? n : fallback
+}
+
+/**
+ * Whether a `w:vMerge` or `w:hMerge` of `w:val` `value` makes its cell covered: with no `w:val`, or `continue` as
+ * written (ST_Merge: an omitted `w:val` is `continue`; ECMA-376 Part 1 §17.4.22 for hMerge, vMerge alike). `restart`,
+ * and any other value, starts a cell.
+ */
+function covers(value: string | undefined): boolean {
+  return value === undefined || value === 'continue'
 }
 
 /** The state of a field's `w:ffData` before any of it is read. */
