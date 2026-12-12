@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.1.0
+
 ### Added
 
 - DOCX reading: Word documents, macro-enabled documents and templates (docx, docm, dotx, dotm) at the root entry point
