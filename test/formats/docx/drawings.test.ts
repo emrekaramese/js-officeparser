@@ -413,6 +413,7 @@ describe('choices the rules leave open', () => {
         styles: StyleSheet.EMPTY,
         numbering: Numbering.EMPTY,
         includeHidden: false,
+        sectionParts: new Map(),
         smartArt: new Map(),
         warn: ignore,
         chunks: new Map(),

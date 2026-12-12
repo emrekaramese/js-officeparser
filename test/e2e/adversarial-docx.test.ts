@@ -1,4 +1,5 @@
 // The adversarial set of Plan 2 (roadmap §8.2, DOCX row), through the public entry point.
+import { EDGE_LIMITS } from '../../src/api/limits.ts'
 import { extract } from '../../src/index.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { buildDocx, DOCX_REL, type DocxSpec, w } from '../helpers/docx.ts'
@@ -110,6 +111,25 @@ it('a header referenced by hundreds of sections is read once', async () => {
   const body = Array.from({ length: 500 }, (_, i) => w.p(w.r(`b${i}`), sect)).join('')
   const r = asSuccess(await run({ body, headers: { rIdH: w.para('Üst bilgi') } }))
   expect(r.blocks.filter((b) => b.source.part === 'header').map((b) => b.text)).toEqual(['Üst bilgi'])
+})
+it('100k header references that lead nowhere are not held while the body is read; one warning names the first', async () => {
+  // Held one each until the headers were read (about 220 B), they took some 22 MiB here, from a file of 0.25 MiB; a
+  // 16 MiB body can write some 300k of them. Now only the first in reading order is held: it gives the warning.
+  const refs = Array.from({ length: 100_000 }, (_, i) => `<w:headerReference w:type="default" r:id="rIdX${i}"/>`)
+  const doc = buildDocx({ body: `${w.para('x')}<w:sectPr>${refs.join('')}</w:sectPr>` })
+  const { held, kept, r } = await heldWhileReading(doc, { limits: EDGE_LIMITS })
+  expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
+  expect([r.status, r.text, r.warnings]).toEqual([
+    'partial',
+    'x',
+    [
+      {
+        code: 'PART_SKIPPED',
+        part: 'word/_rels/document.xml.rels',
+        message: 'The part could not be read and was skipped: Relationship rIdX0 not found or not a header',
+      },
+    ],
+  ])
 })
 it('a header part named by 500 relationships is read once: its bytes count once toward maxTotalBytes', async () => {
   // 1 MiB of whitespace in the part: read once per relationship, its reads would pass maxTotalBytes by the fourth. Each

@@ -251,6 +251,8 @@ async function readBody(
     styles,
     numbering,
     includeHidden: out.includeHidden,
+    // Its headers and footers are not read: its section references lead nowhere, so one of each kind is held at most.
+    sectionParts: new Map(),
     smartArt,
     warn: (kind) => out.warnUnsupported(part, kind),
     chunks: 'unsupported',

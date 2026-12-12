@@ -3,6 +3,7 @@ import { Numbering } from '../../../src/formats/docx/numbering.ts'
 import { type SectionRef, StoryReader } from '../../../src/formats/docx/story.ts'
 import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
+import type { Relationship } from '../../../src/opc/rels.ts'
 import { parseXml } from '../../../src/xml/parse.ts'
 import { asSuccess, ctx, enc } from '../../helpers/common.ts'
 import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
@@ -421,10 +422,31 @@ describe('StoryReader.sections', () => {
     beginTextBox: ignore,
     endTextBox: ignore,
   }
-  const sections = async (xml: string, root: 'document' | 'hdr' = 'document'): Promise<readonly SectionRef[]> => {
+  /** The header and footer relationships of a main part, by Id: what StoryEnv.sectionParts gives. */
+  const named = (kinds: Record<string, 'header' | 'footer'>): ReadonlyMap<string, Relationship> =>
+    new Map(
+      Object.entries(kinds).map(([id, kind]) => [
+        id,
+        { id, kind, type: DOCX_REL[kind], target: `word/${id}.xml`, external: false },
+      ]),
+    )
+  const PARTS = named({
+    rId1: 'header',
+    rId2: 'header',
+    rId3: 'footer',
+    rId4: 'header',
+    rId5: 'header',
+    rIdH: 'header',
+  })
+  const sections = async (
+    xml: string,
+    root: 'document' | 'hdr' = 'document',
+    sectionParts = PARTS,
+  ): Promise<readonly SectionRef[]> => {
     const env = {
       part: 'word/document.xml',
       root,
+      sectionParts,
       maxChars: 1000,
       maxDepth: 32,
       styles: StyleSheet.EMPTY,
@@ -472,6 +494,31 @@ describe('StoryReader.sections', () => {
       { kind: 'header', type: 'default', relId: 'rIdH', section: 0 },
       { kind: 'header', type: 'first', relId: 'rIdH', section: 0 },
       { kind: 'footer', type: 'default', relId: 'rIdH', section: 1 },
+    ])
+  })
+  it('of the references that name no part of their kind, keeps the first in reading order of each kind, in its place', async () => {
+    // rIdA is a header: as a footer it names no part of its kind. By section, then first → default → even.
+    const nowhere = (kind: 'header' | 'footer', type: string) =>
+      Array.from({ length: 1000 }, (_, i) => ref(kind, type, `rIdX${i}`)).join('')
+    const body =
+      w.p(
+        '',
+        sect(
+          ref('header', 'default', 'rIdA') +
+            ref('header', 'even', 'rIdE') +
+            ref('header', 'default', 'rIdD') +
+            ref('footer', 'default', 'rIdA') +
+            nowhere('header', 'default') +
+            ref('header', 'first', 'rIdF') +
+            nowhere('header', 'first') +
+            ref('header', 'first', 'rIdA'),
+        ),
+      ) + sect(nowhere('header', 'first') + ref('footer', 'first', '') + nowhere('footer', 'first'))
+    expect(await sections(doc(body), 'document', named({ rIdA: 'header' }))).toEqual([
+      { kind: 'header', type: 'default', relId: 'rIdA', section: 0 },
+      { kind: 'footer', type: 'default', relId: 'rIdA', section: 0 },
+      { kind: 'header', type: 'first', relId: 'rIdF', section: 0 },
+      { kind: 'header', type: 'first', relId: 'rIdA', section: 0 },
     ])
   })
   it('has no sections outside a document body', async () => {

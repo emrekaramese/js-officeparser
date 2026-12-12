@@ -11,7 +11,7 @@ import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
 import { readChunks } from './altchunk'
 import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
-import { type SectionRef, type StoryEnv, StoryReader } from './story'
+import { type SectionRef, type StoryEnv, StoryReader, TYPE_ORDER } from './story'
 import { readStyles, StyleSheet } from './styles'
 
 /** What every story part of a document is read with (see readDocx). */
@@ -30,8 +30,8 @@ interface Reading {
   readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
 }
 
-/** The `w:type`s of header and footer references, in the order they are read within a section (DOCX-17). */
-const TYPE_ORDER: Readonly<Record<SectionRef['type'], number>> = { first: 0, default: 1, even: 2 }
+/** The section parts of a story part whose sections are not read (StoryEnv.sectionParts): none. */
+const NO_SECTION_PARTS: ReadonlyMap<string, Relationship> = new Map()
 
 /**
  * Reads a Word document (docx, docm, dotx, dotm; spec §8.3): the body of the main part `mainPart`, which the runner
@@ -69,7 +69,8 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
     budget: { chars: maxChars, events: maxBlocks + maxCells, blocks: maxBlocks, entries: pkg.zip.entries.length },
     env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
   }
-  const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels))
+  const parts = sectionParts(rels)
+  const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels, parts))
   doc.sink.beginStory('body')
   await pkg.parse(mainPart, body)
   doc.sink.endStory()
@@ -81,27 +82,45 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   }
   if (include.comments) await readNotes(doc, rels, 'comments', 'comment')
   if (include.headersFooters) {
-    await readSectionParts(doc, mainPart, rels, body.sections, 'header')
-    await readSectionParts(doc, mainPart, rels, body.sections, 'footer')
+    await readSectionParts(doc, mainPart, parts, body.sections, 'header')
+    await readSectionParts(doc, mainPart, parts, body.sections, 'footer')
   }
 }
 
 /**
- * The environment of the story part `part`, whose root element is `w:<root>` and whose relationships are `rels`: the
- * texts of its SmartArt diagrams (see readDiagrams), then its altChunks (readChunks, with the document's budget), are
- * read now, before the part is parsed, and its content that is not extracted (charts, OLE objects, altChunks in other
- * formats) is reported for it.
+ * The environment of the story part `part`, whose root element is `w:<root>`, whose relationships are `rels` and the
+ * parts whose sections may name `sectionParts` (the main part's; none for the other parts): the texts of its SmartArt
+ * diagrams (see readDiagrams), then its altChunks (readChunks, with the document's budget), are read now, before the
+ * part is parsed, and its content that is not extracted (charts, OLE objects, altChunks in other formats) is reported
+ * for it.
  */
 async function storyEnv(
   doc: Reading,
   part: string,
   root: StoryEnv['root'],
   rels: readonly Relationship[],
+  sectionParts: ReadonlyMap<string, Relationship> = NO_SECTION_PARTS,
 ): Promise<StoryEnv> {
   const smartArt = await readDiagrams(doc.pkg, part, rels, doc.out, doc.seen)
   const chunks = await readChunks(doc.pkg, part, doc.out, doc.budget)
   const warn = (kind: WarningKind): void => doc.out.warnUnsupported(part, kind)
-  return { ...doc.env, part, root, smartArt, chunks, warn }
+  return { ...doc.env, part, root, sectionParts, smartArt, chunks, warn }
+}
+
+/**
+ * The header and footer parts the body's sections may name (DOCX-17): of `rels`, the main part's relationships, each
+ * internal `header` or `footer` one, by its Id. Of an Id written twice the first counts, as OpcPackage.rel finds it,
+ * so an Id whose first relationship is external or of another kind names none; nor does the Id ''.
+ */
+function sectionParts(rels: readonly Relationship[]): Map<string, Relationship> {
+  const parts = new Map<string, Relationship>()
+  const ids = new Set<string>()
+  for (const rel of rels) {
+    if (ids.has(rel.id)) continue
+    ids.add(rel.id)
+    if (rel.id !== '' && !rel.external && (rel.kind === 'header' || rel.kind === 'footer')) parts.set(rel.id, rel)
+  }
+  return parts
 }
 
 /**
@@ -123,16 +142,16 @@ async function readNotes(
 /**
  * Reads the header (or footer) parts the sections of the body name (DOCX-17, DOCX-18): of `sections`, the references
  * of `kind`, by section, and within a section `first`, `default`, then `even`, in document order for a type written
- * twice. Each is looked up among `rels`, the main part's relationships (of an Id written twice, the first, as
- * OpcPackage.rel finds): one that is missing, external or not of `kind`, and one without an `r:id`, is skipped with a
- * PART_SKIPPED warning on the main part's rels part (one per part, see ResultBuilder.skipPart, so a rels part that
- * could not be read warns once). The target of any other is read as a story of `kind` whose root element is `w:hdr`
- * (`w:ftr`), see readStoryPart.
+ * twice. Each is looked up in `parts`, the main part's header and footer relationships (see sectionParts): one that
+ * names none of `kind`, and one without an `r:id`, is skipped with a PART_SKIPPED warning on the main part's rels part
+ * (one per part, see ResultBuilder.skipPart, so a rels part that could not be read warns once; StoryReader holds only
+ * the first such reference of each kind in this order, the one that warns). The target of any other is read as a story
+ * of `kind` whose root element is `w:hdr` (`w:ftr`), see readStoryPart.
  */
 async function readSectionParts(
   doc: Reading,
   mainPart: string,
-  rels: readonly Relationship[],
+  parts: ReadonlyMap<string, Relationship>,
   sections: readonly SectionRef[],
   kind: 'header' | 'footer',
 ): Promise<void> {
@@ -141,16 +160,14 @@ async function readSectionParts(
     // Stable: references of one section and type keep their document order.
     .sort((a, b) => a.section - b.section || TYPE_ORDER[a.type] - TYPE_ORDER[b.type])
   if (refs.length === 0) return
-  const byId = new Map<string, Relationship>()
-  for (const rel of rels) if (!byId.has(rel.id)) byId.set(rel.id, rel)
   const relsPart = relsPartFor(mainPart)
   const root = kind === 'header' ? 'hdr' : 'ftr'
   for (const ref of refs) {
     if (doc.out.stopped) return
-    // Many references that lead nowhere read no part, so nothing else would yield or check the signal.
+    // Many references may name parts read already, which read nothing, so nothing else would yield or check the signal.
     await doc.pkg.ctx.scheduler.tick()
-    const rel = ref.relId === '' ? undefined : byId.get(ref.relId)
-    if (rel === undefined || rel.external || rel.kind !== kind) {
+    const rel = parts.get(ref.relId)
+    if (rel === undefined || rel.kind !== kind) {
       const reason =
         ref.relId === ''
           ? `A ${kind} reference has no relationship id`
