@@ -3,10 +3,10 @@ import type { Ctx } from '../core/context'
 import { isSkippable } from '../core/part-policy'
 import { NS } from '../xml/namespaces'
 import { parseXml, type XmlAttrs, type XmlHandler, type XmlName } from '../xml/parse'
-import { normalizeZipName, type ZipArchive } from '../zip/archive'
+import { normalizeZipName, type ZipArchive, type ZipEntry } from '../zip/archive'
 import { inflateEntry } from '../zip/inflate'
 import { partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from './part-name'
-import { type Relationship, RelsReader } from './rels'
+import { Rels, RelsReader } from './rels'
 
 /**
  * An OPC package (spec §5.1): the parts of a ZIP archive with their content types and relationships. Part names are
@@ -27,13 +27,12 @@ export interface OpcPackage {
   /** The content type `[Content_Types].xml` gives `part`: its Override, else the Default of its extension. */
   contentType(part: string): string | undefined
   /**
-   * The relationships of `sourcePart` ('' for the package), in document order; read once and cached. Resolves to []
-   * when the part has no rels part. Rejects with the DocError of a rels part that cannot be read (CORRUPT with the
-   * rels part's name for malformed XML) and passes on limits, structural ZIP errors and aborts.
+   * The relationships of `sourcePart` ('' for the package), in document order (see Rels); read once and cached, a
+   * failed read too, so a rels part is never read twice. Resolves to Rels.EMPTY when the part has no rels part, which
+   * is not cached: nothing is read. Rejects with the DocError of a rels part that cannot be read (CORRUPT with the rels
+   * part's name for malformed XML) and passes on limits, structural ZIP errors and aborts.
    */
-  rels(sourcePart: string): Promise<readonly Relationship[]>
-  /** The first relationship of `sourcePart` with the Id `id`; rejects like `rels`. */
-  rel(sourcePart: string, id: string): Promise<Relationship | undefined>
+  rels(sourcePart: string): Promise<Rels>
   /**
    * Streams `part` through parseXml to `handler`. Rejects with DocError CORRUPT ('Part not found') when the archive
    * has no such entry, and otherwise with the errors of inflateEntry and parseXml.
@@ -52,18 +51,14 @@ export async function openPackage(zip: ZipArchive, ctx: Ctx): Promise<OpcPackage
   return new Package(zip, ctx, await readContentTypes(zip, ctx))
 }
 
-interface RelsIndex {
-  readonly list: readonly Relationship[]
-  readonly byId: ReadonlyMap<string, Relationship>
-}
-
 class Package implements OpcPackage {
   readonly zip: ZipArchive
   readonly ctx: Ctx
   readonly overrides: ReadonlyMap<string, string>
   private readonly defaults: ReadonlyMap<string, string>
   /** By the key of the rels part. A failed read stays cached too, so a part is never read twice. */
-  private readonly relsCache = new Map<string, Promise<RelsIndex>>()
+  private readonly relsCache = new Map<string, Promise<Rels>>()
+  private readonly hasPart = (part: string): boolean => this.has(part)
 
   constructor(zip: ZipArchive, ctx: Ctx, types: ContentTypes) {
     this.zip = zip
@@ -85,12 +80,17 @@ class Package implements OpcPackage {
     return dot === -1 ? undefined : this.defaults.get(name.slice(dot + 1))
   }
 
-  async rels(sourcePart: string): Promise<readonly Relationship[]> {
-    return (await this.relsIndex(sourcePart)).list
-  }
-
-  async rel(sourcePart: string, id: string): Promise<Relationship | undefined> {
-    return (await this.relsIndex(sourcePart)).byId.get(id)
+  async rels(sourcePart: string): Promise<Rels> {
+    const relsPart = relsPartFor(sourcePart)
+    const entry = this.zip.get(relsPart)
+    if (entry === undefined) return Rels.EMPTY
+    const key = partKey(relsPart)
+    let rels = this.relsCache.get(key)
+    if (rels === undefined) {
+      rels = this.readRels(sourcePart, entry)
+      this.relsCache.set(key, rels)
+    }
+    return rels
   }
 
   async parse(part: string, handler: XmlHandler): Promise<void> {
@@ -99,27 +99,11 @@ class Package implements OpcPackage {
     await parseXml(inflateEntry(this.zip, entry, this.ctx), handler, this.ctx, entry.name)
   }
 
-  private relsIndex(sourcePart: string): Promise<RelsIndex> {
-    const relsPart = relsPartFor(sourcePart)
-    const key = partKey(relsPart)
-    let index = this.relsCache.get(key)
-    if (index === undefined) {
-      index = this.readRels(sourcePart, relsPart)
-      this.relsCache.set(key, index)
-    }
-    return index
-  }
-
-  private async readRels(sourcePart: string, relsPart: string): Promise<RelsIndex> {
-    const entry = this.zip.get(relsPart)
-    if (entry === undefined) return { list: [], byId: new Map() }
-    // Targets are resolved against the source part's stored name, so they do not depend on the spelling asked first.
-    const source = this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart)
-    const reader = new RelsReader(source, (part) => this.has(part))
+  private async readRels(sourcePart: string, entry: ZipEntry): Promise<Rels> {
+    const reader = new RelsReader()
     await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
-    const byId = new Map<string, Relationship>()
-    for (const r of reader.relationships) if (!byId.has(r.id)) byId.set(r.id, r)
-    return { list: reader.relationships, byId }
+    // Targets are resolved against the source part's stored name, so they do not depend on the spelling asked first.
+    return reader.rels(this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart), this.hasPart)
   }
 }
 

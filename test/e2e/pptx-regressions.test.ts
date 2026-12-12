@@ -378,6 +378,70 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
       ],
     ])
   })
+  describe('50k slide relationships in the presentation rels part, under EDGE_LIMITS', () => {
+    // Held as one object and one Map entry each (about 300 B) for the whole reading, they took some 15 MiB from a file
+    // of 0.25 MiB, and 41 MiB with each listed once. Now only the Id, the kind and the target as written are held, in
+    // one string and an index (see Rels), and the slide list holds two numbers per slide relationship it acts on.
+    const N = 50_000
+    const rels = Array.from(
+      { length: N },
+      (_, k) => `<Relationship Id="rId${k + 1}" Type="${REL.slide}" Target="slides/slide${k + 1}.xml"/>`,
+    )
+    const deck = (listed: number) => {
+      const ids = Array.from({ length: listed }, (_, k) => `<p:sldId id="${256 + k}" r:id="rId${k + 1}"/>`)
+      return buildPptx({
+        slides: [{ shapes: shape.title('A') }],
+        extra: {
+          'ppt/presentation.xml': PRES_EMPTY.replace('<p:sldIdLst/>', `<p:sldIdLst>${ids.join('')}</p:sldIdLst>`),
+          'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`,
+        },
+      })
+    }
+
+    it('a slide list naming only the first: the deck reads as one slide', async () => {
+      const { held, kept, checks, r } = await heldWhileReading(deck(1), { limits: EDGE_LIMITS })
+      expect(checks).toBeGreaterThan(64 * 4) // measured while the relationships were parsed
+      expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
+      expect([r.status, r.text, r.warnings]).toEqual(['ok', 'A', []])
+    })
+    it('each listed once, their slide parts missing: the first 1,000 are named', async () => {
+      const { held, kept, r } = await heldWhileReading(deck(N), { limits: EDGE_LIMITS })
+      expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
+      expect([r.status, r.text, r.warnings.length, r.stats.slides]).toEqual(['partial', 'A', 1001, 1])
+      expect(r.warnings[0]).toEqual({
+        code: 'PART_SKIPPED',
+        part: 'ppt/slides/slide2.xml',
+        message: 'The part could not be read and was skipped: Part not found',
+      })
+      expect(r.warnings[999]?.part).toBe('ppt/slides/slide1001.xml')
+      expect(r.warnings[1000]).toEqual({
+        code: 'PART_SKIPPED',
+        message: 'More parts could not be read and were skipped; only the first 1,000 are named',
+      })
+    }, 120_000) // some 100k checks of the signal, each 64th with a full garbage collection
+    it('once the deck is read, nothing of its relationships part is retained', async () => {
+      // 20k Ids of 400 characters: some 8 MiB of text were still retained after the extraction, as the subject of the
+      // last regular expression run on a target, which was a slice of that text (see Rels.targetAt).
+      const bytes = (() => {
+        // In a function of its own, so that its strings are garbage before the measure starts.
+        const pad = 'x'.repeat(400)
+        const others = Array.from(
+          { length: 20_000 },
+          (_, k) => `<Relationship Id="${pad}${k}" Type="${REL.slideLayout}" Target="slideLayouts/slideLayout1.xml"/>`,
+        )
+        return buildPptx({
+          slides: [{ shapes: shape.title('A') }],
+          extra: {
+            'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL.slide}" Target="slides/slide1.xml"/>${others.join('')}</Relationships>`,
+          },
+        })
+      })()
+      const base = retainedBytes()
+      const r = asSuccess(await extract(bytes, { limits: EDGE_LIMITS }))
+      expect(retainedBytes() - base).toBeLessThan(4 * MiB)
+      expect([r.status, r.text]).toEqual(['ok', 'A'])
+    })
+  })
 })
 
 describe('A7: namespaces are resolved by URI', () => {

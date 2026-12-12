@@ -4,7 +4,7 @@ import type { Ctx } from '../core/context'
 import { isSkippable } from '../core/part-policy'
 import type { ByteSource } from '../io/source'
 import { type OpcPackage, openPackage } from '../opc/package'
-import type { Relationship } from '../opc/rels'
+import type { Rels } from '../opc/rels'
 import { NS } from '../xml/namespaces'
 import { parseXml, type XmlHandler, type XmlName } from '../xml/parse'
 import { readZip, type ZipArchive } from '../zip/archive'
@@ -193,15 +193,14 @@ function declaredMain(pkg: OpcPackage): { readonly format: OoxmlFormat; readonly
  * skippable reason count as missing; other errors are thrown.
  */
 async function startPart(pkg: OpcPackage, format: OoxmlFormat): Promise<string | undefined> {
-  let rels: readonly Relationship[]
+  let rels: Rels
   try {
     rels = await pkg.rels('')
   } catch (err) {
     if (isSkippable(err)) return undefined
     throw err
   }
-  for (const r of rels) {
-    if (r.external || r.kind !== 'officeDocument') continue
+  for (const r of rels.of('officeDocument')) {
     const entry = pkg.zip.get(r.target)
     if (entry !== undefined && mainFormat(pkg.contentType(r.target)) === format) return entry.name
   }

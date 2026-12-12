@@ -7,7 +7,7 @@ import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
-import type { Relationship } from '../../opc/rels'
+import { Rels } from '../../opc/rels'
 import { NS } from '../../xml/namespaces'
 import { parseXml, unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { clip } from '../../xml/tokenizer'
@@ -103,8 +103,7 @@ async function readSlideNotes(
   out: ResultBuilder,
 ): Promise<boolean> {
   if (out.stopped) return false
-  const rels = await readRelsOrSkip(pkg, out, slidePart)
-  const rel = rels.find((r) => !r.external && r.kind === 'notesSlide')
+  const rel = (await readRelsOrSkip(pkg, out, slidePart)).first('notesSlide')
   if (rel === undefined) return false
   const part = rel.target
   const key = partKey(part)
@@ -403,16 +402,16 @@ const MAX_HELD_CHARS = 65_536
  * are known (reparse), each id resolved as it is read. Either way what is held is bounded by the presentation's slide
  * relationships, not by the length of the list.
  */
-async function readSlideRefs(pkg: OpcPackage, mainPart: string, relsPart: string): Promise<readonly SlideRef[]> {
+async function readSlideRefs(pkg: OpcPackage, mainPart: string, relsPart: string): Promise<Iterable<SlideRef>> {
   const ids = new SlideIds()
   const spent = pkg.ctx.bytes.totalBytes
   await pkg.parse(mainPart, new SlideIdReader(mainPart, ids))
   if (ids.count > 0 && !pkg.has(relsPart))
     throw new DocError('CORRUPT', 'The presentation has no relationships part', { part: relsPart })
-  const list = new SlideList(ids.named ? slideParts(await pkg.rels(mainPart)) : new Map())
+  const list = new SlideList(ids.named ? await pkg.rels(mainPart) : Rels.EMPTY)
   if (ids.held !== undefined) for (const id of ids.held) list.add(id)
   else await reparse(pkg, mainPart, new SlideIdReader(mainPart, list), spent)
-  return list.refs
+  return list.refs()
 }
 
 /**
@@ -425,22 +424,6 @@ async function reparse(pkg: OpcPackage, part: string, handler: XmlHandler, spent
   const entry = pkg.zip.get(part) as ZipEntry
   const ctx: Ctx = { ...pkg.ctx, bytes: new ByteBudget(pkg.ctx.limits, spent) }
   await parseXml(inflateEntry(pkg.zip, entry, ctx), handler, ctx, entry.name)
-}
-
-/**
- * The slide parts of `rels`, the presentation's relationships: the target of each internal `slide` one, by its Id. Of
- * an Id written twice the first counts, as OpcPackage.rel finds it, so an Id whose first relationship is external or
- * of another kind names none; nor does the Id '', which was never looked up.
- */
-function slideParts(rels: readonly Relationship[]): Map<string, string> {
-  const parts = new Map<string, string>()
-  // Backwards, so that the first relationship of an Id has the last word.
-  for (let i = rels.length - 1; i >= 0; i--) {
-    const rel = rels[i] as Relationship
-    if (rel.id !== '' && !rel.external && rel.kind === 'slide') parts.set(rel.id, rel.target)
-    else parts.delete(rel.id)
-  }
-  return parts
 }
 
 /** Where a SlideIdReader puts the `r:id` of each `p:sldId`, in order ('' when it has none). */
@@ -469,39 +452,66 @@ class SlideIds implements SlideIdSink {
 }
 
 /**
- * The `p:sldId`s the slide loop acts on (`refs`), in order, each with its position in the list, given `parts` (see
- * slideParts): each one whose `r:id` names a slide part that no earlier one names, and the first one that leads
- * nowhere (no `r:id`, or one that names no slide part). The others would do nothing: a later reference to a slide part
- * finds it read (`seen`) by then, and a later one that leads nowhere warns nothing, as ResultBuilder.skipPart names
- * the presentation's rels part once. So what is held is bounded by the presentation's slide relationships.
+ * The `p:sldId`s the slide loop acts on (`refs`), in order, each with its position in the list, given `rels` (the
+ * presentation's relationships): each one whose `r:id` names a slide relationship (an internal one of kind `slide`;
+ * of an Id written twice the first counts, as Rels.indexOf finds it, and the Id '' names none) that no earlier one
+ * names, and the first one that leads nowhere (no `r:id`, or one that names no slide relationship). The others would
+ * do nothing: a later reference through a relationship named before finds its part read (`seen`) by then, and a later
+ * one that leads nowhere warns nothing, as ResultBuilder.skipPart names the presentation's rels part once. Two slide
+ * relationships to one part both act: the loop finds the part read at the second (`seen`). So what is held is two
+ * numbers per slide relationship of the presentation, however long the list is; a slide's part is resolved (see
+ * Rels.targetAt) as the loop reaches it.
  */
 class SlideList implements SlideIdSink {
-  readonly refs: SlideRef[] = []
-  readonly #parts: ReadonlyMap<string, string>
-  /** The keys (see partKey) of the slide parts in `refs`. */
-  readonly #keys = new Set<string>()
+  readonly #rels: Rels
+  /** 1 at the index of each relationship acted on. */
+  readonly #named: Uint8Array
+  /** Two numbers per p:sldId acted on, in order: its position, and its relationship's index (-1: it leads nowhere). */
+  #acts = new Int32Array(16)
+  #length = 0
   #position = 0
-  #nowhere = false
+  /** Why the p:sldId that leads nowhere does; '' until there is one. */
+  #reason = ''
 
-  constructor(parts: ReadonlyMap<string, string>) {
-    this.#parts = parts
+  constructor(rels: Rels) {
+    this.#rels = rels
+    this.#named = new Uint8Array(rels.length)
   }
 
   add(id: string): void {
     const slide = ++this.#position
-    const part = id === '' ? undefined : this.#parts.get(id)
-    if (part === undefined) {
-      if (this.#nowhere) return
-      this.#nowhere = true
-      const reason =
+    const index = id === '' ? -1 : this.#rels.indexOf(id)
+    if (this.#rels.kindAt(index) !== 'slide') {
+      if (this.#reason !== '') return
+      this.#reason =
         id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
-      this.refs.push({ slide, part, reason })
+      this.#push(slide, -1)
       return
     }
-    const key = partKey(part)
-    if (this.#keys.has(key)) return
-    this.#keys.add(key)
-    this.refs.push({ slide, part, reason: '' })
+    if (this.#named[index] === 1) return
+    this.#named[index] = 1
+    this.#push(slide, index)
+  }
+
+  /** The p:sldIds acted on, in order. */
+  *refs(): Generator<SlideRef> {
+    for (let k = 0; k < this.#length; k += 2) {
+      const slide = this.#acts[k] as number
+      const index = this.#acts[k + 1] as number
+      yield index === -1
+        ? { slide, part: undefined, reason: this.#reason }
+        : { slide, part: this.#rels.targetAt(index), reason: '' }
+    }
+  }
+
+  #push(slide: number, index: number): void {
+    if (this.#length === this.#acts.length) {
+      const grown = new Int32Array(2 * this.#length)
+      grown.set(this.#acts)
+      this.#acts = grown
+    }
+    this.#acts[this.#length++] = slide
+    this.#acts[this.#length++] = index
   }
 }
 

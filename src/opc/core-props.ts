@@ -4,7 +4,7 @@ import { detach, StringJoiner } from '../core/strings'
 import { NS } from '../xml/namespaces'
 import type { XmlHandler, XmlName } from '../xml/parse'
 import type { OpcPackage } from './package'
-import type { Relationship } from './rels'
+import { type RelKind, Rels } from './rels'
 
 type TextField =
   | 'title'
@@ -33,8 +33,8 @@ const TEXT_FIELDS: readonly TextField[] = [
 const COUNT_FIELDS: readonly CountField[] = ['pages', 'words', 'slides']
 
 /** Relationship kinds of the two parts: Transitional and Strict spellings (the last segment of the type URI). */
-const CORE_KINDS: readonly string[] = ['core-properties', 'coreProperties']
-const APP_KINDS: readonly string[] = ['extended-properties', 'extendedProperties']
+const CORE_KINDS: readonly RelKind[] = ['core-properties', 'coreProperties']
+const APP_KINDS: readonly RelKind[] = ['extended-properties', 'extendedProperties']
 const CORE_PART = 'docProps/core.xml'
 const APP_PART = 'docProps/app.xml'
 /** A non-negative integer as xsd:int writes it. */
@@ -95,7 +95,7 @@ function appField(name: XmlName): Field | undefined {
  * that way count as missing. Security limits, structural ZIP errors, aborts and input read errors are thrown.
  */
 export async function readMetadata(pkg: OpcPackage): Promise<Metadata> {
-  let rels: readonly Relationship[] = []
+  let rels = Rels.EMPTY
   try {
     rels = await pkg.rels('')
   } catch (err) {
@@ -119,13 +119,8 @@ export async function readMetadata(pkg: OpcPackage): Promise<Metadata> {
 }
 
 /** The target of the first internal relationship of one of `kinds` that names a part, else `standard` if present. */
-function findPart(
-  pkg: OpcPackage,
-  rels: readonly Relationship[],
-  kinds: readonly string[],
-  standard: string,
-): string | undefined {
-  for (const r of rels) if (!r.external && kinds.includes(r.kind) && pkg.has(r.target)) return r.target
+function findPart(pkg: OpcPackage, rels: Rels, kinds: readonly RelKind[], standard: string): string | undefined {
+  for (const r of rels.of(...kinds)) if (pkg.has(r.target)) return r.target
   return pkg.has(standard) ? standard : undefined
 }
 

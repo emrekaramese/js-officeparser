@@ -54,17 +54,16 @@ export async function readSmartArt(
   seen: Set<string>,
   probed?: Set<string>,
 ): Promise<string[]> {
-  // [] when the host part has no rels part or it cannot be read; otherwise pkg.rel looks the Id up in the cached index.
-  if ((await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)).length === 0) return []
-  const data = followed(await pkg.rel(hostPart, dataRelId), 'diagramData')
+  // Rels.EMPTY, where no Id is found, when the host part has no rels part or it cannot be read.
+  const rels = await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)
+  const data = followed(rels.get(dataRelId), 'diagramData')
   if (data === undefined || !claim(data.target, seen, probed)) return []
   const maxChars = pkg.ctx.limits.maxOutputChars
   const model = new DataModelReader(data.target, maxChars)
   if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
 
   const drawingRelId = model.drawingRelId
-  const drawing =
-    drawingRelId === undefined ? undefined : followed(await pkg.rel(hostPart, drawingRelId), 'diagramDrawing')
+  const drawing = drawingRelId === undefined ? undefined : followed(rels.get(drawingRelId), 'diagramDrawing')
   // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
   if (drawing !== undefined && pkg.has(drawing.target) && claim(drawing.target, seen, probed)) {
     const reader = new DrawingReader(drawing.target, maxChars)
@@ -75,9 +74,9 @@ export async function readSmartArt(
   return model.texts(pkg.ctx.scheduler)
 }
 
-/** `rel` when it is internal and of `kind`; undefined otherwise. */
-function followed(rel: Relationship | undefined, kind: string): Relationship | undefined {
-  return rel !== undefined && !rel.external && rel.kind === kind ? rel : undefined
+/** `rel` when it is of `kind` (it is internal: Rels.get finds only the relationships followed); undefined otherwise. */
+function followed(rel: Relationship | undefined, kind: Relationship['kind']): Relationship | undefined {
+  return rel?.kind === kind ? rel : undefined
 }
 
 /**

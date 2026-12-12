@@ -14,6 +14,7 @@ import {
 import { extract, extractText } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
+import { Rels } from '../../../src/opc/rels.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
 import { asFailure, ctx, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
@@ -232,7 +233,7 @@ it('readSecondary rejects with signal.reason once the signal is aborted, whateve
   ).rejects.toBe(reason)
   expect(out.finish({}).warnings).toEqual([])
 })
-it('readRelsOrSkip turns an unreadable rels part into [] and one PART_SKIPPED; other errors pass through', async () => {
+it('readRelsOrSkip turns an unreadable rels part into Rels.EMPTY and one PART_SKIPPED; other errors pass through', async () => {
   const c = ctx()
   const bytes = buildPptx({
     slides: [{ shapes: '' }, { shapes: '' }],
@@ -240,10 +241,11 @@ it('readRelsOrSkip turns an unreadable rels part into [] and one PART_SKIPPED; o
   })
   const pkg = await openPackage(await readZip(await toSource(bytes, 1e9), c), c)
   const out = new ResultBuilder('pptx', c.opts)
-  expect((await readRelsOrSkip(pkg, out, 'ppt/slides/slide1.xml')).map((r) => r.kind)).toEqual(['slideLayout'])
-  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toEqual([])
-  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toEqual([])
-  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide9.xml')).toEqual([]) // no rels part: nothing to skip
+  // The layout relationship is not followed: only its Id is kept.
+  expect((await readRelsOrSkip(pkg, out, 'ppt/slides/slide1.xml')).length).toBe(1)
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toBe(Rels.EMPTY)
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide2.xml')).toBe(Rels.EMPTY)
+  expect(await readRelsOrSkip(pkg, out, 'ppt/slides/slide9.xml')).toBe(Rels.EMPTY) // no rels part: nothing to skip
   const r = out.finish({})
   expect([r.status, r.warnings.map((w) => [w.code, w.part])]).toEqual([
     'partial',

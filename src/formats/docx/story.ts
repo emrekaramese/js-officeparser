@@ -1,7 +1,6 @@
 import type { WarningKind } from '../../api/types'
 import type { OutputLimit } from '../../core/result'
 import { detach } from '../../core/strings'
-import type { Relationship } from '../../opc/rels'
 import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
@@ -45,12 +44,12 @@ export interface StoryEnv {
   /** include.hidden: whether hidden text is written (it is counted either way). */
   readonly includeHidden: boolean
   /**
-   * The header and footer parts the sections of a body may name (DOCX-17): the main part's internal `header` and
-   * `footer` relationships, by Id (of an Id written twice, the first; see sectionParts in read.ts). A reference whose
-   * `r:id` names none of its kind leads nowhere (see StoryReader, Sections). Empty where no header or footer is read:
-   * the other roots, an embedded document.
+   * The kind ('header' or 'footer') of the part a section of a body names by an `r:id` (DOCX-17): of the main part's
+   * internal `header` or `footer` relationship with that Id (of an Id written twice, the first; see sectionPart in
+   * read.ts); undefined when it names none. A reference whose `r:id` names none of its kind leads nowhere (see
+   * StoryReader, Sections). None is named where no header or footer is read: the other roots, an embedded document.
    */
-  readonly sectionParts: ReadonlyMap<string, Relationship>
+  readonly sectionKind: (id: string) => string | undefined
   /**
    * The texts of the part's SmartArt diagrams, read before the part (readSmartArt), by the Id of the part's
    * `diagramData` relationship: what a `dgm:relIds@r:dm` naming it plays as a text box.
@@ -419,7 +418,7 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  * - Sections (DOCX-17): in a body, each `w:sectPr` of a paragraph's own `w:pPr`, wherever the paragraph is, and each
  *   `w:sectPr` child of `w:body`, is a section, numbered from 0 in document order. The `w:headerReference` and
  *   `w:footerReference` children of each are collected in `sections` (SectionRef), in document order. One whose
- *   `r:id` names a part of its kind in `env.sectionParts` is kept unless an earlier one has its kind, type and `r:id`:
+ *   `r:id` names a part of its kind (`env.sectionKind`) is kept unless an earlier one has its kind, type and `r:id`:
  *   it would read nothing new, as the earlier one names the same part and comes first in reading order (by section,
  *   then type; TYPE_ORDER). Of the others, which lead nowhere (no `r:id`, an Id that names nothing, or names a part
  *   of another kind), only the first in reading order of each kind is kept, in its place: the one warning the main
@@ -636,7 +635,7 @@ export class StoryReader implements XmlHandler {
 
   /**
    * The header and footer references of the sections of the body read so far, in document order (see the class): of
-   * those that name a part of their kind in `env.sectionParts`, the first of each kind, type and `r:id`; of those that
+   * those that name a part of their kind (`env.sectionKind`), the first of each kind, type and `r:id`; of those that
    * lead nowhere, the first in reading order of each kind. Empty for the other roots.
    */
   get sections(): readonly SectionRef[] {
@@ -1358,7 +1357,7 @@ export class StoryReader implements XmlHandler {
     const type = REFERENCE_TYPES.get(attrs.get('type', NS.w) ?? 'default') ?? 'default'
     const id = attrs.get('id', NS.r) ?? ''
     const section = this.#sectionCount - 1
-    if (this.#env.sectionParts.get(id)?.kind !== kind) {
+    if (this.#env.sectionKind(id) !== kind) {
       // Sections only grow, so one held from an earlier section comes first; within a section, by type, then the first.
       const held = this.#nowhere[kind]
       if (held !== undefined && (held.section < section || TYPE_ORDER[held.type] <= TYPE_ORDER[type])) return

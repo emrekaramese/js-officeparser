@@ -4,7 +4,7 @@ import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/re
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
-import type { Relationship } from '../../opc/rels'
+import type { RelKind, Rels } from '../../opc/rels'
 import type { RecordBudget } from '../../xml/recorder'
 import { clip } from '../../xml/tokenizer'
 import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
@@ -30,8 +30,8 @@ interface Reading {
   readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
 }
 
-/** The section parts of a story part whose sections are not read (StoryEnv.sectionParts): none. */
-const NO_SECTION_PARTS: ReadonlyMap<string, Relationship> = new Map()
+/** The parts the sections of a story part whose sections are not read name (StoryEnv.sectionKind): none. */
+const NO_SECTION_PARTS = (): undefined => undefined
 
 /**
  * Reads a Word document (docx, docm, dotx, dotm; spec §8.3): the body of the main part `mainPart`, which the runner
@@ -69,8 +69,8 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
     budget: { chars: maxChars, events: maxBlocks + maxCells, blocks: maxBlocks, entries: pkg.zip.entries.length },
     env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
   }
-  const parts = sectionParts(rels)
-  const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels, parts))
+  const sectionKind = (id: string) => rels.kindAt(sectionPart(rels, id))
+  const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels, sectionKind))
   doc.sink.beginStory('body')
   await pkg.parse(mainPart, body)
   doc.sink.endStory()
@@ -82,45 +82,41 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   }
   if (include.comments) await readNotes(doc, rels, 'comments', 'comment')
   if (include.headersFooters) {
-    await readSectionParts(doc, mainPart, parts, body.sections, 'header')
-    await readSectionParts(doc, mainPart, parts, body.sections, 'footer')
+    await readSectionParts(doc, mainPart, rels, body.sections, 'header')
+    await readSectionParts(doc, mainPart, rels, body.sections, 'footer')
   }
 }
 
 /**
- * The environment of the story part `part`, whose root element is `w:<root>`, whose relationships are `rels` and the
- * parts whose sections may name `sectionParts` (the main part's; none for the other parts): the texts of its SmartArt
- * diagrams (see readDiagrams), then its altChunks (readChunks, with the document's budget), are read now, before the
- * part is parsed, and its content that is not extracted (charts, OLE objects, altChunks in other formats) is reported
- * for it.
+ * The environment of the story part `part`, whose root element is `w:<root>`, whose relationships are `rels` and whose
+ * sections name parts of the kinds `sectionKind` gives (the main part's; none for the other parts): the texts of its
+ * SmartArt diagrams (see readDiagrams), then its altChunks (readChunks, with the document's budget), are read now,
+ * before the part is parsed, and its content that is not extracted (charts, OLE objects, altChunks in other formats) is
+ * reported for it.
  */
 async function storyEnv(
   doc: Reading,
   part: string,
   root: StoryEnv['root'],
-  rels: readonly Relationship[],
-  sectionParts: ReadonlyMap<string, Relationship> = NO_SECTION_PARTS,
+  rels: Rels,
+  sectionKind: StoryEnv['sectionKind'] = NO_SECTION_PARTS,
 ): Promise<StoryEnv> {
   const smartArt = await readDiagrams(doc.pkg, part, rels, doc.out, doc.seen)
   const chunks = await readChunks(doc.pkg, part, doc.out, doc.budget)
   const warn = (kind: WarningKind): void => doc.out.warnUnsupported(part, kind)
-  return { ...doc.env, part, root, sectionParts, smartArt, chunks, warn }
+  return { ...doc.env, part, root, sectionKind, smartArt, chunks, warn }
 }
 
 /**
- * The header and footer parts the body's sections may name (DOCX-17): of `rels`, the main part's relationships, each
- * internal `header` or `footer` one, by its Id. Of an Id written twice the first counts, as OpcPackage.rel finds it,
- * so an Id whose first relationship is external or of another kind names none; nor does the Id ''.
+ * The index in `rels`, the main part's relationships, of the header or footer part a section of the body names by the
+ * Id `id` (DOCX-17): of the internal `header` or `footer` relationship with that Id. Of an Id written twice the first
+ * counts, as Rels.indexOf finds it, so an Id whose first relationship is external or of another kind names none; nor
+ * does the Id ''. -1 when it names none.
  */
-function sectionParts(rels: readonly Relationship[]): Map<string, Relationship> {
-  const parts = new Map<string, Relationship>()
-  const ids = new Set<string>()
-  for (const rel of rels) {
-    if (ids.has(rel.id)) continue
-    ids.add(rel.id)
-    if (rel.id !== '' && !rel.external && (rel.kind === 'header' || rel.kind === 'footer')) parts.set(rel.id, rel)
-  }
-  return parts
+function sectionPart(rels: Rels, id: string): number {
+  const index = id === '' ? -1 : rels.indexOf(id)
+  const kind = rels.kindAt(index)
+  return kind === 'header' || kind === 'footer' ? index : -1
 }
 
 /**
@@ -129,29 +125,29 @@ function sectionParts(rels: readonly Relationship[]): Map<string, Relationship> 
  */
 async function readNotes(
   doc: Reading,
-  rels: readonly Relationship[],
+  rels: Rels,
   kind: 'footnotes' | 'endnotes' | 'comments',
   story: 'footnote' | 'endnote' | 'comment',
 ): Promise<void> {
-  for (const rel of rels) {
+  for (const rel of rels.of(kind)) {
     if (doc.out.stopped) return
-    if (!rel.external && rel.kind === kind) await readStoryPart(doc, rel.target, story, kind)
+    await readStoryPart(doc, rel.target, story, kind)
   }
 }
 
 /**
  * Reads the header (or footer) parts the sections of the body name (DOCX-17, DOCX-18): of `sections`, the references
  * of `kind`, by section, and within a section `first`, `default`, then `even`, in document order for a type written
- * twice. Each is looked up in `parts`, the main part's header and footer relationships (see sectionParts): one that
- * names none of `kind`, and one without an `r:id`, is skipped with a PART_SKIPPED warning on the main part's rels part
- * (one per part, see ResultBuilder.skipPart, so a rels part that could not be read warns once; StoryReader holds only
- * the first such reference of each kind in this order, the one that warns). The target of any other is read as a story
- * of `kind` whose root element is `w:hdr` (`w:ftr`), see readStoryPart.
+ * twice. Each is looked up in `rels`, the main part's relationships (see sectionPart): one that names none of `kind`,
+ * and one without an `r:id`, is skipped with a PART_SKIPPED warning on the main part's rels part (one per part, see
+ * ResultBuilder.skipPart, so a rels part that could not be read warns once; StoryReader holds only the first such
+ * reference of each kind in this order, the one that warns). The target of any other is read as a story of `kind`
+ * whose root element is `w:hdr` (`w:ftr`), see readStoryPart.
  */
 async function readSectionParts(
   doc: Reading,
   mainPart: string,
-  parts: ReadonlyMap<string, Relationship>,
+  rels: Rels,
   sections: readonly SectionRef[],
   kind: 'header' | 'footer',
 ): Promise<void> {
@@ -166,8 +162,8 @@ async function readSectionParts(
     if (doc.out.stopped) return
     // Many references may name parts read already, which read nothing, so nothing else would yield or check the signal.
     await doc.pkg.ctx.scheduler.tick()
-    const rel = parts.get(ref.relId)
-    if (rel === undefined || rel.kind !== kind) {
+    const index = sectionPart(rels, ref.relId)
+    if (rels.kindAt(index) !== kind) {
       const reason =
         ref.relId === ''
           ? `A ${kind} reference has no relationship id`
@@ -175,7 +171,7 @@ async function readSectionParts(
       doc.out.skipPart(relsPart, reason)
       continue
     }
-    await readStoryPart(doc, rel.target, kind, root)
+    await readStoryPart(doc, rels.targetAt(index), kind, root)
   }
 }
 
@@ -216,13 +212,13 @@ async function readStoryPart(doc: Reading, part: string, story: StoryPart, root:
  */
 async function sidePart<T>(
   pkg: OpcPackage,
-  rels: readonly Relationship[],
+  rels: Rels,
   out: ResultBuilder,
-  kind: string,
+  kind: RelKind,
   empty: T,
   read: (pkg: OpcPackage, part: string) => Promise<T>,
 ): Promise<T> {
-  const rel = rels.find((r) => !r.external && r.kind === kind)
+  const rel = rels.first(kind)
   let value = empty
   if (rel !== undefined)
     await readSecondary(out, rel.target, async () => {

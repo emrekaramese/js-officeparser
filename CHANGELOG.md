@@ -6,6 +6,8 @@
 
 - A PPTX file whose slide list has many entries that lead nowhere no longer makes the reader hold one string per entry:
   memory stays small however long the list is, and the result is unchanged.
+- PPTX and DOCX files with many relationships (tens of thousands in one part) are read with far less memory: the reader
+  keeps only what it uses of each relationship, and the result is unchanged.
 
 ### Changed
 

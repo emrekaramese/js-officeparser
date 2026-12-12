@@ -1,9 +1,8 @@
 import type { ExtractOptions, ExtractSuccess } from '../../../src/api/types.ts'
 import { Numbering } from '../../../src/formats/docx/numbering.ts'
-import { type SectionRef, StoryReader } from '../../../src/formats/docx/story.ts'
+import { type SectionRef, type StoryEnv, StoryReader } from '../../../src/formats/docx/story.ts'
 import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
-import type { Relationship } from '../../../src/opc/rels.ts'
 import { parseXml } from '../../../src/xml/parse.ts'
 import { asSuccess, ctx, enc } from '../../helpers/common.ts'
 import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
@@ -337,6 +336,20 @@ describe('relationships and parts', () => {
       },
     ])
   })
+  it('the relationship id "" names no header, even when a header relationship has it', async () => {
+    const r = await read({
+      body: w.para('x') + sect(ref('header', 'default', '') + ref('header', 'first', 'rIdH')),
+      headers: { '': w.para('Boş'), rIdH: w.para('Üst') },
+    })
+    expect(parts(r)).toEqual(['body:x', 'header:Üst'])
+    expect(r.warnings).toEqual([
+      {
+        code: 'PART_SKIPPED',
+        part: 'word/_rels/document.xml.rels',
+        message: 'The part could not be read and was skipped: A header reference has no relationship id',
+      },
+    ])
+  })
   it('the main part’s relationships are read once: when they cannot be read, one warning, and only the body is read', async () => {
     const r = await read({
       body: w.para('x') + sect(ref('header', 'default', 'rIdH1')),
@@ -422,14 +435,11 @@ describe('StoryReader.sections', () => {
     beginTextBox: ignore,
     endTextBox: ignore,
   }
-  /** The header and footer relationships of a main part, by Id: what StoryEnv.sectionParts gives. */
-  const named = (kinds: Record<string, 'header' | 'footer'>): ReadonlyMap<string, Relationship> =>
-    new Map(
-      Object.entries(kinds).map(([id, kind]) => [
-        id,
-        { id, kind, type: DOCX_REL[kind], target: `word/${id}.xml`, external: false },
-      ]),
-    )
+  /** The kinds of the header and footer relationships of a main part, by Id: what StoryEnv.sectionKind gives. */
+  const named = (kinds: Record<string, 'header' | 'footer'>): StoryEnv['sectionKind'] => {
+    const byId = new Map(Object.entries(kinds))
+    return (id) => byId.get(id)
+  }
   const PARTS = named({
     rId1: 'header',
     rId2: 'header',
@@ -441,12 +451,12 @@ describe('StoryReader.sections', () => {
   const sections = async (
     xml: string,
     root: 'document' | 'hdr' = 'document',
-    sectionParts = PARTS,
+    sectionKind = PARTS,
   ): Promise<readonly SectionRef[]> => {
     const env = {
       part: 'word/document.xml',
       root,
-      sectionParts,
+      sectionKind,
       maxChars: 1000,
       maxDepth: 32,
       styles: StyleSheet.EMPTY,

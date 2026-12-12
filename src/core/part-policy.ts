@@ -1,7 +1,7 @@
 import { DocError } from '../api/errors'
 import type { OpcPackage } from '../opc/package'
 import { relsPartFor } from '../opc/part-name'
-import type { Relationship } from '../opc/rels'
+import { Rels } from '../opc/rels'
 import { type ResultBuilder, StopReading } from './result'
 
 /**
@@ -54,18 +54,13 @@ export async function readSecondary(
 }
 
 /**
- * The relationships of `part`, read as a part that may be skipped (see readSecondary): [] when its rels part cannot
- * be read for a skippable reason, with one PART_SKIPPED warning naming the rels part, so only what the relationships
- * lead to is lost and `part` itself is still read (spec §5.3). Also [] when `part` has no rels part, and once the
- * output has stopped unless `afterStop` (see readSecondary). Rejects like readSecondary otherwise.
+ * The relationships of `part`, read as a part that may be skipped (see readSecondary): Rels.EMPTY when its rels part
+ * cannot be read for a skippable reason, with one PART_SKIPPED warning naming the rels part, so only what the
+ * relationships lead to is lost and `part` itself is still read (spec §5.3). Also Rels.EMPTY when `part` has no rels
+ * part, and once the output has stopped unless `afterStop` (see readSecondary). Rejects like readSecondary otherwise.
  */
-export async function readRelsOrSkip(
-  pkg: OpcPackage,
-  out: PartOutput,
-  part: string,
-  afterStop = false,
-): Promise<readonly Relationship[]> {
-  let rels: readonly Relationship[] = []
+export async function readRelsOrSkip(pkg: OpcPackage, out: PartOutput, part: string, afterStop = false): Promise<Rels> {
+  let rels = Rels.EMPTY
   const ok = await readSecondary(
     out,
     relsPartFor(part),
@@ -74,5 +69,5 @@ export async function readRelsOrSkip(
     },
     afterStop,
   )
-  return ok ? rels : []
+  return ok ? rels : Rels.EMPTY
 }

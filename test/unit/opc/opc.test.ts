@@ -6,7 +6,7 @@ import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { readMetadata } from '../../../src/opc/core-props.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from '../../../src/opc/part-name.ts'
-import { relKind } from '../../../src/opc/rels.ts'
+import { Rels, relKind } from '../../../src/opc/rels.ts'
 import type { XmlHandler } from '../../../src/xml/parse.ts'
 import { normalizeZipName, readZip, type ZipArchive } from '../../../src/zip/archive.ts'
 import { ctFor, ctx, enc } from '../../helpers/common.ts'
@@ -146,8 +146,8 @@ it('reads rels, content types and metadata; missing rels are empty', async () =>
       'docProps/app.xml': APP(12),
     })),
   )
-  expect((await pkg.rels('')).find((r) => r.kind === 'officeDocument')?.target).toBe('ppt/presentation.xml')
-  expect(await pkg.rels('ppt/slides/slide9.xml')).toEqual([])
+  expect((await pkg.rels('')).first('officeDocument')?.target).toBe('ppt/presentation.xml')
+  expect(await pkg.rels('ppt/slides/slide9.xml')).toBe(Rels.EMPTY)
   expect(pkg.contentType('ppt/presentation.xml')).toBe(
     'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
   )
@@ -199,50 +199,97 @@ it('isSkippable', () => {
   expect(isSkippable(new Error('x'))).toBe(false)
 })
 
-it('resolves relationship targets against their source part; external targets stay as written', async () => {
+it('keeps the followed relationships, targets resolved against their source part; the others only hide their Id', async () => {
+  const STRICT = 'http://purl.oclc.org/ooxml/officeDocument/relationships/'
   const pkg = await openPackage(
     ...(await zipOf({
       'ppt/slides/_rels/slide1.xml.rels': RELS(
-        REL('rId1', `${T}image`, '../media/image1.png'),
-        REL('rId2', `${T}hyperlink`, '../x/a%20b.html', ' TargetMode="External"'),
-        REL('rId1', `${T}slideLayout`, '../slideLayouts/slideLayout1.xml'),
+        REL('rId1', `${T}notesSlide`, '../notesSlides/notesSlide1.xml'),
+        REL('rId2', `${T}diagramData`, '../x/a%20b.xml', ' TargetMode="External"'),
+        REL('rId1', `${T}diagramData`, '../diagrams/data1.xml'),
+        REL('rId4', `${T}image`, '../media/image1.png'),
         '<Relationship Id="rId3" Target="../media/no-type.png"/>',
+        '<Relationship Id="rId5" Type="x/diagramData"/>',
+        REL('rId2', `${T}diagramData`, 'data2.xml'),
+        REL('rId4', `${STRICT}diagramDrawing`, '/ppt/diagrams/drawing1.xml'),
+        REL('', `${STRICT}extendedProperties`, '../../docProps/app.xml'),
+        REL('rId6', 'diagramData', 'data3.xml'),
       ),
     })),
   )
   const rels = await pkg.rels('ppt/slides/slide1.xml')
-  expect(rels).toEqual([
-    { id: 'rId1', type: `${T}image`, kind: 'image', target: 'ppt/media/image1.png', external: false },
-    { id: 'rId2', type: `${T}hyperlink`, kind: 'hyperlink', target: '../x/a%20b.html', external: true },
-    {
-      id: 'rId1',
-      type: `${T}slideLayout`,
-      kind: 'slideLayout',
-      target: 'ppt/slideLayouts/slideLayout1.xml',
-      external: false,
-    },
+  // Of the relationships with a Type and a Target, the internal ones of a followed kind, in document order.
+  expect(rels.length).toBe(8)
+  expect([...rels.of('notesSlide', 'diagramData', 'diagramDrawing', 'extendedProperties')]).toEqual([
+    { id: 'rId1', kind: 'notesSlide', target: 'ppt/notesSlides/notesSlide1.xml' },
+    { id: 'rId1', kind: 'diagramData', target: 'ppt/diagrams/data1.xml' },
+    { id: 'rId2', kind: 'diagramData', target: 'ppt/slides/data2.xml' },
+    { id: 'rId4', kind: 'diagramDrawing', target: 'ppt/diagrams/drawing1.xml' },
+    { id: '', kind: 'extendedProperties', target: 'docProps/app.xml' },
+    { id: 'rId6', kind: 'diagramData', target: 'ppt/slides/data3.xml' },
   ])
+  expect([...rels.of('diagramDrawing')].map((r) => r.id)).toEqual(['rId4'])
+  expect(rels.first('diagramData')?.id).toBe('rId1')
+  expect(rels.first('slide')).toBeUndefined()
   // Cached by part name, which is compared case-insensitively.
   expect(await pkg.rels('PPT/Slides/Slide1.xml')).toBe(rels)
-  // The first of two relationships with one Id wins.
-  expect((await pkg.rel('ppt/slides/slide1.xml', 'rId1'))?.kind).toBe('image')
-  expect(await pkg.rel('ppt/slides/slide1.xml', 'rId9')).toBeUndefined()
-  expect(await pkg.rel('ppt/slides/slide2.xml', 'rId1')).toBeUndefined()
+  // A lookup by Id finds the first relationship with the Id, if it is followed: an external one, or one of a kind not
+  // followed, hides the later ones.
+  expect(rels.get('rId1')).toEqual({ id: 'rId1', kind: 'notesSlide', target: 'ppt/notesSlides/notesSlide1.xml' })
+  expect([rels.get('rId2'), rels.get('rId4'), rels.get('rId3'), rels.get('rId9')]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ])
+  expect([rels.indexOf('rId1'), rels.indexOf('rId2'), rels.indexOf('rId6'), rels.indexOf('RID6')]).toEqual([
+    0, -1, 7, -1,
+  ])
+  expect(rels.get('')?.kind).toBe('extendedProperties')
+  expect([rels.kindAt(0), rels.kindAt(1), rels.kindAt(3), rels.kindAt(-1), rels.kindAt(8)]).toEqual([
+    'notesSlide',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ])
+  expect((await pkg.rels('ppt/slides/slide2.xml')).get('rId1')).toBeUndefined()
+})
+it('finds each Id by its first relationship among many, however they sort', async () => {
+  const ids = ['rId1', 'rId10', 'rId1 ', 'RID1', 'rId', 'ç', '😀', '\uE000', 'a', 'rId10', '', 'rId1']
+  const many = Array.from({ length: 3000 }, (_, k) => `x${(k * 7919) % 3000}`)
+  const all = [...ids, ...many, ...ids]
+  const kinds = ['notesSlide', 'image', 'diagramData']
+  const pkg = await openPackage(
+    ...(await zipOf({
+      'ppt/slides/_rels/slide1.xml.rels': RELS(
+        ...all.map((id, k) => REL(id.replace('&', '&amp;'), `${T}${kinds[k % 3]}`, `t${k}.xml`)),
+      ),
+    })),
+  )
+  const rels = await pkg.rels('ppt/slides/slide1.xml')
+  expect(rels.length).toBe(all.length)
+  for (const id of new Set([...all, 'rId2', 'x', 'x3000', 'rI', '😀😀'])) {
+    const k = all.indexOf(id)
+    const expected =
+      k === -1 || kinds[k % 3] === 'image' ? undefined : { id, kind: kinds[k % 3], target: `ppt/slides/t${k}.xml` }
+    expect([id, rels.get(id)]).toEqual([id, expected])
+  }
 })
 it('targets written with backslashes find their part, its rels and its children', async () => {
   const pkg = await openPackage(
     ...(await zipOf({
       'ppt/_rels/presentation.xml.rels': RELS(REL('rId1', `${T}slide`, 'slides\\slide1.xml')),
       'ppt/slides/slide1.xml': '<a/>',
-      'ppt/slides/_rels/slide1.xml.rels': RELS(REL('rId1', `${T}image`, '..\\media\\i.png')),
-      'ppt/media/i.png': 'png',
+      'ppt/slides/_rels/slide1.xml.rels': RELS(REL('rId1', `${T}notesSlide`, '..\\notesSlides\\n.xml')),
+      'ppt/notesSlides/n.xml': '<n/>',
     })),
   )
-  const slide = (await pkg.rel('ppt/presentation.xml', 'rId1'))?.target
+  const slide = (await pkg.rels('ppt/presentation.xml')).get('rId1')?.target
   expect(slide).toBe('ppt/slides/slide1.xml')
-  const image = (await pkg.rel(slide ?? '', 'rId1'))?.target
-  expect(image).toBe('ppt/media/i.png')
-  expect(pkg.has(image ?? '')).toBe(true)
+  const notes = (await pkg.rels(slide ?? '')).get('rId1')?.target
+  expect(notes).toBe('ppt/notesSlides/n.xml')
+  expect(pkg.has(notes ?? '')).toBe(true)
 })
 it('broken relationships are CORRUPT for their rels part; parsing a missing part is CORRUPT', async () => {
   const pkg = await openPackage(...(await zipOf({ 'ppt/slides/_rels/slide1.xml.rels': '<broken' })))
@@ -251,7 +298,7 @@ it('broken relationships are CORRUPT for their rels part; parsing a missing part
   expect(err).toMatchObject({ code: 'CORRUPT', part: 'ppt/slides/_rels/slide1.xml.rels' })
   expect(isSkippable(err)).toBe(true)
   // The failure is cached too.
-  await expect(pkg.rel('ppt/slides/slide1.xml', 'rId1')).rejects.toBe(err)
+  await expect(pkg.rels('PPT/slides/slide1.xml')).rejects.toBe(err)
   const missing = await pkg.parse('ppt/slides/slide2.xml', NO_EVENTS).catch((e: unknown) => e)
   expect(missing).toBeInstanceOf(DocError)
   expect(missing).toMatchObject({ code: 'CORRUPT', message: 'Part not found', part: 'ppt/slides/slide2.xml' })
@@ -426,7 +473,7 @@ describe('ZIP items stored under URI-escaped names', () => {
 
   it('a target is the escaped name when only that is stored; the part and its content type are found', async () => {
     const pkg = await openPackage(...(await notes({ 'ppt/notes%201.xml': '<escaped/>' })))
-    const target = (await pkg.rel('ppt/presentation.xml', 'rId1'))?.target ?? ''
+    const target = (await pkg.rels('ppt/presentation.xml')).get('rId1')?.target ?? ''
     expect(target).toBe('ppt/notes%201.xml')
     expect(pkg.has(target)).toBe(true)
     expect(await roots(pkg, target)).toEqual(['escaped'])
@@ -434,17 +481,17 @@ describe('ZIP items stored under URI-escaped names', () => {
   })
   it('the decoded name stays primary', async () => {
     const decoded = await openPackage(...(await notes({ 'ppt/notes 1.xml': '<decoded/>' })))
-    expect((await decoded.rel('ppt/presentation.xml', 'rId1'))?.target).toBe('ppt/notes 1.xml')
+    expect((await decoded.rels('ppt/presentation.xml')).get('rId1')?.target).toBe('ppt/notes 1.xml')
     expect(decoded.contentType('ppt/notes 1.xml')).toBe(NOTES)
     const both = await openPackage(
       ...(await notes({ 'ppt/notes%201.xml': '<escaped/>', 'ppt/notes 1.xml': '<decoded/>' })),
     )
-    const target = (await both.rel('ppt/presentation.xml', 'rId1'))?.target ?? ''
+    const target = (await both.rels('ppt/presentation.xml')).get('rId1')?.target ?? ''
     expect(target).toBe('ppt/notes 1.xml')
     expect(await roots(both, target)).toEqual(['decoded'])
     // A target that names no stored part resolves to the decoded name.
     const none = await openPackage(...(await notes({})))
-    expect((await none.rel('ppt/presentation.xml', 'rId1'))?.target).toBe('ppt/notes 1.xml')
+    expect((await none.rels('ppt/presentation.xml')).get('rId1')?.target).toBe('ppt/notes 1.xml')
   })
 })
 
@@ -452,19 +499,19 @@ it('rels resolve against the stored name of the source part, whatever spelling a
   const files = {
     'ppt/slides/slide1.xml': '<s/>',
     'ppt/slides/_rels/slide1.xml.rels': RELS(
-      REL('rId1', `${T}image`, '../media/image1.png'),
-      REL('rId2', `${T}chart`, 'sub/chart1.xml'),
+      REL('rId1', `${T}diagramData`, '../media/image1.png'),
+      REL('rId2', `${T}diagramData`, 'sub/chart1.xml'),
     ),
   }
   const pkg = await openPackage(...(await zipOf(files)))
-  const targets = async (part: string) => (await pkg.rels(part)).map((r) => r.target)
+  const targets = async (part: string) => [...(await pkg.rels(part)).of('diagramData')].map((r) => r.target)
   expect(await targets('PPT/Slides/Slide1.xml')).toEqual(['ppt/media/image1.png', 'ppt/slides/sub/chart1.xml'])
   expect(await targets('ppt/slides/slide1.xml')).toEqual(['ppt/media/image1.png', 'ppt/slides/sub/chart1.xml'])
   // Without a stored source part, the given spelling is used, normalized.
   const orphan = await openPackage(
     ...(await zipOf({ 'ppt/slides/_rels/slide1.xml.rels': files['ppt/slides/_rels/slide1.xml.rels'] })),
   )
-  expect((await orphan.rels('\\PPT\\Slides\\Slide1.xml')).map((r) => r.target)).toEqual([
+  expect([...(await orphan.rels('\\PPT\\Slides\\Slide1.xml')).of('diagramData')].map((r) => r.target)).toEqual([
     'PPT/media/image1.png',
     'PPT/Slides/sub/chart1.xml',
   ])

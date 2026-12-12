@@ -5,7 +5,7 @@ import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/re
 import { toSource } from '../../io/source'
 import type { OpcPackage } from '../../opc/package'
 import { partKey } from '../../opc/part-name'
-import type { Relationship } from '../../opc/rels'
+import type { Relationship, RelKind, Rels } from '../../opc/rels'
 import { detect } from '../../sniff/detect'
 import { TextBuffer } from '../../text/normalize'
 import { type RecordBudget, Recorder, type Recording } from '../../xml/recorder'
@@ -66,11 +66,11 @@ const READ = new WeakMap<OpcPackage, Set<string>>()
 
 /**
  * Reads the altChunks of the story part `part` before it is parsed (DOCX-20…DOCX-22, spec §8.3, §9): the content of
- * the target of each internal `aFChunk` relationship of `part`, in relationship order, by relationship Id (of an Id
- * written twice, the first, as OpcPackage.rel finds). The relationships are the ones readDocx read for the part: the
- * package keeps them (OpcPackage.rels), so they are read once, and a rels part that cannot be read gives none, with
- * its one PART_SKIPPED warning (readRelsOrSkip). A relationship to a part read already, by this story part or an
- * earlier one of the document (partKey, see READ), gets an empty recording, so the part plays once.
+ * the target of each internal `aFChunk` relationship of `part`, in relationship order, by relationship Id (of two such
+ * relationships with one Id, the first). The relationships are the ones readDocx read for the part: the package keeps
+ * them (OpcPackage.rels), so they are read once, and a rels part that cannot be read gives none, with its one
+ * PART_SKIPPED warning (readRelsOrSkip). A relationship to a part read already, by this story part or an earlier one
+ * of the document (partKey, see READ), gets an empty recording, so the part plays once.
  *
  * A target that is not in the package is skipped (PART_SKIPPED, 'Part not found'). Else its content type, compared
  * ignoring case and parameters, decides:
@@ -96,8 +96,8 @@ export async function readChunks(
     read = new Set()
     READ.set(pkg, read)
   }
-  for (const rel of await readRelsOrSkip(pkg, out, part)) {
-    if (rel.external || rel.kind !== 'aFChunk' || chunks.has(rel.id)) continue
+  for (const rel of (await readRelsOrSkip(pkg, out, part)).of('aFChunk')) {
+    if (chunks.has(rel.id)) continue
     const key = partKey(rel.target)
     if (read.has(key)) {
       chunks.set(rel.id, EMPTY)
@@ -252,7 +252,7 @@ async function readBody(
     numbering,
     includeHidden: out.includeHidden,
     // Its headers and footers are not read: its section references lead nowhere, so one of each kind is held at most.
-    sectionParts: new Map(),
+    sectionKind: () => undefined,
     smartArt,
     warn: (kind) => out.warnUnsupported(part, kind),
     chunks: 'unsupported',
@@ -286,12 +286,12 @@ function within(out: ResultBuilder, part: string): PartOutput {
 /** What `read` gives of the target of the first internal relationship of kind `kind` of `rels`; `empty` without one. */
 async function firstOf<T>(
   pkg: OpcPackage,
-  rels: readonly Relationship[],
-  kind: string,
+  rels: Rels,
+  kind: RelKind,
   empty: T,
   read: (pkg: OpcPackage, part: string) => Promise<T>,
 ): Promise<T> {
-  const rel = rels.find((r) => !r.external && r.kind === kind)
+  const rel = rels.first(kind)
   return rel === undefined ? empty : read(pkg, rel.target)
 }
 
