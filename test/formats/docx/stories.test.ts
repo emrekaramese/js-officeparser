@@ -432,6 +432,10 @@ describe('StoryReader.sections', () => {
       includeHidden: false,
       smartArt: new Map(),
       warn: ignore,
+      chunks: new Map(),
+      stop: (): never => {
+        throw new Error('No altChunk is played here')
+      },
     } as const
     const reader = new StoryReader(sink, env)
     async function* one() {

@@ -91,7 +91,8 @@ export interface BlockSink {
   countHidden(kind: HiddenKind, n?: number): void
 }
 
-type OutputLimit = 'maxOutputChars' | 'maxBlocks' | 'maxCells'
+/** The limits that cut the output (spec §9): the output stops at them, or fails in error mode. */
+export type OutputLimit = 'maxOutputChars' | 'maxBlocks' | 'maxCells'
 
 const UNIT: Readonly<Record<OutputLimit, string>> = {
   maxOutputChars: 'characters',
@@ -448,6 +449,17 @@ export class ResultBuilder implements BlockSink {
       message: `The part could not be read and was skipped: ${reason}`,
       part: clip(part, MAX_PART),
     })
+  }
+
+  /**
+   * Stops the output at `limit` like a cut there: LIMIT_EXCEEDED in error mode, else OUTPUT_TRUNCATED. No-op once
+   * stopped. For a reader that knows content was lost to a limit before it reached the output (an embedded document
+   * whose recording was cut, see src/xml/recorder.ts), so that it is not lost silently.
+   */
+  stop(limit: OutputLimit): 'stopped' {
+    if (this.#stopped) return 'stopped'
+    if (this.#failOnLimit) this.#fail(limit)
+    return this.#truncate(limit)
   }
 
   /** Counts one unit in the output: a slide (pptx) or a sheet (xlsx). */

@@ -1,12 +1,15 @@
 import type { WarningKind } from '../../api/types'
+import type { OutputLimit } from '../../core/result'
 import { detach } from '../../core/strings'
 import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import { replay } from '../../xml/recorder'
 import { isOn } from '../../xml/xsd'
 import { lastSegment, unsupportedKind } from '../drawingml/graphic'
 import { OmmlLinearizer } from '../omml'
 import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
+import type { ChunkContent } from './altchunk'
 import { checkBoxText, FieldStack } from './fields'
 import type { ListKind, Numbering } from './numbering'
 import {
@@ -47,6 +50,17 @@ export interface StoryEnv {
   readonly smartArt: ReadonlyMap<string, readonly string[]>
   /** Reports content of the part that is not extracted: one UNSUPPORTED_CONTENT per part and kind, counted. */
   readonly warn: (kind: WarningKind) => void
+  /**
+   * The part's altChunks, read before the part (readChunks), by the Id of the part's `aFChunk` relationship: what a
+   * `w:altChunk@r:id` naming it plays. 'unsupported' in an embedded document: every altChunk there is reported, never
+   * read, so an embedded document reads no other.
+   */
+  readonly chunks: ReadonlyMap<string, ChunkContent> | 'unsupported'
+  /**
+   * Stops the output at `limit` (ResultBuilder.stop), then throws StopReading: after an altChunk whose recording was
+   * cut has played, so that what was cut is not lost silently.
+   */
+  readonly stop: (limit: OutputLimit) => never
 }
 
 /**
@@ -447,6 +461,16 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  * - SmartArt (DOCX-36): a `dgm:relIds` in a paragraph or where blocks go whose `r:dm` names a diagram of
  *   `env.smartArt` plays that diagram's texts as a text box, a plain paragraph each, where text is written; once per
  *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
+ * - AltChunks (DOCX-20…DOCX-22): a `w:altChunk` where blocks go (the story, a cell, a text box) or in a paragraph,
+ *   whose `r:id` names a chunk of `env.chunks`, plays it at its first reference (one naming no chunk there writes
+ *   nothing, and its content, `w:altChunkPr`, is never read): `events` are replayed to the sink (replay) where text is
+ *   written (#writes), so in place, into a cell's text in a cell, before the paragraph around it in a paragraph (as a
+ *   table there); hidden as content there is (#hiddenAt), then each paragraph that has text is passed with `hidden`,
+ *   its text written only with include.hidden (HiddenSink). When the recording was cut and the replay did not stop the
+ *   output, `env.stop(cut)` is called. `unsupported` is reported as `altchunk` (#unsupported: where text is written,
+ *   unless hidden while include.hidden is off); `skipped` plays nothing. Where text is not written, the first reference
+ *   plays nothing, no warning and no stop. With `env.chunks` 'unsupported' (an embedded document), every `w:altChunk`
+ *   is reported (#unsupported). In a table outside its cells, as a paragraph there, it is not read.
  * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
  *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
  *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through, but for the content
@@ -544,6 +568,8 @@ export class StoryReader implements XmlHandler {
   #mathPara: OpenMathPara | undefined
   /** The `r:dm` of the SmartArt diagrams played so far (see #smartArt). */
   readonly #played = new Set<string>()
+  /** The `r:id` of the altChunks played so far (see #altChunk). */
+  readonly #chunksPlayed = new Set<string>()
   /** The open fields of the story, or of the innermost open text box: each box has its own (see the class). */
   #fields: FieldStack
   /** Whether the fields around the innermost open text box show text (the boxes around it, the story); true outside. */
@@ -653,6 +679,12 @@ export class StoryReader implements XmlHandler {
     }
     if (local === 'p') {
       this.#openParagraph(depth)
+      return
+    }
+    if (local === 'altChunk') {
+      // Its content (w:altChunkPr) holds no text.
+      this.#skipDepth = depth
+      this.#altChunk(attrs.get('id', NS.r), context)
       return
     }
     if (local === 'txbxContent') {
@@ -818,8 +850,8 @@ export class StoryReader implements XmlHandler {
 
   /**
    * A `w:<local>` at `depth` in the innermost table outside its rows (`table`) or in its open row outside its cells
-   * (`row`): a row or a cell starts; a paragraph, a table or a text box is skipped, as its paragraphs would be outside
-   * the cells; anything else is read through.
+   * (`row`): a row or a cell starts; a paragraph, a table, a text box or an altChunk is skipped, as its paragraphs
+   * would be outside the cells; anything else is read through.
    */
   #tableContent(local: string, depth: number, context: 'table' | 'row'): void {
     const table = this.#tables.at(-1) as OpenTable
@@ -835,7 +867,8 @@ export class StoryReader implements XmlHandler {
         deleted: false,
         glyph: undefined,
       }
-    else if (local === 'p' || local === 'tbl' || local === 'txbxContent') this.#skipDepth = depth
+    else if (local === 'p' || local === 'tbl' || local === 'txbxContent' || local === 'altChunk')
+      this.#skipDepth = depth
   }
 
   /**
@@ -1105,6 +1138,29 @@ export class StoryReader implements XmlHandler {
     // The texts are normalized and not empty (readSmartArt): each counts when it is hidden.
     for (const text of texts) this.#sink.paragraph(shown ? text : '', PARAGRAPH, { hidden })
     this.#sink.endTextBox()
+  }
+
+  /**
+   * An altChunk (`w:altChunk`) in `context`, which names the chunk `relId` (see the class): with env.chunks
+   * 'unsupported' it is reported; else a chunk of env.chunks plays at its first reference, where text is written. A
+   * recording that was cut stops the output after it has played (env.stop), unless the replay stopped it already
+   * (StopReading passes through).
+   */
+  #altChunk(relId: string | undefined, context: Context): void {
+    const chunks = this.#env.chunks
+    if (chunks === 'unsupported') {
+      this.#unsupported('altchunk', context)
+      return
+    }
+    if (relId === undefined || this.#chunksPlayed.has(relId)) return
+    const chunk = chunks.get(relId)
+    if (chunk === undefined) return
+    this.#chunksPlayed.add(relId)
+    if (chunk.kind === 'unsupported') this.#unsupported('altchunk', context)
+    if (chunk.kind !== 'events' || !this.#writes()) return
+    const hidden = this.#hiddenAt(context)
+    replay(chunk.events, hidden ? new HiddenSink(this.#sink, this.#env.includeHidden) : this.#sink)
+    if (chunk.cut !== undefined) this.#env.stop(chunk.cut)
   }
 
   /**
@@ -1424,6 +1480,67 @@ export class StoryReader implements XmlHandler {
     const numId = paragraph.numId ?? chain?.numId
     if (numId === undefined) return undefined
     return numbering.listKind({ numId, ilvl: paragraph.ilvl ?? chain?.ilvl }, styles)
+  }
+}
+
+/**
+ * Passes the events of an altChunk in hidden content on to `sink` (see StoryReader, AltChunks): what is in the content
+ * of a hidden run is hidden with it, so each paragraph that has text (hasText), or holds hidden text already, is passed
+ * with `hidden` (counted once, as a paragraph of a hidden SmartArt diagram), its text kept only when `shown`
+ * (include.hidden); its kind and `joinNext` are kept. Every other event is passed on as it is.
+ */
+class HiddenSink implements WordprocSink {
+  readonly #sink: WordprocSink
+  readonly #shown: boolean
+
+  constructor(sink: WordprocSink, shown: boolean) {
+    this.#sink = sink
+    this.#shown = shown
+  }
+
+  paragraph(text: string, kind: ParaKind, flags?: ParaFlags): void {
+    const hidden = flags?.hidden === true || hasText(text)
+    this.#sink.paragraph(this.#shown ? text : '', kind, { ...flags, hidden })
+  }
+
+  beginTable(columns?: number): void {
+    this.#sink.beginTable(columns)
+  }
+
+  beginRow(): void {
+    this.#sink.beginRow()
+  }
+
+  beginCell(columns?: number): void {
+    this.#sink.beginCell(columns)
+  }
+
+  coveredCell(columns?: number): void {
+    this.#sink.coveredCell(columns)
+  }
+
+  skipCells(columns: number): void {
+    this.#sink.skipCells(columns)
+  }
+
+  endCell(): void {
+    this.#sink.endCell()
+  }
+
+  endRow(): void {
+    this.#sink.endRow()
+  }
+
+  endTable(): void {
+    this.#sink.endTable()
+  }
+
+  beginTextBox(): void {
+    this.#sink.beginTextBox()
+  }
+
+  endTextBox(): void {
+    this.#sink.endTextBox()
   }
 }
 

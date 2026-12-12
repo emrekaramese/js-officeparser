@@ -744,3 +744,32 @@ it('after an eviction, hasBlocksSince, setPathSince and rollback still see the o
   expect(c.fill(u, [p('x')])).toBe('stopped') // evicts 'b'
   expect(() => c.rollback(n)).toThrow(/placeholder reserved before this mark/)
 })
+
+it('stop cuts the output at a limit as an add that does not fit would; once stopped it changes nothing', () => {
+  const b = builder({ limits: { maxBlocks: 5, maxCells: 7 } })
+  b.add(p('a'))
+  expect(b.stop('maxCells')).toBe('stopped')
+  expect([b.stopped, b.add(p('b'))]).toEqual([true, 'stopped'])
+  // A later stop, at another limit, keeps the first cut and its warning.
+  expect(b.stop('maxOutputChars')).toBe('stopped')
+  expect(b.finish({})).toMatchObject({
+    status: 'partial',
+    text: 'a',
+    hidden: { complete: false },
+    warnings: [
+      {
+        code: 'OUTPUT_TRUNCATED',
+        message: 'The output was truncated at maxCells (7 table cells); the rest of the document was not read',
+        limit: 'maxCells',
+      },
+    ],
+  })
+  const failing = builder({ limits: { maxBlocks: 3 }, onOutputLimit: 'error' })
+  expect(() => failing.stop('maxBlocks')).toThrow(
+    expect.objectContaining({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxBlocks',
+      message: 'The extracted output is larger than maxBlocks (3 blocks)',
+    }),
+  )
+})

@@ -1,13 +1,15 @@
 import type { WarningKind } from '../../api/types'
 import { isSkippable, readRelsOrSkip, readSecondary } from '../../core/part-policy'
-import type { ResultBuilder } from '../../core/result'
+import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import { partKey, relsPartFor } from '../../opc/part-name'
 import type { Relationship } from '../../opc/rels'
+import type { RecordBudget } from '../../xml/recorder'
 import { clip } from '../../xml/tokenizer'
 import { readSmartArt } from '../drawingml/smartart'
 import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
+import { readChunks } from './altchunk'
 import { Numbering, readNumbering } from './numbering'
 import { type SectionRef, type StoryEnv, StoryReader } from './story'
 import { readStyles, StyleSheet } from './styles'
@@ -22,8 +24,10 @@ interface Reading {
    * read once (spec §8.3, §9), whatever relationship names it again.
    */
   readonly seen: Set<string>
+  /** What the recordings of the document's altChunks may hold, all of them together (see readChunks). */
+  readonly budget: RecordBudget
   /** What the story readers of the document share. */
-  readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden'>
+  readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
 }
 
 /** The `w:type`s of header and footer references, in the order they are read within a section (DOCX-17). */
@@ -37,7 +41,9 @@ const TYPE_ORDER: Readonly<Record<SectionRef['type'], number>> = { first: 0, def
  *
  * The main part's relationships are read first, once, as a part that may be skipped (readRelsOrSkip: without them
  * the body is read without its side parts, with one warning), then its styles and its numbering definitions (see
- * sidePart), before the body. After the body come, each part a story of its own read with readStoryPart:
+ * sidePart), before the body. Each story part's SmartArt and altChunks are read before it (see storyEnv); the
+ * altChunks of all the parts share one RecordBudget, and a cut one stops the output where it plays (StoryEnv.stop).
+ * After the body come, each part a story of its own read with readStoryPart:
  * - with include.footnotes, the target of each internal `footnotes` relationship of the main part, then of each
  *   `endnotes` one, in relationship order (`footnote`, `endnote`);
  * - with include.comments, of each `comments` one (`comment`);
@@ -50,13 +56,18 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   const rels = await readRelsOrSkip(pkg, out, mainPart)
   const styles = await sidePart(pkg, rels, out, 'styles', StyleSheet.EMPTY, readStyles)
   const numbering = await sidePart(pkg, rels, out, 'numbering', Numbering.EMPTY, readNumbering)
-  const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
+  const { maxOutputChars: maxChars, maxXmlDepth: maxDepth, maxBlocks, maxCells } = pkg.ctx.limits
+  const stop = (limit: OutputLimit): never => {
+    out.stop(limit)
+    throw new StopReading()
+  }
   const doc: Reading = {
     pkg,
     out,
     sink: new WordprocBuilder(out),
     seen: new Set([partKey(mainPart)]),
-    env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden },
+    budget: { chars: maxChars, events: maxBlocks + maxCells, entries: pkg.zip.entries.length },
+    env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
   }
   const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels))
   doc.sink.beginStory('body')
@@ -77,8 +88,9 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
 
 /**
  * The environment of the story part `part`, whose root element is `w:<root>` and whose relationships are `rels`: the
- * texts of its SmartArt diagrams are read now, before the part is parsed (see readDiagrams), and its content that is
- * not extracted (charts, OLE objects) is reported for it.
+ * texts of its SmartArt diagrams (see readDiagrams), then its altChunks (readChunks, with the document's budget), are
+ * read now, before the part is parsed, and its content that is not extracted (charts, OLE objects, altChunks in other
+ * formats) is reported for it.
  */
 async function storyEnv(
   doc: Reading,
@@ -87,8 +99,9 @@ async function storyEnv(
   rels: readonly Relationship[],
 ): Promise<StoryEnv> {
   const smartArt = await readDiagrams(doc.pkg, part, rels, doc.out, doc.seen)
+  const chunks = await readChunks(doc.pkg, part, doc.out, doc.budget)
   const warn = (kind: WarningKind): void => doc.out.warnUnsupported(part, kind)
-  return { ...doc.env, part, root, smartArt, warn }
+  return { ...doc.env, part, root, smartArt, chunks, warn }
 }
 
 /**

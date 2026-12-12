@@ -415,6 +415,10 @@ describe('choices the rules leave open', () => {
         includeHidden: false,
         smartArt: new Map(),
         warn: ignore,
+        chunks: new Map(),
+        stop: (): never => {
+          throw new Error('No altChunk is played here')
+        },
       } as const
       async function* one() {
         yield enc(docxFiles({ body })['word/document.xml'] as string)
