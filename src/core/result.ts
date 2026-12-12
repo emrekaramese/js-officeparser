@@ -252,12 +252,14 @@ export class ResultBuilder implements BlockSink {
           lineChars += length
         }
         const textLength = first < 0 ? 0 : lineChars + (last - first)
-        // The maxCells cut (the else-if below): TableReader.rows() (pptx) relies on it. When the rows it returns that
-        // this cut can let out hold no text but the table has text past them, rows() appends one internal row carrying
-        // that text, so that the table is cut (reported as truncated) instead of dropped as empty. That row must always
-        // fall at or after the first row this cut refuses (row floor(maxCells / width) when no cells are charged yet,
-        // an earlier one otherwise), so it is never output. Any change to this cut (the width it uses, the area charged
-        // per row) must keep that so; the test 'never outputs the internal row of text past maxCells' pins it.
+        // The maxCells cut (the else-if below): TableReader.rows() (pptx) and TableGrid.rows() (docx,
+        // src/formats/wordproc/grid.ts) rely on it. When the rows one returns that this cut can let out hold no text
+        // but the table has text past them, rows() appends one internal row carrying that text, so that the table is
+        // cut (reported as truncated) instead of dropped as empty. That row must always fall at or after the first row
+        // this cut refuses (row floor(maxCells / width) when no cells are charged yet, an earlier one otherwise), so it
+        // is never output. Any change to this cut (the width it uses, the area charged per row) must keep that so; the
+        // tests 'never outputs the internal row of text past maxCells' (pptx) and 'adds one internal row for text found
+        // only past the returned rows' (grid.test.ts) pin it.
         if (textLength > room) limit = 'maxOutputChars'
         else if (this.#cells + (k + 1) * width > this.#limits.maxCells) limit = 'maxCells'
         if (limit !== undefined) break

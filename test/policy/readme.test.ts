@@ -140,6 +140,9 @@ describe('README and types: DOCX in 2.1.0', () => {
       'In a DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with ' +
         "`source.part` naming each (`'body'`, `'footnote'`, …).",
     )
+    expect(blocks).toContain(
+      'The `path` of a body block is the headings above it; blocks outside the body have `path: []`.',
+    )
     expect(flat(jsdoc('blocks: Block[]'))).toContain(
       'In a DOCX file: the body, then the footnotes, endnotes, comments (with include.comments), headers and footers; ' +
         '`source.part` names each.',

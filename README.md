@@ -370,7 +370,9 @@ to change in `options.limits`, and the rest keep their defaults. `Infinity` turn
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
   `status: 'partial'` and an `OUTPUT_TRUNCATED` warning. The cut is made between blocks, and inside a table between
-  rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too.
+  rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
+  DOCX file (altChunk) is read ahead within these limits, and a cut made while it is read ahead names `maxOutputChars`,
+  or `maxBlocks` for its blocks and its table cells alike.
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 
@@ -639,9 +641,11 @@ In this release:
   - styles inherited from slide layouts and masters are not followed.
 - **No list numbers or right-to-left refinements in Word files.** List items carry `ordered` and `level`, not the number
   Word would show; right-to-left text is extracted in storage order.
-- **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored: that text is extracted even
-  when hidden, and a text box inside an equation is not read. Text in ordinary Word runs placed directly inside an
-  equation, outside its math runs, is not read.
+- **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored, so that text is extracted
+  even when hidden. A text box inside an equation is not read, and neither is text in ordinary Word runs placed directly
+  inside an equation, outside its math runs.
+- **Headers and footers in Word files.** First-page and even-page headers and footers are extracted even in documents
+  where Word would not show them (`w:titlePg`, `w:evenAndOddHeaders`).
 - **No chart text.** The titles, series and categories of charts are not extracted. A chart gives an
   `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date
