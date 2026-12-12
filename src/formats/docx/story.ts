@@ -76,8 +76,12 @@ const NOTES: ReadonlyMap<string, string> = new Map([
   ['comments', 'comment'],
 ])
 
-/** The `w:type` values, as written, of the notes that separate the notes from the text: not read (DOCX-19). */
-const SEPARATORS: ReadonlySet<string> = new Set(['separator', 'continuationSeparator'])
+/**
+ * The `w:type` values, as written, of the notes that are page layout, not text (DOCX-19): not read. The separators
+ * set the notes off from the text; the continuation notice is what Word shows only when a note goes on to the next
+ * page.
+ */
+const LAYOUT_NOTES: ReadonlySet<string> = new Set(['separator', 'continuationSeparator', 'continuationNotice'])
 
 /** What a `w:rPr` gives the hidden-text decision so far: its toggles (readToggle) and its first `w:rStyle@w:val`. */
 interface RunFormat extends ToggleState {
@@ -378,8 +382,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  * - The root element must be `w:<env.root>`; any other throws CORRUPT (unexpectedRoot). What is read is the content of
  *   the elements that hold the part's stories (DOCX-16): of a `w:document`, its `w:body`; of a `w:hdr` or `w:ftr`, the
  *   root itself; of a `w:footnotes`, `w:endnotes` or `w:comments`, each `w:footnote`, `w:endnote` or `w:comment` child
- *   in order, but for the notes whose `w:type` is `separator` or `continuationSeparator`, as written, whatever their
- *   id (DOCX-19). Any other child of a root is skipped. Each such element is read as a story of its own: the fields it
+ *   in order, but for the notes whose `w:type` is `separator`, `continuationSeparator` or `continuationNotice`, as
+ *   written, whatever their id (DOCX-19: page layout, see LAYOUT_NOTES). Any other child of a root is skipped. Each such element is read as a story of its own: the fields it
  *   leaves open end with it (FieldStack.reset), and so, for a note or a comment, does what its paragraphs hold in the
  *   sink (a pending join, text boxes waiting for their anchor): one empty plain paragraph at its end places them, and
  *   adds nothing else, so a note never runs into the next. The marks of notes and comments give no text (EXCLUDED).
@@ -754,7 +758,7 @@ export class StoryReader implements XmlHandler {
 
   /**
    * Whether a child `w:<local>` of the root (`attrs` its attributes) holds a story of the part: the `w:body` of a
-   * document, a note that is not a separator, a comment (see the class).
+   * document, a note that is not page layout (LAYOUT_NOTES), a comment (see the class).
    */
   #holdsStory(local: string, attrs: XmlAttrs): boolean {
     const root = this.#env.root
@@ -762,7 +766,7 @@ export class StoryReader implements XmlHandler {
     if (NOTES.get(root) !== local) return false
     if (root === 'comments') return true
     const type = attrs.get('type', NS.w)
-    return type === undefined || !SEPARATORS.has(type)
+    return type === undefined || !LAYOUT_NOTES.has(type)
   }
 
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */

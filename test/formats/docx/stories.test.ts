@@ -31,6 +31,8 @@ const FULL: DocxSpec = {
 
 /** The namespace declaration of the parts these tests write by hand. */
 const NS_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+/** The relationship type of the document settings part (word/settings.xml). */
+const SETTINGS_REL = DOCX_REL.styles.replace(/styles$/, 'settings')
 /** A hidden paragraph mark: the paragraph joins the next one. */
 const HIDDEN_MARK = '<w:rPr><w:vanish/></w:rPr>'
 
@@ -60,11 +62,31 @@ it('follows include: comments are off by default; footnotes and headersFooters t
   })
   expect(hidden.hidden.paragraphs).toBe(0)
 })
-it('knows separators by w:type, not by id (DOCX-19)', async () => {
+it('a part that include turns off is not counted either: hidden text in notes, headers and footers', async () => {
+  const hiddenText = w.p(w.r('gizli', '<w:vanish/>'))
+  const spec: DocxSpec = {
+    body: w.para('x') + sect(ref('header', 'default', 'rIdH1') + ref('footer', 'default', 'rIdF1')),
+    footnotes: `<w:footnote w:id="1">${hiddenText}</w:footnote>`,
+    endnotes: `<w:endnote w:id="1">${hiddenText}</w:endnote>`,
+    headers: { rIdH1: hiddenText },
+    footers: { rIdF1: hiddenText },
+  }
+  const counted = async (include: NonNullable<ExtractOptions['include']>) =>
+    (await read(spec, { include })).hidden.paragraphs
+  expect(await counted({})).toBe(4)
+  expect(await counted({ footnotes: false })).toBe(2)
+  expect(await counted({ headersFooters: false })).toBe(2)
+  expect(await counted({ footnotes: false, headersFooters: false })).toBe(0)
+})
+it('knows separators and the continuation notice by w:type, not by id (DOCX-19)', async () => {
   const r = await read({
     body: w.para('x'),
     footnotes:
-      note('0', 'Kimliği sıfır') + note('5', 'ayraç', 'separator') + note('6', 'devam', 'continuationSeparator'),
+      note('0', 'Kimliği sıfır') +
+      note('5', 'ayraç', 'separator') +
+      note('6', 'devam', 'continuationSeparator') +
+      note('7', 'devamı var', 'continuationNotice'),
+    endnotes: `<w:endnote w:type="continuationNotice" w:id="1">${w.para('sonnot devamı')}</w:endnote>`,
   })
   expect(parts(r)).toEqual(['body:x', 'footnote:Kimliği sıfır'])
 })
@@ -145,9 +167,49 @@ it('skips a header it cannot find or read; the rest is read (DOCX-39)', async ()
     rels: [{ id: 'rIdDis', type: DOCX_REL.header, target: 'https://example.com/h.xml', external: true }],
   })
   expect(r).toMatchObject({ status: 'partial', text: 'x\n\nAlt' })
-  expect(asSuccess(r).warnings.map((x) => [x.code, x.part])).toEqual([
-    ['PART_SKIPPED', 'word/_rels/document.xml.rels'],
-    ['PART_SKIPPED', 'word/header-rIdBozuk.xml'],
+  // One warning for the rels part, with the first reason: the first header read is the `first` one, rIdDis.
+  expect(asSuccess(r).warnings.map((x) => [x.code, x.part, x.message])).toEqual([
+    [
+      'PART_SKIPPED',
+      'word/_rels/document.xml.rels',
+      'The part could not be read and was skipped: Relationship rIdDis not found or not a header',
+    ],
+    [
+      'PART_SKIPPED',
+      'word/header-rIdBozuk.xml',
+      expect.stringMatching(/^The part could not be read and was skipped: /),
+    ],
+  ])
+})
+it('names the reference that leads nowhere: a missing relationship, or one of another type (DOCX-39)', async () => {
+  const skipped = (id: string, kind: string) => [
+    'PART_SKIPPED',
+    'word/_rels/document.xml.rels',
+    `The part could not be read and was skipped: Relationship ${id} not found or not a ${kind}`,
+  ]
+  const warnings = async (spec: DocxSpec) => {
+    const r = await read(spec)
+    return [parts(r), r.warnings.map((x) => [x.code, x.part, x.message])]
+  }
+  expect(await warnings({ body: w.para('x') + sect(ref('header', 'default', 'rIdYok')) })).toEqual([
+    ['body:x'],
+    [skipped('rIdYok', 'header')],
+  ])
+  expect(await warnings({ body: w.para('x') + sect(ref('footer', 'default', 'rIdYok')) })).toEqual([
+    ['body:x'],
+    [skipped('rIdYok', 'footer')],
+  ])
+  // A footer's relationship named as a header: skipped as a header, read as the footer it is.
+  expect(
+    await warnings({
+      body: w.para('x') + sect(ref('header', 'default', 'rIdF') + ref('footer', 'default', 'rIdF')),
+      footers: { rIdF: w.para('Alt') },
+    }),
+  ).toEqual([['body:x', 'footer:Alt'], [skipped('rIdF', 'header')]])
+  // The styles part's relationship named as a footer.
+  expect(await warnings({ body: w.para('x') + sect(ref('footer', 'default', 'rIdStyles')), styles: '' })).toEqual([
+    ['body:x'],
+    [skipped('rIdStyles', 'footer')],
   ])
 })
 it('a footnotes part with another root element is skipped', async () => {
@@ -251,7 +313,10 @@ describe('relationships and parts', () => {
       body:
         w.para('x') + sect(`${ref('header', 'even', 'rIdE')}${ref('header', 'first', 'rIdF')}<w:titlePg w:val="0"/>`),
       headers: { rIdE: w.para('Çift'), rIdF: w.para('İlk') },
+      // Related as Word relates it, so a reader that honoured the setting would find it.
+      rels: [{ id: 'rIdSettings', type: SETTINGS_REL, target: 'settings.xml' }],
       parts: { 'word/settings.xml': `<w:settings ${NS_W}><w:evenAndOddHeaders w:val="false"/></w:settings>` },
+      overrides: { 'word/settings.xml': 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml' },
     })
     expect(parts(r)).toEqual(['body:x', 'header:İlk', 'header:Çift'])
   })
