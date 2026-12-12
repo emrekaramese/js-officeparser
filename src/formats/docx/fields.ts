@@ -45,19 +45,31 @@ function isFormValue(type: string): boolean {
  * A field's type is the first word of its instruction (white space of any kind around it), in any case. What is held
  * is bounded: at most `maxDepth` fields, each with the first 64 characters of its instruction and the entry it was
  * given (StoryReader gives one bounded by the output limit). A step costs at most those 64 characters; dropDown one
- * copy of its entry.
+ * copy of its entry. The fields of a text box are a FieldStack of their own (StoryReader): the fields open around the
+ * box (`outside`) count towards `maxDepth` too, so all the stacks open at once hold at most `maxDepth` fields.
  */
 export class FieldStack {
   readonly #maxDepth: number
   readonly #part: string
   readonly #fields: Field[] = []
+  /** The number of fields open in the stacks around this one, which stay open while it is used. */
+  readonly #outside: number
   /** The number of open fields that hide the text (Field.hides). */
   #hiding = 0
 
-  /** `maxDepth`: limits.maxXmlDepth, the most fields open at once; `part`: the story part, for that error. */
-  constructor(maxDepth: number, part: string) {
+  /**
+   * `maxDepth`: limits.maxXmlDepth, the most fields open at once; `part`: the story part, for that error; `outside`:
+   * the fields open in the stacks around this one (see the class).
+   */
+  constructor(maxDepth: number, part: string, outside = 0) {
     this.#maxDepth = maxDepth
     this.#part = part
+    this.#outside = outside
+  }
+
+  /** The number of fields open at once in this stack and those around it. */
+  get open(): number {
+    return this.#outside + this.#fields.length
   }
 
   /**
@@ -68,9 +80,12 @@ export class FieldStack {
     return this.#hiding === 0
   }
 
-  /** Opens a field, in its instruction. More than `maxDepth` open fields throw DocError LIMIT_EXCEEDED (`maxXmlDepth`). */
+  /**
+   * Opens a field, in its instruction. More than `maxDepth` open fields (this stack's and those around it) throw
+   * DocError LIMIT_EXCEEDED (`maxXmlDepth`).
+   */
   begin(): void {
-    if (this.#fields.length >= this.#maxDepth)
+    if (this.open >= this.#maxDepth)
       throw new DocError('LIMIT_EXCEEDED', `Fields are nested deeper than maxXmlDepth (${this.#maxDepth})`, {
         limit: 'maxXmlDepth',
         part: this.#part,

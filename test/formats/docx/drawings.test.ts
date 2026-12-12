@@ -4,7 +4,7 @@ import { StoryReader } from '../../../src/formats/docx/story.ts'
 import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
 import { parseXml } from '../../../src/xml/parse.ts'
-import { asSuccess, ctx, enc } from '../../helpers/common.ts'
+import { asFailure, asSuccess, ctx, enc } from '../../helpers/common.ts'
 import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
 import { SMARTART_REL_ID } from '../../helpers/pptx.ts'
 import { readDocument } from '../../helpers/read.ts'
@@ -294,7 +294,85 @@ describe('choices the rules leave open', () => {
     const r = await read({ body: w.tbl(w.tr(w.tc(p)), 1) }, { limits: { maxOutputChars: 10 } })
     expect([r.status, r.text, r.warnings]).toEqual(['ok', 'a bcd', []])
   })
-  it('bounds the text of a text box paragraph together with the paragraphs it is anchored in (spec §5.2, §9)', async () => {
+  it("equations read tracked insertions, content controls and other wrappers through: what they hold is the equation's (D02)", async () => {
+    const m = (t: string) => `<m:r><m:t>${t}</m:t></m:r>`
+    const ins = (x: string) => `<w:ins w:id="2" w:author="x">${x}</w:ins>`
+    const fraction = `<m:f><m:num>${m('a')}</m:num><m:den>${m('b')}</m:den></m:f>`
+    const math = (x: string) => w.p(`<m:oMath>${x}</m:oMath>`)
+    const body =
+      math(m('a') + ins(m('b') + m('c'))) +
+      math(m('x=') + ins(fraction + m('c'))) +
+      math(
+        `<w:moveTo w:id="3" w:author="x">${m('d')}${m('e')}</w:moveTo>${sdt('<w:alias w:val="d"/>', m('f') + m('g'))}`,
+      ) +
+      math(
+        `<w:customXml w:element="x">${m('h')}<w:smartTag w:element="y">${m('i')}${m('j')}</w:smartTag></w:customXml>`,
+      ) +
+      math(
+        `<m:r><w:rPr><w:b/></w:rPr><m:t>k</m:t></m:r><w:del w:id="4" w:author="x">${m('silinen')}</w:del>${m('l')}`,
+      ) +
+      w.p(`<m:oMathPara><m:oMath>${ins(m('m') + m('n'))}</m:oMath><m:oMath>${m('o')}</m:oMath></m:oMathPara>`)
+    expect(await texts({ body })).toEqual(['abc', 'x=(a)/(b)c', 'defg', 'hij', 'kl', 'mn o'])
+  })
+  it('a text box has fields of its own: those it leaves open end with it, those around it go on after it', async () => {
+    const body =
+      w.p(w.r('a ') + box(w.p(fld('begin') + instr(' X ') + w.r('k')) + w.para('kutu sonra')) + w.r('görünmeli')) +
+      w.para('sonraki') +
+      // The result of a field around the box shows it; an end in the box does not end that field.
+      w.p(
+        fld('begin') +
+          instr(' REF x ') +
+          fld('separate') +
+          w.r('sonuç') +
+          box(w.p(fld('end') + w.r('kutu'))) +
+          w.r(' devam') +
+          fld('end') +
+          w.r(' son'),
+      ) +
+      // In the instruction of a field around it, a box's text is not written, whatever its own fields show.
+      w.p(
+        fld('begin') +
+          instr(' REF y ') +
+          box(w.p(fld('begin') + instr(' PAGE ') + fld('separate') + w.r('gizli') + fld('end'))) +
+          fld('separate') +
+          w.r('s') +
+          fld('end'),
+      )
+    expect(await texts({ body })).toEqual(['a görünmeli', 'sonraki', 'sonuç devam son', 'kutu', 's'])
+    // The fields open around a box count towards the limit with its own.
+    const deep = (n: number) => w.p(fld('begin').repeat(6) + box(w.p(fld('begin').repeat(n))))
+    expect((await read({ body: deep(6) }, { limits: { maxXmlDepth: 12 } })).status).toBe('empty')
+    expect(asFailure(await readDocument({ body: deep(7) }, { limits: { maxXmlDepth: 12 } })).error).toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxXmlDepth',
+    })
+  })
+  it('a text box in a cell whose text is hidden or not written adds no line to the cell; the hidden paragraphs count', async () => {
+    const cell = (content: string) => w.tbl(w.tr(w.tc(w.p(w.r('h') + content + box(w.para('kutu'))))), 1)
+    const rows = async (body: string, hidden = false) => {
+      const r = await read({ body, smartArt }, { include: { hidden } })
+      return [r.blocks.map((b) => (b.kind === 'table' ? b.rows : b.text)), r.hidden.paragraphs]
+    }
+    // A hidden box, hidden SmartArt, a box in a field instruction.
+    expect(await rows(cell(box(w.para('x') + w.para('y'), vanish)))).toEqual([[[['h\nkutu']]], 2])
+    expect(await rows(cell(box(w.para('x') + w.para('y'), vanish)), true)).toEqual([[[['h\nx\ny\nkutu']]], 2])
+    expect(await rows(cell(frame(vanish)))).toEqual([[[['h\nkutu']]], 2])
+    expect(await rows(cell(fld('begin') + instr(' REF x ') + box(w.para('talimat')) + fld('end')))).toEqual([
+      [[['h\nkutu']]],
+      0,
+    ])
+  })
+  it('a heading with text on both sides of a text box keeps all its text; the box follows it', async () => {
+    const styles = w.style('paragraph', 'B1', '<w:name w:val="heading 1"/>')
+    const body = w.p(w.r('Baş ') + box(w.para('kutu')) + w.r('lık'), '<w:pStyle w:val="B1"/>') + w.para('sonra')
+    const r = await read({ styles, body })
+    expect(r.blocks.map((b) => [b.kind, b.text, b.path])).toEqual([
+      ['heading', 'Baş lık', []],
+      ['paragraph', 'kutu', ['Baş lık']],
+      ['paragraph', 'sonra', ['Baş lık']],
+    ])
+  })
+  it('bounds the text of a nested paragraph together with the paragraphs it is in: a text box paragraph, a malformed one (spec §5.2, §9)', async () => {
     const paragraphs = async (body: string, maxChars: number) => {
       const out: string[] = []
       const ignore = () => {}
@@ -338,10 +416,19 @@ describe('choices the rules leave open', () => {
       'fgh',
       'abcde',
     ])
-    // Before the paragraph around it in the output (directly in it, in a table in it): the room that paragraph had.
+    // Before the paragraph around it in the output (directly in it, in a table in it): bounded the same way, so the
+    // output is cut earlier than it could be (the text held around it still comes after it), with its warning.
     const link = `<w:hyperlink>${w.para('klmnopqrst')}</w:hyperlink>`
-    expect(await paragraphs(w.p(w.r('abcdefghij') + link), 10)).toEqual(['klmnopqrst', 'abcdefghij'])
+    expect(await paragraphs(w.p(w.r('abcdefghij') + link), 10)).toEqual(['k', 'abcdefghij'])
     const table = w.tbl(w.tr(w.tc(w.para('klmnopqrst'))), 1)
-    expect(await paragraphs(w.p(w.r('abcdefghij') + table), 10)).toEqual(['klmnopqrst', 'abcdefghij'])
+    expect(await paragraphs(w.p(w.r('abcdefghij') + table), 10)).toEqual(['k', 'abcdefghij'])
+    const cut = await read({ body: w.p(w.r('abcdefghij') + link) }, { limits: { maxOutputChars: 10 } })
+    expect([cut.status, cut.text, cut.warnings.map((x) => x.code)]).toEqual(['partial', 'k', ['OUTPUT_TRUNCATED']])
+    // Nested to any depth (malformed `w:p` in `w:hyperlink` in `w:p`...): at most the limit and one character each.
+    const nest = (n: number): string =>
+      n === 0 ? w.para('abcdefghij') : w.p(`${w.r('abcdefghij')}<w:hyperlink>${nest(n - 1)}</w:hyperlink>`)
+    const deep = await paragraphs(nest(12), 10)
+    expect(deep).toEqual([...Array<string>(12).fill('a'), 'abcdefghij'])
+    expect(deep.join('').length).toBeLessThanOrEqual(10 + 13)
   })
 })

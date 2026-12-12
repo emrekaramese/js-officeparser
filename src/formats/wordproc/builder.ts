@@ -240,7 +240,9 @@ interface Heading {
  *   (the first block of the output has none) or is more than maxBlocks blocks: the paragraph that reports a cut is
  *   kept, as TextBuffer keeps the character that does. When boxes are placed after an anchor, their paragraphs past
  *   those bounds are let go from the end. A paragraph with no text is not held there, as it adds nothing.
- * - A box in a cell is held like the cell's text, in one TextBuffer: its paragraphs with no text are line breaks.
+ * - A box in a cell is held like the cell's text, in one TextBuffer: its paragraphs with no text are line breaks. A box
+ *   whose text has no character that is kept (all its paragraphs without text: hidden, or not written) adds no line
+ *   to the cell, as a story-level box adds no block and a flattened table without text nothing.
  *
  * - A header or footer story whose text (its normalized block texts, tables included, joined with '\n\n') equals that
  *   of an earlier kept story of the same part is taken back (ResultBuilder.mark/rollback), its hidden counts included.
@@ -715,9 +717,12 @@ function appendLine(l: Lines, text: string): void {
   l.text.append(text)
 }
 
-/** Appends the paragraphs of `other` to `l` as appendLine would, one by one; `other` is not to be used again. */
+/**
+ * Appends the paragraphs of `other` (a text box's) to `l` as appendLine would, one by one, unless their text has no
+ * kept character (its output length is 0): then they add nothing. `other` is not to be used again.
+ */
 function appendLines(l: Lines, other: Lines): void {
-  if (!other.lines) return
+  if (!other.lines || other.text.length === 0) return
   if (l.lines) l.text.append('\n')
   l.lines = true
   l.text.absorb(other.text)

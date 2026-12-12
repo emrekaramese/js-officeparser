@@ -205,6 +205,18 @@ interface FormData {
   entry: string | undefined
 }
 
+/**
+ * An open `w:txbxContent` (a text box): its depth, and what of the fields around it its own (StoryReader.#fields)
+ * replace while it is read.
+ */
+interface OpenBox {
+  readonly depth: number
+  /** The fields of the story around it, as they were when it started, and given back at its end. */
+  readonly fields: FieldStack
+  /** Whether the fields of the stories around that one show text (StoryReader.#around, before the box). */
+  readonly around: boolean
+}
+
 /** An open `w:object` (an embedded or linked object): its depth, and whether it has been found to be an OLE object. */
 interface OpenObject {
   readonly depth: number
@@ -331,7 +343,7 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   text is not read are written all the same, without their text.
  * - Complex fields (DOCX-03, DOCX-26): the `w:fldChar`s of a paragraph (`w:fldCharType` exactly `begin`, `separate`
  *   or `end`) open, separate and close fields on a FieldStack, which spans paragraphs and is emptied at the end of the
- *   story; the text of a paragraph's `w:instrText`s is the instruction of the innermost open field, never text. Text
+ *   story; a text box has its own, as Word reads each box as a story of its own (see Text boxes); the text of a paragraph's `w:instrText`s is the instruction of the innermost open field, never text. Text
  *   (every event above, and what follows) is written only where FieldStack.visible: the results of the outermost
  *   fields, not their instructions nor the cached values of the fields nested in those. The content of a `w:fldChar`
  *   gives no text; of a begin, the `w:ffData` gives its form field the state of its first `w:checkBox` (its first
@@ -353,12 +365,14 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `mc:AlternateContent` (its first `mc:Choice`, see parseXml), so a box Word writes twice (wps and VML) is read once,
  *   and so is each box of a group (`wpg`), in document order. The paragraph a box is in (its anchor) keeps its text,
  *   properties and flags while the box is read, and reading goes on in it after the box; WordprocBuilder places the
- *   box's paragraphs after it.
+ *   box's paragraphs after it. The fields of a box are its own: those open around it neither close nor separate in
+ *   it, those it opens end with it; its text is written where both its fields and those around it show text.
  * - SmartArt (DOCX-36): a `dgm:relIds` in a paragraph or where blocks go whose `r:dm` names a diagram of
  *   `env.smartArt` plays that diagram's texts as a text box, a plain paragraph each, where text is written; once per
  *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
- * - Equations (DOCX-23, DOCX-24): the events inside an `m:oMath` of a paragraph (not the `m:oMath` itself, nor the
- *   excluded subtrees in it) go to an OmmlLinearizer, whose text is written at its end; the equations of an
+ * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
+ *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
+ *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through; the equations of an
  *   `m:oMathPara` of that paragraph that give text are written with one space between them. An `m:oMath` outside a
  *   paragraph, or where text is not written, is skipped whole.
  * - Content that is not extracted (DOCX-37): an `a:graphicData` whose `uri` names a chart (unsupportedKind of its
@@ -385,9 +399,9 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02), but for what Tables says; the parser has
  *   already skipped the ignorable ones.
  *
- * Each open paragraph's text is held in a TextBuffer, bounded together with the paragraphs it is anchored in (see
+ * Each open paragraph's text is held in a TextBuffer, bounded together with the paragraphs it is in (see
  * #openParagraph), so what is held is bounded by the output limit (spec §5.2, §9); so are a dropdown's entry (#held)
- * and an equation's text (OmmlLinearizer), and the FieldStack is bounded by `env.maxDepth`. A `w:p` inside an open one
+ * and an equation's text (OmmlLinearizer), and the open fields, of the story and its boxes together, by `env.maxDepth`. A `w:p` inside an open one
  * (in a text box, or anywhere else) is a paragraph of its own, of the kind its own `w:pPr` gives: written when it
  * ends, before the one around it, whose reading then goes on. Every sink.beginTextBox has its sink.endTextBox, at the
  * end of the element that began it. Errors of `sink` (StopReading once the output has stopped) and of the FieldStack
@@ -432,8 +446,8 @@ export class StoryReader implements XmlHandler {
    */
   readonly #blockText: TextBuffer
   readonly #cellText: TextBuffer
-  /** The depths of the open `w:txbxContent` (text boxes), innermost last. */
-  readonly #boxes: number[] = []
+  /** The open `w:txbxContent` (text boxes), innermost last. */
+  readonly #boxes: OpenBox[] = []
   /** The open `w:object`, innermost last. */
   readonly #objects: OpenObject[] = []
   /** The linearizer of the open `m:oMath`, and its depth; undefined and 0 when there is none. */
@@ -443,8 +457,10 @@ export class StoryReader implements XmlHandler {
   #mathPara: OpenMathPara | undefined
   /** The `r:dm` of the SmartArt diagrams played so far (see #smartArt). */
   readonly #played = new Set<string>()
-  /** The open fields of the story. */
-  readonly #fields: FieldStack
+  /** The open fields of the story, or of the innermost open text box: each box has its own (see the class). */
+  #fields: FieldStack
+  /** Whether the fields around the innermost open text box show text (every box around, and the story); true outside. */
+  #around = true
 
   constructor(sink: WordprocSink, env: StoryEnv) {
     this.#sink = sink
@@ -468,9 +484,11 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (this.#math !== undefined) {
-      // In an equation: everything goes to its linearizer, but for the excluded subtrees.
-      if (w && EXCLUDED.has(name.local)) this.#skipDepth = depth
-      else this.#math.start(name, attrs)
+      // In an equation: its elements go to its linearizer. The excluded subtrees are skipped; every other element (a
+      // tracked insertion, a content control, a hyperlink, run properties, an unknown wrapper) is read through (D02):
+      // the linearizer would join what it holds with spaces, as an element it does not know.
+      if (name.ns === NS.m) this.#math.start(name, attrs)
+      else if (w && EXCLUDED.has(name.local)) this.#skipDepth = depth
       return
     }
     if (w && EXCLUDED.has(name.local)) {
@@ -535,7 +553,9 @@ export class StoryReader implements XmlHandler {
     }
     if (local === 'txbxContent') {
       this.#sink.beginTextBox()
-      this.#boxes.push(depth)
+      this.#boxes.push({ depth, fields: this.#fields, around: this.#around })
+      this.#around = this.#visible()
+      this.#fields = new FieldStack(this.#env.maxDepth, this.#env.part, this.#fields.open)
       return
     }
     if (local === 'object') {
@@ -581,7 +601,7 @@ export class StoryReader implements XmlHandler {
     }
     if (this.#math !== undefined) {
       if (depth === this.#mathDepth) this.#endMath()
-      else this.#math.end(name)
+      else if (name.ns === NS.m) this.#math.end(name)
       return
     }
     if (this.#propDepth !== 0) {
@@ -597,8 +617,11 @@ export class StoryReader implements XmlHandler {
     if (depth === this.#tDepth) this.#tDepth = 0
     else if (depth === this.#runs.at(-1)?.depth) this.#endRun()
     else if (depth === this.#paragraphs.at(-1)?.depth) this.#endParagraph()
-    else if (depth === this.#boxes.at(-1)) {
-      this.#boxes.pop()
+    else if (depth === this.#boxes.at(-1)?.depth) {
+      // The fields still open in the box end with it.
+      const box = this.#boxes.pop() as OpenBox
+      this.#fields = box.fields
+      this.#around = box.around
       this.#sink.endTextBox()
     } else if (depth === this.#objects.at(-1)?.depth) this.#objects.pop()
     else if (depth === this.#mathPara?.depth) this.#mathPara = undefined
@@ -623,7 +646,12 @@ export class StoryReader implements XmlHandler {
 
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
   #writes(): boolean {
-    return this.#quietDepth === 0 && this.#fields.visible
+    return this.#quietDepth === 0 && this.#visible()
+  }
+
+  /** Whether the fields show text here: those of the innermost open text box (or story) and those around it. */
+  #visible(): boolean {
+    return this.#around && this.#fields.visible
   }
 
   /**
@@ -636,7 +664,7 @@ export class StoryReader implements XmlHandler {
     const row = table?.row
     const cell = row?.cell
     const depth = cell?.depth ?? row?.depth ?? table?.depth ?? 0
-    const box = this.#boxes.at(-1) ?? 0
+    const box = this.#boxes.at(-1)?.depth ?? 0
     const paragraph = this.#paragraphs.at(-1)?.depth ?? 0
     if (paragraph > depth && paragraph > box) return 'paragraph'
     if (box > depth) return 'flow'
@@ -739,7 +767,7 @@ export class StoryReader implements XmlHandler {
     row.cell = undefined
     if (cell.phase !== 'read') return
     // Inside the checkbox's content text is not written (#writes); outside it, it is where the fields show it.
-    if (cell.glyph !== undefined && this.#fields.visible) this.#glyphParagraph(cell.glyph)
+    if (cell.glyph !== undefined && this.#visible()) this.#glyphParagraph(cell.glyph)
     this.#sink.endCell()
   }
 
@@ -814,13 +842,17 @@ export class StoryReader implements XmlHandler {
   /**
    * A `w:p` at `depth`: a paragraph opens, of the kind of text it ends up in (a cell's when it is in a cell, else a
    * block's: TextBuffer counts the output length as that text has it), with the room its text may take (what
-   * limits.maxOutputChars leaves; spec §5.2, §9). The open paragraphs around it are held while it is read, so their
-   * texts are bounded together. The outermost paragraph has the whole limit. In a text box of the innermost open
-   * paragraph (its anchor), a paragraph's text comes after the anchor's in the output (WordprocBuilder places the box
-   * right after its anchor, or at the end of the cell in a cell), so its room is what the anchor's room leaves after
-   * the anchor's text so far: a lower bound on what comes before it, as the builder's (counting the anchor's text that
-   * follows the box would not be). Otherwise (directly in the anchor, or in a table in it) its text comes before the
-   * anchor's, after what comes before the anchor, so its room is the anchor's.
+   * limits.maxOutputChars leaves; spec §5.2, §9). The open paragraphs around it are held while it is read, and do not
+   * grow until it ends, so their texts are bounded together: the outermost paragraph has the whole limit, and one
+   * inside another what the room of the innermost open one (its anchor) leaves after the anchor's text so far. What is
+   * held at once is then at most the limit and one character per open paragraph, however deep they nest.
+   *
+   * In a text box of the anchor, whose text comes after the anchor's in the output (WordprocBuilder places the box
+   * right after its anchor, or at the end of the cell in a cell), that room is a lower bound on what the output leaves
+   * it, as the builder's is (counting the anchor's text that follows the box would not be). Elsewhere (a `w:p` directly
+   * in the anchor, which the schema does not allow, or in a table in it) the paragraph's text comes before the
+   * anchor's in the output, so that room can be less than the output leaves it: when the paragraph's text is cut, the
+   * output is cut too, with its warning (the anchor's text so far still comes after it), but earlier than it would be.
    */
   #openParagraph(depth: number): void {
     const outer = this.#paragraphs.at(-1)
@@ -830,8 +862,7 @@ export class StoryReader implements XmlHandler {
     let room = this.#env.maxChars
     let text = cell ? this.#cellText : this.#blockText
     if (outer !== undefined) {
-      const boxed = (this.#boxes.at(-1) ?? 0) > outer.depth
-      room = boxed ? Math.max(0, outer.room - outer.text.length) : outer.room
+      room = Math.max(0, outer.room - outer.text.length)
       text = new TextBuffer(room, cell ? 'cell' : 'block')
     }
     this.#paragraphs.push({
