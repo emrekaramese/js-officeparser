@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.1.1
+
 ### Fixed
 
 - On Node 22, a read that stops early (at a limit, on an abort, or when a `Readable.toWeb()` input passes
