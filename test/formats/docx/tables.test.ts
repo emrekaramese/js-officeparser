@@ -198,10 +198,48 @@ describe('choices the rules leave open', () => {
       ['', null],
     ])
   })
-  it('only a deleted row is left out: a cell with w:cellDel, w:cellIns or w:cellMerge is read as any other', async () => {
+  it('a tracked-deleted cell (w:cellDel) is left out whole, as a deleted row; w:cellIns and w:cellMerge change nothing', async () => {
     const tracked = (el: string) => `<w:${el} w:id="1" w:author="a"/>`
-    const rows = w.tr(tc('a', tracked('cellDel')) + tc('b', tracked('cellIns')) + tc('c', tracked('cellMerge')))
-    expect(await table(w.tbl(rows, 3))).toEqual([['a', 'b', 'c']])
+    const rows =
+      w.tr(tc('silinen', tracked('cellDel')) + tc('a') + tc('b')) +
+      w.tr(tc('c', tracked('cellIns')) + tc('d', tracked('cellMerge')) + tc('e')) +
+      w.tr(tc('kaplı silinen', `<w:vMerge/>${tracked('cellDel')}`) + tc('f') + tc('g', span(2))) +
+      w.tr(sdt(box('1'), tc('silinen', tracked('cellDel')) + tc('☐')) + tc('h')) +
+      w.tr(tc('i') + w.tc(`<w:tcPr>${tracked('cellDel')}</w:tcPr>`) + tc('j'))
+    const r = await read({ body: w.tbl(rows, 3) })
+    expect(r.blocks[0]?.kind === 'table' && r.blocks[0].rows).toEqual([
+      ['a', 'b', null],
+      ['c', 'd', 'e'],
+      ['f', 'g', null],
+      ['☒', 'h', null],
+      ['i', 'j', null],
+    ])
+    expect(r.text).not.toContain('silinen')
+  })
+  it('zero-width range markup before the properties decides neither a row nor a cell', async () => {
+    const markers =
+      '<w:bookmarkStart w:id="0" w:name="b"/><w:bookmarkEnd w:id="0"/><w:commentRangeStart w:id="1"/>' +
+      '<w:commentRangeEnd w:id="1"/><w:permStart w:id="2"/><w:permEnd w:id="2"/><w:proofErr w:type="spellStart"/>' +
+      '<w:moveFromRangeStart w:id="3" w:name="m"/><w:moveFromRangeEnd w:id="3"/>' +
+      '<w:moveToRangeStart w:id="4" w:name="m"/><w:moveToRangeEnd w:id="4"/>' +
+      '<w:customXmlInsRangeStart w:id="5"/><w:customXmlInsRangeEnd w:id="5"/>' +
+      '<w:customXmlDelRangeStart w:id="6"/><w:customXmlDelRangeEnd w:id="6"/>' +
+      '<w:customXmlMoveFromRangeStart w:id="7"/><w:customXmlMoveFromRangeEnd w:id="7"/>' +
+      '<w:customXmlMoveToRangeStart w:id="8"/><w:customXmlMoveToRangeEnd w:id="8"/>'
+    const rows =
+      w.tr(tc('a') + tc('b') + tc('c')) +
+      `<w:tr>${markers}<w:trPr><w:del w:id="9" w:author="a"/></w:trPr>${tc('silinen') + tc('x') + tc('y')}</w:tr>` +
+      `<w:tr>${markers}<w:trPr><w:gridBefore w:val="1"/></w:trPr>${tc('d') + tc('e')}</w:tr>` +
+      w.tr(w.tc(`${markers}<w:tcPr>${span(2)}</w:tcPr>${w.para('f')}`) + tc('g')) +
+      w.tr(w.tc(`${markers}<w:tcPr><w:vMerge/></w:tcPr>${w.para('kaplı')}`) + tc('h') + tc('i'))
+    const r = await read({ body: w.tbl(rows, 3) })
+    expect(r.blocks[0]?.kind === 'table' && r.blocks[0].rows).toEqual([
+      ['a', 'b', 'c'],
+      [null, 'd', 'e'],
+      ['f', null, 'g'],
+      [null, 'h', 'i'],
+    ])
+    expect(r.text).not.toMatch(/silinen|kaplı/)
   })
   it('a paragraph or a table outside the cells of a table is not read; a stray w:tr or w:tc is read through', async () => {
     // The last w:tr is inside the row: its cell is one of that row's.
@@ -267,7 +305,33 @@ describe('choices the rules leave open', () => {
     const box = (content: string) =>
       `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
     const body = w.p(w.r('Çapa ') + box(w.tbl(w.tr(tc('k')), 1)) + w.r('devam'))
-    const r = await read({ body })
-    expect(r.blocks.map((b) => (b.kind === 'table' ? b.rows : b.text))).toEqual([[['Çapa k']], 'devam'])
+    // `read` fails on any error; where the box's table goes is Task 14's.
+    expect((await read({ body })).text).toContain('devam')
+  })
+  it('adversarial table shapes read without error and give no text that is not read', async () => {
+    const nested = (text: string) => w.tbl(w.tr(tc(text)), 1)
+    const placeholder = '<w:showingPlcHdr/>'
+    const shape = async (body: string) => {
+      const r = await read({ body })
+      expect(r.text).not.toContain('gizli')
+      return r.blocks.map((b) => (b.kind === 'table' ? b.rows : b.text))
+    }
+    const custom = (content: string) => `<w:customXml w:element="x">${content}</w:customXml>`
+    // Nested tables inside wrappers, in a cell and at the story level.
+    expect(await shape(w.tbl(w.tr(w.tc(sdt('', nested('n1')) + custom(nested('n2')))), 1))).toEqual([[['n1\nn2']]])
+    expect(await shape(sdt('', nested('b1')) + custom(nested('b2')))).toEqual([[['b1']], [['b2']]])
+    // A deleted row holding a nested table.
+    const deleted = w.tr(w.tc(nested('gizli silinen')), '<w:del w:id="1" w:author="a"/>')
+    expect(await shape(w.tbl(w.tr(tc('a')) + deleted, 1))).toEqual([[['a']]])
+    // A placeholder around a whole table, and around a row with a nested table; a checkbox around such a cell.
+    expect(await shape(sdt(placeholder, w.tbl(w.tr(tc('gizli yer tutucu')), 1)))).toEqual([])
+    const quietRow = sdt(placeholder, w.tr(w.tc(nested('gizli iç') + w.para('gizli metin'))))
+    expect(await shape(w.tbl(quietRow + w.tr(tc('b')), 1))).toEqual([[[''], ['b']]])
+    const boxed = w.tr(sdt(box('1'), w.tc(nested('gizli kutu'))))
+    expect(await shape(w.tbl(boxed, 1))).toEqual([[['☒']]])
+    // A stray w:tr in the body; a w:tc outside a w:tr holding a nested table, in a table and in the body.
+    expect(await shape(w.tr(tc('a') + tc('b')))).toEqual(['a', 'b'])
+    expect(await shape(w.tbl(w.tc(nested('gizli dışarıda')) + w.tr(tc('c')), 1))).toEqual([[['c']]])
+    expect(await shape(w.tc(nested('d')))).toEqual([[['d']]])
   })
 })

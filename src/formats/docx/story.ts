@@ -135,6 +135,8 @@ interface OpenCell {
   /** Whether its first `w:vMerge`, and its first `w:hMerge`, make it covered (see covers); undefined: none. */
   vMerge: boolean | undefined
   hMerge: boolean | undefined
+  /** Whether its own `w:tcPr` has a `w:cellDel`: a tracked-deleted cell, not read and taking no position. */
+  deleted: boolean
   /** The `row` checkbox whose state is its text (see #beginCell); undefined when none. */
   glyph: OpenControl | undefined
 }
@@ -211,6 +213,32 @@ const EXCLUDED: ReadonlySet<string> = new Set([
 /** The children of a paragraph mark (`w:pPr/w:rPr`) that delete it; both are EXCLUDED subtrees. */
 const DELETED_MARK: ReadonlySet<string> = new Set(['del', 'moveFrom'])
 
+/**
+ * The zero-width markers of the `w` namespace (EG_RangeMarkupElements, `w:proofErr`, `w:permStart`, `w:permEnd`): they
+ * mark a place and hold nothing, so they decide neither a row nor a cell (producers write them before the properties).
+ */
+const MARKERS: ReadonlySet<string> = new Set([
+  'bookmarkStart',
+  'bookmarkEnd',
+  'commentRangeStart',
+  'commentRangeEnd',
+  'moveFromRangeStart',
+  'moveFromRangeEnd',
+  'moveToRangeStart',
+  'moveToRangeEnd',
+  'customXmlInsRangeStart',
+  'customXmlInsRangeEnd',
+  'customXmlDelRangeStart',
+  'customXmlDelRangeEnd',
+  'customXmlMoveFromRangeStart',
+  'customXmlMoveFromRangeEnd',
+  'customXmlMoveToRangeStart',
+  'customXmlMoveToRangeEnd',
+  'permStart',
+  'permEnd',
+  'proofErr',
+])
+
 /** Property containers: they give no text; only the properties named for them are read inside. */
 const PROPERTIES: ReadonlySet<string> = new Set([
   'pPr',
@@ -255,11 +283,13 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   sink.beginTable at its first row read, with the number of `w:gridCol` children of its own first `w:tblGrid`
  *   (undefined when none), and sink.endTable at its end when it began. A `w:tr` of it is a row: not read, content
  *   included, when its own `w:trPr` has a `w:del`; else sink.beginRow, sink.skipCells over its `w:gridBefore`, its
- *   cells, sink.skipCells over its `w:gridAfter`, sink.endRow. A `w:tc` of a row read is a cell over its `w:gridSpan`
- *   positions: covered (sink.coveredCell; its content is not read) when its first `w:vMerge` or its first `w:hMerge`
- *   has no `w:val` or `continue`, as written; else sink.beginCell, its content where blocks go, sink.endCell. A row and
- *   a cell are decided at their first content element (an element that is not a property container), else at their
- *   end: only their own properties before it count, of each the first with a value (gridCount: not a finite integer
+ *   cells, sink.skipCells over its `w:gridAfter`, sink.endRow. A `w:tc` of a row read is not read either, and takes
+ *   no position, when its own `w:tcPr` has a `w:cellDel` (a tracked-deleted cell; spec §8.3 reads the accepted view);
+ *   else it is a cell over its `w:gridSpan` positions: covered (sink.coveredCell; its content is not read) when its
+ *   first `w:vMerge` or its first `w:hMerge` has no `w:val` or `continue`, as written; else sink.beginCell, its
+ *   content where blocks go, sink.endCell. A row and a cell are decided at their first content element (an element
+ *   that is neither a property container nor a zero-width marker, see MARKERS), else at their end: only their own
+ *   properties before it count, of each the first with a value (gridCount: not a finite integer
  *   is 1 for a span, 0 for a skip; a skip below 1 is not written). Between a table and its rows, and a row and its
  *   cells, `w:sdt`, `w:sdtContent`, `w:customXml` and unknown elements are read through, a stray `w:tr` or `w:tc` too;
  *   a `w:p` or `w:tbl` there is not read, as it would be outside the cells. Rows and cells in content controls whose
@@ -381,8 +411,10 @@ export class StoryReader implements XmlHandler {
       return
     }
     const context = this.#context()
-    // Any other element is a content element of the open row or cell: it decides it (unknown ones too, D02).
-    if ((context === 'row' || context === 'cell') && !this.#decide(context, depth)) return
+    // Any other element but a marker is a content element of the open row or cell: it decides it (unknown ones too,
+    // D02).
+    const content = !(w && MARKERS.has(local))
+    if ((context === 'row' || context === 'cell') && content && !this.#decide(context, depth)) return
     if (!w) return
     if (local === 'sdt') {
       const place = context === 'paragraph' ? 'inline' : context === 'table' || context === 'row' ? 'row' : 'block'
@@ -537,6 +569,7 @@ export class StoryReader implements XmlHandler {
         span: undefined,
         vMerge: undefined,
         hMerge: undefined,
+        deleted: false,
         glyph: undefined,
       }
     else if (local === 'p' || local === 'tbl') this.#skipDepth = depth
@@ -562,10 +595,15 @@ export class StoryReader implements XmlHandler {
   }
 
   /**
-   * Decides the open `cell`: covered (its content is skipped) or read. A cell read is the first one of the content of
-   * a `row` checkbox whose text is not read when that checkbox's state has not been given to a cell yet: it gets it.
+   * Decides the open `cell`: deleted (`w:cellDel`: skipped with no event, as a deleted row), covered (its content is
+   * skipped) or read. A cell read is the first one of the content of a `row` checkbox whose text is not read when that
+   * checkbox's state has not been given to a cell yet: it gets it.
    */
   #beginCell(cell: OpenCell): void {
+    if (cell.deleted) {
+      cell.phase = 'skipped'
+      return
+    }
     const span = gridCount(cell.span, 1)
     if (cell.vMerge === true || cell.hMerge === true) {
       cell.phase = 'skipped'
@@ -673,7 +711,7 @@ export class StoryReader implements XmlHandler {
       else if (level === 2) this.#controlInner(name, attrs)
     } else if (this.#properties === 'grid' || this.#properties === 'row' || this.#properties === 'cell') {
       // No child of these is read: `level` is 1 here.
-      if (name.ns === NS.w) this.#gridProperty(this.#properties, name.local, attrs)
+      if (name.ns === NS.w) this.#tableProperty(this.#properties, name.local, attrs)
     } else if (level === 1) {
       if (name.ns === NS.w && name.local === 'ffData') {
         this.#inner = 'form'
@@ -734,7 +772,7 @@ export class StoryReader implements XmlHandler {
    * its open row (`row`) or the own `w:tcPr` of that row's open cell (`cell`) before their first content element. A
    * `w:del` of the `w:trPr` is an excluded subtree: start() sees it.
    */
-  #gridProperty(properties: 'grid' | 'row' | 'cell', local: string, attrs: XmlAttrs): void {
+  #tableProperty(properties: 'grid' | 'row' | 'cell', local: string, attrs: XmlAttrs): void {
     const table = this.#tables.at(-1) as OpenTable
     if (properties === 'grid') {
       if (local === 'gridCol') table.columns++
@@ -750,6 +788,7 @@ export class StoryReader implements XmlHandler {
     if (local === 'gridSpan') cell.span ??= attrs.get('val', NS.w)
     else if (local === 'vMerge') cell.vMerge ??= covers(attrs.get('val', NS.w))
     else if (local === 'hMerge') cell.hMerge ??= covers(attrs.get('val', NS.w))
+    else if (local === 'cellDel') cell.deleted = true
   }
 
   /** A `w:<local>` `level` levels inside a begin `w:fldChar`, in its `w:ffData` (level 1). */
