@@ -270,7 +270,11 @@ export interface Limits {
   maxEntries: number
   /** Default 128 MiB: the decompressed size of a single part. */
   maxEntryBytes: number
-  /** Default 256 MiB: the decompressed total of all parts read; also bounds the work done. */
+  /**
+   * Default 256 MiB: the decompressed total of all parts read; also bounds the work done. The one exception is a PPTX
+   * file whose slide list has more than 1,024 entries or 65,536 characters of relationship ids: its presentation part
+   * is decompressed and parsed a second time but counted once, so the work can exceed this limit by that one part.
+   */
   maxTotalBytes: number
   /** Default 20 000 000. */
   maxOutputChars: number

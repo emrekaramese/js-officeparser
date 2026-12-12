@@ -1,3 +1,4 @@
+import { inflateSync } from 'fflate'
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { ByteBudget } from '../../../src/core/budget.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
@@ -7,8 +8,18 @@ import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asSuccess, ctx } from '../../helpers/common.ts'
-import { buildPptx, type PptxSpec, PRES_EMPTY, REL, shape, slideXml, smartArtDeck } from '../../helpers/pptx.ts'
-import { readDeck } from '../../helpers/read.ts'
+import {
+  buildFiles,
+  buildPptx,
+  type PptxSpec,
+  PRES_EMPTY,
+  REL,
+  shape,
+  slideXml,
+  smartArtDeck,
+} from '../../helpers/pptx.ts'
+import { type RawEntry, rawZip } from '../../helpers/raw-zip.ts'
+import { extractWith, readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
 
@@ -625,6 +636,54 @@ describe('the slide list (p:sldIdLst)', () => {
     expect(await reading(['x'.repeat(65_532)])).toEqual({ text: 'A', parses: 1 })
     expect(await reading(['x'.repeat(65_533)])).toEqual({ text: 'A', parses: 2 })
   })
+  it('calls an inflateRaw option with the same arguments when it parses the list again', async () => {
+    const spec = listing({ slides: [{ shapes: shape.title('A') }] }, ['rId1', ...Array<string>(LONG).fill('rId1')])
+    const size = new TextEncoder().encode(spec.extra?.['ppt/presentation.xml'] as string).length
+    const inflateRaw = vi.fn((c: Uint8Array, n: number, _max: number) => inflateSync(c, { out: new Uint8Array(n + 1) }))
+    // Below maxEntryBytes, what is left of maxTotalBytes is the maxBytes of each call.
+    const r = asSuccess(await read(spec, { inflateRaw, limits: { maxTotalBytes: 10_000_000 } }))
+    expect(r.text).toBe('A')
+    const calls = inflateRaw.mock.calls.filter(([, n]) => n === size).map(([, n, max]) => [n, max])
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(calls[0]?.[1]).toBeLessThan(10_000_000)
+  })
+  it('reads the list again as it first did with an inflateRaw option that uses maxBytes', async () => {
+    // The presentation's deflate data holds 10 spaces past its declared size, and exactly that size is left of
+    // maxTotalBytes: a hook that decompresses at most maxBytes cuts the spaces off, on both parses alike.
+    const inflateRaw = (c: Uint8Array, n: number, max: number) =>
+      inflateSync(c, { out: new Uint8Array(Math.min(max, n + 1)) })
+    const encoder = new TextEncoder()
+    const files = buildFiles(listing({ slides: [] }, Array<null>(2000).fill(null)))
+    const presentation = encoder.encode(files['ppt/presentation.xml'] as string)
+    const bytes = rawZip(
+      Object.entries(files).map(([name, content]): RawEntry => {
+        const data = typeof content === 'string' ? encoder.encode(content) : content
+        if (name !== 'ppt/presentation.xml') return { name, data, method: 8 }
+        const padded = encoder.encode(`${files[name] as string}${' '.repeat(10)}`)
+        return { name, data: padded, method: 8, declaredSize: data.length }
+      }),
+    )
+    // What is charged before the presentation, measured with a hook that cuts each part to its declared size.
+    const charge = vi.spyOn(ByteBudget.prototype, 'charge')
+    let before = 0
+    try {
+      const exact = (c: Uint8Array, n: number) => inflateSync(c, { out: new Uint8Array(n) })
+      await extractWith({ pptx: readPptx }, bytes, { inflateRaw: exact })
+      const first = charge.mock.calls.findIndex(([part]) => part === 'ppt/presentation.xml')
+      for (const [, , delta] of charge.mock.calls.slice(0, first)) before += delta
+    } finally {
+      charge.mockRestore()
+    }
+    const r = await extractWith({ pptx: readPptx }, bytes, {
+      inflateRaw,
+      limits: { maxTotalBytes: before + presentation.length },
+    })
+    expect(r).toMatchObject({
+      status: 'partial',
+      warnings: [{ code: 'PART_SKIPPED', message: skipped('A slide id has no relationship id') }],
+    })
+  })
   it('checks the signal as a long list is parsed: an abort there stops the reading before the relationships', async () => {
     const controller = new AbortController()
     const reason = new Error('stop')
@@ -634,6 +693,29 @@ describe('the slide list (p:sldIdLst)', () => {
     vi.spyOn(pkg.ctx.scheduler, 'check').mockImplementationOnce(() => controller.abort(reason))
     await expect(readPptx(pkg, 'ppt/presentation.xml', new ResultBuilder('pptx', pkg.ctx.opts))).rejects.toBe(reason)
     expect(rels).not.toHaveBeenCalled()
+  })
+  it('checks the signal as a long list is parsed again: an abort there rejects as in the first parse', async () => {
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const pkg = await open(listing({ slides: [] }, Array<string>(100_000).fill('rIdX')), { signal: controller.signal })
+    // The relationships are read between the two parses: from then on, the parser's next check aborts.
+    const rels = pkg.rels.bind(pkg)
+    let between = false
+    vi.spyOn(pkg, 'rels').mockImplementation(async (part) => {
+      const list = await rels(part)
+      between = true
+      return list
+    })
+    const { scheduler } = pkg.ctx
+    const check = scheduler.check.bind(scheduler)
+    const checks = vi.spyOn(scheduler, 'check').mockImplementation(() => {
+      if (between) controller.abort(reason)
+      check()
+    })
+    await expect(readPptx(pkg, 'ppt/presentation.xml', new ResultBuilder('pptx', pkg.ctx.opts))).rejects.toBe(reason)
+    expect(between).toBe(true)
+    expect(controller.signal.aborted).toBe(true)
+    expect(checks).toHaveBeenCalled()
   })
   it('checks the signal between the slides of the list, even after an entry that reads no part', async () => {
     const controller = new AbortController()

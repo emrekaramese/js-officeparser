@@ -8,11 +8,13 @@ import type { Limits } from '../api/types'
 export class ByteBudget {
   readonly #maxEntryBytes: number
   readonly #maxTotalBytes: number
-  #totalBytes = 0
+  #totalBytes: number
 
-  constructor(limits: Limits) {
+  /** A budget of `limits` with `totalBytes` charged already (another budget's total at some point, say). */
+  constructor(limits: Limits, totalBytes = 0) {
     this.#maxEntryBytes = limits.maxEntryBytes
     this.#maxTotalBytes = limits.maxTotalBytes
+    this.#totalBytes = totalBytes
   }
 
   /** Decompressed bytes charged so far, across all parts. */

@@ -7,6 +7,12 @@
 - A PPTX file whose slide list has many entries that lead nowhere no longer makes the reader hold one string per entry:
   memory stays small however long the list is, and the result is unchanged.
 
+### Changed
+
+- A PPTX slide list of more than 1,024 entries or 65,536 characters of relationship ids is parsed twice: an
+  `inflateRaw` option is called twice for the presentation part, with the same arguments, and `maxTotalBytes` counts
+  the part once.
+
 ## 2.1.0
 
 ### Added

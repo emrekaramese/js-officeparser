@@ -368,6 +368,9 @@ to change in `options.limits`, and the rest keep their defaults. `Infinity` turn
 | `maxCells`: table cells in the output (rows × columns)                                                      | output   | 5 000 000        | 500 000       |
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
+  `maxTotalBytes` also bounds the work done, with one exception: a PPTX file whose slide list has more than 1,024
+  entries or 65,536 characters of relationship ids has its presentation part decompressed and parsed a second time
+  but counted once, so the work can exceed the limit by that one part.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
   `status: 'partial'` and an `OUTPUT_TRUNCATED` warning. The cut is made between blocks, and inside a table between
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
@@ -564,6 +567,7 @@ const result = await extract(bytes, {
 - js-officeparser calls it only when the part's declared size is within the limits:
   `declaredSize ≤ maxBytes`, where `maxBytes` is the smaller of `maxEntryBytes` and what is left of `maxTotalBytes`.
   The buffer allocated above therefore stays within your limits plus one byte, and fflate never writes past its end.
+- A part may be decompressed more than once, and each time the function gets the same arguments.
 - A result whose length differs from `declaredSize`, or is longer than `maxBytes`, makes the part corrupt. This is
   why the buffer has one spare byte: fflate stops without an error when its buffer is full, so with a buffer of
   exactly `declaredSize` bytes a part that holds more data than its header declares would come back cut to the

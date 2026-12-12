@@ -405,23 +405,25 @@ const MAX_HELD_CHARS = 65_536
  */
 async function readSlideRefs(pkg: OpcPackage, mainPart: string, relsPart: string): Promise<readonly SlideRef[]> {
   const ids = new SlideIds()
+  const spent = pkg.ctx.bytes.totalBytes
   await pkg.parse(mainPart, new SlideIdReader(mainPart, ids))
   if (ids.count > 0 && !pkg.has(relsPart))
     throw new DocError('CORRUPT', 'The presentation has no relationships part', { part: relsPart })
   const list = new SlideList(ids.named ? slideParts(await pkg.rels(mainPart)) : new Map())
   if (ids.held !== undefined) for (const id of ids.held) list.add(id)
-  else await reparse(pkg, mainPart, new SlideIdReader(mainPart, list))
+  else await reparse(pkg, mainPart, new SlideIdReader(mainPart, list), spent)
   return list.refs
 }
 
 /**
- * Parses `part` of `pkg`, parsed once already, again with `handler`, as OpcPackage.parse does: the signal is checked
- * as usual, but the bytes are charged to a budget of their own. They were charged to the extraction's when the part was
- * first parsed, so the byte limits (spec §5.2) count the part once, and the same bytes cannot cross them now.
+ * Parses `part` of `pkg` again with `handler`, as OpcPackage.parse does: the signal is checked as usual, but the
+ * bytes are charged to a budget of their own that starts where the extraction's stood before the part was first parsed
+ * (`spent`). The byte limits (spec §5.2) thus count the part once, and see it again as they first did: the same bytes
+ * cannot cross them, and an `inflateRaw` option is called with the same arguments.
  */
-async function reparse(pkg: OpcPackage, part: string, handler: XmlHandler): Promise<void> {
+async function reparse(pkg: OpcPackage, part: string, handler: XmlHandler, spent: number): Promise<void> {
   const entry = pkg.zip.get(part) as ZipEntry
-  const ctx: Ctx = { ...pkg.ctx, bytes: new ByteBudget(pkg.ctx.limits) }
+  const ctx: Ctx = { ...pkg.ctx, bytes: new ByteBudget(pkg.ctx.limits, spent) }
   await parseXml(inflateEntry(pkg.zip, entry, ctx), handler, ctx, entry.name)
 }
 
