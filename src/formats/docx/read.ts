@@ -4,6 +4,7 @@ import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
 import type { Relationship } from '../../opc/rels'
 import { WordprocBuilder } from '../wordproc/builder'
+import { Numbering, readNumbering } from './numbering'
 import { StoryReader } from './story'
 import { readStyles, StyleSheet } from './styles'
 
@@ -13,30 +14,40 @@ import { readStyles, StyleSheet } from './styles'
  * cannot be read (it is missing or not well-formed, say) or its root element is not `w:document`, the document is
  * CORRUPT; its other errors (limits, aborts) pass through too.
  *
- * The main part's relationships are read first, as a part that may be skipped (readRelsOrSkip: without them the body
- * is read without its side parts), then its styles (see stylesOf), before the body.
+ * The main part's relationships are read first, once, as a part that may be skipped (readRelsOrSkip: without them
+ * the body is read without its side parts), then its styles and its numbering definitions (see sidePart), before the
+ * body.
  */
 export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   const rels = await readRelsOrSkip(pkg, out, mainPart)
-  const styles = await stylesOf(pkg, rels, out)
+  const styles = await sidePart(pkg, rels, out, 'styles', StyleSheet.EMPTY, readStyles)
+  const numbering = await sidePart(pkg, rels, out, 'numbering', Numbering.EMPTY, readNumbering)
   const sink = new WordprocBuilder(out)
   const maxChars = pkg.ctx.limits.maxOutputChars
   sink.beginStory('body')
-  await pkg.parse(mainPart, new StoryReader(sink, { part: mainPart, root: 'document', maxChars, styles }))
+  await pkg.parse(mainPart, new StoryReader(sink, { part: mainPart, root: 'document', maxChars, styles, numbering }))
   sink.endStory()
 }
 
 /**
- * The styles of the target of the main part's first internal relationship of kind `styles` (DOCX-39): EMPTY when
- * there is none, or when the part cannot be read or its root element is not `w:styles` (readSecondary: PART_SKIPPED).
- * Its other errors (a style chain longer than maxXmlDepth, say) pass through.
+ * What `read` gives of the target of the main part's first internal relationship of kind `kind` (`styles` or
+ * `numbering`; DOCX-39): `empty` when there is none, or when the part cannot be read or its root element is not the
+ * one `read` reads (readSecondary: PART_SKIPPED). Its other errors (a style chain longer than maxXmlDepth, say) pass
+ * through.
  */
-async function stylesOf(pkg: OpcPackage, rels: readonly Relationship[], out: ResultBuilder): Promise<StyleSheet> {
-  const rel = rels.find((r) => !r.external && r.kind === 'styles')
-  let styles = StyleSheet.EMPTY
+async function sidePart<T>(
+  pkg: OpcPackage,
+  rels: readonly Relationship[],
+  out: ResultBuilder,
+  kind: string,
+  empty: T,
+  read: (pkg: OpcPackage, part: string) => Promise<T>,
+): Promise<T> {
+  const rel = rels.find((r) => !r.external && r.kind === kind)
+  let value = empty
   if (rel !== undefined)
     await readSecondary(out, rel.target, async () => {
-      styles = await readStyles(pkg, rel.target)
+      value = await read(pkg, rel.target)
     })
-  return styles
+  return value
 }

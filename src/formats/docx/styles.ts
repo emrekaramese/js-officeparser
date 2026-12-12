@@ -10,7 +10,7 @@ import { isOn } from '../../xml/xsd'
 export interface NumRef {
   /** `w:numId@w:val` as written. */
   readonly numId: string | undefined
-  /** `w:ilvl@w:val` as an integer, any value; undefined when it is absent or not an integer. */
+  /** `w:ilvl@w:val` as an integer, any value (see numberingLevel); undefined when no `w:ilvl` with a value is there. */
   readonly ilvl: number | undefined
 }
 
@@ -39,9 +39,18 @@ const TITLE_NAME = /^title$/i
 const CHECK_EVERY = 1024
 
 /** A decimal integer (xsd:integer, surrounding white space ignored); undefined when absent or not one. */
-function integer(value: string | undefined): number | undefined {
+export function integer(value: string | undefined): number | undefined {
   const s = value?.trim()
   return s !== undefined && INTEGER.test(s) ? Number(s) : undefined
+}
+
+/**
+ * A `w:ilvl@w:val`, in a paragraph or a style: the integer as written (see integer), any value, and 0 when the value
+ * is not an integer (DOCX-11: an ilvl that is not a number is 0); undefined when there is no value, so the `w:ilvl`
+ * counts as not written. Numbering.listKind clamps the level to 0–8.
+ */
+export function numberingLevel(value: string | undefined): number | undefined {
+  return value === undefined ? undefined : (integer(value) ?? 0)
 }
 
 /**
@@ -104,7 +113,8 @@ export class StyleSheet {
 
   /**
    * The numbering the chain of a paragraph of style `pStyle` gives it (the chain as for headingLevel): its nearest
-   * `numId` and its nearest `ilvl`, each on its own; undefined when it has neither.
+   * `numId` and its nearest `ilvl`, each on its own, as every paragraph property is inherited on its own (the `ilvl`
+   * need not come from the style that gives the `numId`); undefined when it has neither.
    */
   paragraphNumbering(pStyle: string | undefined): NumRef | undefined {
     return this.#paragraph(pStyle)?.numbering
@@ -124,8 +134,9 @@ export class StyleSheet {
  * Reads the styles part `part` of a Word document (spec §8.3): the `w:style` elements of type `paragraph` (also when
  * `w:type` is absent) and `numbering`, each with its `w:name`, `w:basedOn`, `w:pPr/w:outlineLvl` and
  * `w:pPr/w:numPr` (`w:ilvl`, `w:numId`). A style without `w:styleId` is left out, as is a second style of a type and
- * id. Of each property the first valid one counts (an outline level outside 0–9 is not valid; see outlineLevel). The
- * default paragraph style is the last paragraph style whose `w:default` is on (isOn).
+ * id. Of each property the first valid one counts (an outline level outside 0–9 is not valid, see outlineLevel; a
+ * `w:ilvl` or `w:numId` is valid when it has a value, see numberingLevel). The default paragraph style is the last
+ * paragraph style whose `w:default` is on (isOn).
  *
  * Each style's chain is resolved once, when the part has been read: the style, then its `basedOn` style of the same
  * type, and so on, until a style without `basedOn` or with an unknown one, or one already in the chain (a cycle ends
@@ -197,7 +208,7 @@ class StylesReader implements XmlHandler {
       else if (name.local === 'numPr') this.#numPr = true
     } else if (depth === 5 && this.#numPr) {
       if (name.local === 'numId') style.numId ??= val === undefined ? undefined : detach(val)
-      else if (name.local === 'ilvl') style.ilvl ??= integer(val)
+      else if (name.local === 'ilvl') style.ilvl ??= numberingLevel(val)
     }
   }
 

@@ -73,12 +73,17 @@ describe('choices the rules leave open', () => {
       undefined,
     ])
   })
-  it("a style's ilvl is an xsd:integer as written, any value (numbering clamps it), else undefined", async () => {
+  it("a style's ilvl is an xsd:integer as written, any value (numbering clamps it); one that is not an integer is 0", async () => {
     const s = await sheet(
       w.style('paragraph', 'A', numPr('1', '12')) +
         w.style('paragraph', 'B', numPr('1', '-3')) +
-        w.style('paragraph', 'C', numPr('1', 'x')),
+        w.style('paragraph', 'C', numPr('1', 'x')) +
+        w.style(
+          'paragraph',
+          'D',
+          '<w:pPr><w:numPr><w:ilvl/><w:ilvl w:val="1.5"/><w:ilvl w:val="2"/></w:numPr></w:pPr>',
+        ),
     )
-    expect(['A', 'B', 'C'].map((id) => s.paragraphNumbering(id)?.ilvl)).toEqual([12, -3, undefined])
+    expect(['A', 'B', 'C', 'D'].map((id) => s.paragraphNumbering(id)?.ilvl)).toEqual([12, -3, 0, 0])
   })
 })
