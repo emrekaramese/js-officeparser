@@ -1,5 +1,12 @@
-import type { Cell, Source } from '../../api/types'
-import { type BuilderMark, type ResultBuilder, StopReading, type TextBlock } from '../../core/result'
+import type { Source } from '../../api/types'
+import {
+  type BuilderMark,
+  type ResultBuilder,
+  rowLine,
+  StopReading,
+  type TextBlock,
+  tableText,
+} from '../../core/result'
 import { detach } from '../../core/strings'
 import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../text/normalize'
 import { knownColumns, spanAt, TableGrid } from './grid'
@@ -31,42 +38,77 @@ const PARAGRAPH: ParaKind = { kind: 'paragraph' }
 /** The most separators or line breaks a flattened table appends at once (see appendRepeated). */
 const REPEAT_BATCH = 1024
 
+/** The length of the '\n\n' between two blocks in the text of the output (ResultBuilder). */
+const BLOCK_SEPARATOR = 2
+
 /** The paragraphs held to be joined (ParaFlags.joinNext): the kind of the first one, and their text so far. */
 interface Join {
   readonly kind: ParaKind
-  /** Bounded by limits.maxOutputChars: a join no output can show is not held whole (see TextBuffer). */
+  /** Bounded by the room its flow has left (see the class): a join no output can show is not held whole. */
   readonly text: TextBuffer
 }
 
-/** A paragraph of a text box, held until its place is known (see the class). */
-interface Item {
+/** A paragraph a text box holds for the story level: a node of a Segment. */
+interface Node {
   readonly kind: ParaKind
-  /** Bounded by limits.maxOutputChars (TextBuffer) and detached. */
+  /** Bounded by the room left (TextBuffer), and detached. */
   readonly text: string
-  /** Its output length (TextBuffer.length): what it counts for in `held`. */
-  readonly length: number
+  /** Its output length, plus the separator before its block. */
+  readonly cost: number
+  prev: Node | undefined
+  next: Node | undefined
 }
 
-/** What every place paragraphs go to has: the story level, a table cell or a text box. */
+/**
+ * Paragraphs held for the story level, in order: a doubly linked list, so that what a text box holds moves to the
+ * flow around it as one piece, and can be cut from its end.
+ */
+interface Segment {
+  head: Node | undefined
+  tail: Node | undefined
+  /** The total cost of its nodes, and their number. */
+  cost: number
+  count: number
+}
+
+/** Paragraphs that end up in a cell's text: joined with '\n' in one TextBuffer ('cell'). */
+interface Lines {
+  readonly text: TextBuffer
+  /** Whether a paragraph has been appended: the next one gets a '\n' first. */
+  lines: boolean
+}
+
+/** What every place paragraphs go to (a flow) has. */
 interface FlowState {
   /** Each flow joins its own paragraphs, so a join never runs into or out of another flow. */
   join: Join | undefined
   /**
-   * The paragraphs of the text boxes that ended in this flow, in order, waiting for their place: right after the next
-   * paragraph of this flow (their anchor) has been added, with its join if it has one; in a cell, at the end of the
-   * cell. The first `anchored` of them have seen their anchor and wait for its join.
+   * `waiting` holds what the text boxes that ended in this flow hold, one entry per box, in order, waiting for their
+   * place: right after the next paragraph of this flow (their anchor) has been added, with its join if it has one; in
+   * a cell, at the end of the cell. The first `anchored` entries have seen their anchor and wait for its join.
    */
-  readonly waiting: Item[]
   anchored: number
-  /** The total length of `waiting`. */
-  waitingLength: number
+  /** The total size of `waiting`: costs at the story level (Segment.cost), output lengths in a cell. */
+  waitingSize: number
 }
 
 /** The story level: its paragraphs are blocks. */
 interface StoryFlow extends FlowState {
   readonly type: 'story'
-  /** The total length of the paragraphs held for this flow by text boxes: in boxes, or waiting here. */
-  held: number
+  readonly waiting: Segment[]
+  /** The number of paragraphs in `waiting`. */
+  waitingCount: number
+}
+
+/** A text box whose text ends up at the story level (it is there, or in such a box): its paragraphs become blocks. */
+interface BoxFlow extends FlowState {
+  readonly type: 'box'
+  /** The cost and the number of the paragraphs held before this box's own (see the class). */
+  readonly before: number
+  readonly beforeCount: number
+  readonly held: Segment
+  readonly waiting: Segment[]
+  waitingCount: number
 }
 
 /** A table cell: its paragraphs make its text, joined with '\n'. */
@@ -74,25 +116,22 @@ interface CellFlow extends FlowState {
   readonly type: 'cell'
   /** The grid positions the cell spans (beginCell's `columns`). */
   readonly columns: number
-  /** Bounded by limits.maxOutputChars (TextBuffer 'cell'). */
-  readonly text: TextBuffer
-  /** Whether a paragraph has been appended to `text`. */
-  paragraphs: boolean
-  /** As StoryFlow.held. */
-  held: number
+  /** The output length of the text before the cell's in its story-level table (see the class). */
+  readonly before: number
+  readonly content: Lines
+  readonly waiting: Lines[]
 }
 
-/** A text box: its paragraphs are held, then placed in `dest` after its anchor. */
-interface BoxFlow extends FlowState {
-  readonly type: 'box'
-  /** Where its text ends up: the story level, or the cell it is in (through any boxes around it). */
-  readonly dest: StoryFlow | CellFlow
-  readonly items: Item[]
-  /** The total length of `items`. */
-  length: number
+/** A text box whose text ends up in a cell (it is in one, or in such a box): held like the cell's own text. */
+interface CellBoxFlow extends FlowState {
+  readonly type: 'cell-box'
+  /** As CellFlow.before. */
+  readonly before: number
+  readonly content: Lines
+  readonly waiting: Lines[]
 }
 
-type Flow = StoryFlow | CellFlow | BoxFlow
+type Flow = StoryFlow | BoxFlow | CellFlow | CellBoxFlow
 
 /** A table at the story level: a table block. */
 interface GridTable {
@@ -100,17 +139,21 @@ interface GridTable {
   readonly grid: TableGrid
   /** Whether a row is open. */
   row: boolean
+  /** The total output length of the cells ended so far: what comes before the next cell's text. */
+  held: number
 }
 
 /**
  * A table inside a cell or a text box: no grid is kept; each row becomes its line as it ends. Its text is the text its
  * table block would have: the lines of its rows (positions without text are '', see tableLine), '\n' between rows,
- * without the empty lines at its ends.
+ * without the empty lines at its ends. A row with no position adds no line, as TableGrid stores none.
  */
 interface FlatTable {
   readonly type: 'flat'
   /** knownColumns of beginTable's `columns`: spans are capped to it as in TableGrid (spanAt). */
   readonly columns: number | undefined
+  /** As CellFlow.before: the size of what comes before the table's text (#precede of its flow). */
+  readonly before: number
   /** Its text so far; its TextKind is that of the flow it is in. */
   readonly text: TextBuffer
   row: boolean
@@ -170,10 +213,19 @@ interface Heading {
  *   paragraph of the flow the box is in (its anchor, even one with no text), or after that paragraph's join when it
  *   has one; so nested boxes each follow their own anchor. Boxes whose anchor never comes are placed at the end of
  *   their story or box. In a cell they are appended to the cell text when the cell ends. A heading from a box changes
- *   the stack when it is added. What boxes hold for one story level or cell is bounded by limits.maxOutputChars: a
- *   paragraph is not held when the paragraphs held that come before it (all but those waiting in its own box, which
- *   come after it) are already longer, as no output could show it. At the story level a paragraph with no text is
- *   not held, as it adds nothing; in a cell it is a line.
+ *   the stack when it is added.
+ *
+ * What is held is bounded by the output limits together, not per container (spec §5.2, §9): each new cell, flattened
+ * table, join or text box gets as room what limits.maxOutputChars leaves after what is known to come before its text
+ * where that text ends up (`before`; a lower bound), and its TextBuffer holds no more than that room and one more
+ * character, so a cut is still reported (the row or block that holds it cannot be output). For a story-level table
+ * that is the text of the cells ended so far, of the open cells and flattened tables around it, and of the boxes held
+ * there before it. At the story level each paragraph a box holds costs its length plus the block separator and counts
+ * as one block: it is not held when the paragraphs held before it (not those waiting in its own box, which come after
+ * it) already cost more than maxOutputChars or are maxBlocks; when boxes are placed after an anchor, their paragraphs
+ * past those bounds are let go from the end. A paragraph with no text is not held there, as it adds nothing. A box in
+ * a cell is held like the cell's text, in one TextBuffer: its paragraphs with no text are line breaks.
+ *
  * - A header or footer story whose text (its normalized block texts, tables included, joined with '\n\n') equals that
  *   of an earlier kept story of the same part is taken back (ResultBuilder.mark/rollback), its hidden counts included.
  *   An empty story is never taken back: it adds no block, and its hidden counts stay.
@@ -185,8 +237,9 @@ interface Heading {
  */
 export class WordprocBuilder {
   readonly #out: ResultBuilder
-  /** limits.maxOutputChars: the bound on the text a join, a cell or a text box holds. */
+  /** limits.maxOutputChars and limits.maxBlocks: the bounds on what is held (see the class). */
   readonly #maxChars: number
+  readonly #maxBlocks: number
   #story: Story | undefined = undefined
   /** The open flows and tables, the story level first; empty outside a story. */
   readonly #frames: Frame[] = []
@@ -199,6 +252,7 @@ export class WordprocBuilder {
   constructor(out: ResultBuilder) {
     this.#out = out
     this.#maxChars = out.limits.maxOutputChars
+    this.#maxBlocks = out.limits.maxBlocks
   }
 
   /** Starts a story. Body blocks get the heading stack as path; the other stories get []. */
@@ -209,7 +263,7 @@ export class WordprocBuilder {
     const seen = part === 'header' ? this.#headers : part === 'footer' ? this.#footers : undefined
     const repeats = seen === undefined ? undefined : { mark: this.#out.mark(), texts: [], seen }
     this.#story = { part, repeats }
-    this.#frames.push({ type: 'story', held: 0, ...flowState() })
+    this.#frames.push({ type: 'story', waiting: [], waitingCount: 0, ...flowState() })
   }
 
   /**
@@ -243,7 +297,7 @@ export class WordprocBuilder {
       join.text.append(text)
       if (flags?.joinNext !== true) this.#flush(flow)
     } else if (flags?.joinNext === true) {
-      const held = new TextBuffer(this.#maxChars, textKind(flow))
+      const held = new TextBuffer(this.#room(this.#precede(flow)), textKind(flow))
       held.append(text)
       flow.join = { kind, text: held }
     } else {
@@ -260,13 +314,16 @@ export class WordprocBuilder {
     const flow = this.#flow('beginTable')
     this.#flush(flow)
     if (flow.type === 'story') {
-      this.#frames.push({ type: 'grid', grid: new TableGrid(columns, this.#out.limits.maxCells), row: false })
+      const grid = new TableGrid(columns, this.#out.limits.maxCells)
+      this.#frames.push({ type: 'grid', grid, row: false, held: 0 })
       return
     }
+    const before = this.#precede(flow)
     this.#frames.push({
       type: 'flat',
       columns: knownColumns(columns),
-      text: new TextBuffer(this.#maxChars, textKind(flow)),
+      before,
+      text: new TextBuffer(this.#room(before), textKind(flow)),
       row: false,
       lines: 0,
       blank: 0,
@@ -290,15 +347,10 @@ export class WordprocBuilder {
 
   /** `columns` defaults to 1. */
   beginCell(columns?: number): void {
-    this.#table('beginCell', true)
-    this.#frames.push({
-      type: 'cell',
-      columns: columns ?? 1,
-      text: new TextBuffer(this.#maxChars, 'cell'),
-      paragraphs: false,
-      held: 0,
-      ...flowState(),
-    })
+    const table = this.#table('beginCell', true)
+    const before = table.type === 'grid' ? table.held : table.before + table.text.length
+    const content = lines(this.#room(before))
+    this.#frames.push({ type: 'cell', columns: columns ?? 1, before, content, waiting: [], ...flowState() })
   }
 
   /** A continuation of a vertical or horizontal merge: null over `columns`. */
@@ -318,13 +370,18 @@ export class WordprocBuilder {
   }
 
   endCell(): void {
-    const cell = this.#innermost('endCell', 'cell')
+    const cell = this.#innermost('endCell', 'an open cell', 'cell')
     this.#end(cell)
     this.#frames.pop()
     const table = this.#frames.at(-1) as Table
-    const text = cell.text.take()
-    if (table.type === 'grid') table.grid.cell(text, cell.columns)
-    else this.#position(table, text, cell.columns)
+    const length = cell.content.text.length
+    const text = cell.content.text.take()
+    if (table.type === 'grid') {
+      table.held += length
+      table.grid.cell(text, cell.columns)
+    } else {
+      this.#position(table, text, cell.columns)
+    }
   }
 
   endRow(): void {
@@ -334,7 +391,7 @@ export class WordprocBuilder {
     else if (table.written) {
       table.lines++
       table.blank = 0
-    } else if (table.lines > 0) {
+    } else if (table.lines > 0 && table.cursor > 0) {
       table.blank++
     }
   }
@@ -352,22 +409,39 @@ export class WordprocBuilder {
     const path = part === 'body' ? this.#headings.map((h) => h.text) : []
     const result = this.#out.addTable({ rows, path, source: { format: 'docx', part } })
     if (result === 'stopped') throw new StopReading()
-    if (result === 'added') repeats?.texts.push(tableText(rows))
+    // All of `rows` were added: their table text is the block's.
+    if (result === 'added') repeats?.texts.push(tableText(rows.map((row) => rowLine(row))))
   }
 
   beginTextBox(): void {
     const flow = this.#flow('beginTextBox')
-    const dest = flow.type === 'box' ? flow.dest : flow
-    this.#frames.push({ type: 'box', dest, items: [], length: 0, ...flowState() })
+    // The box's paragraphs come after those already waiting in `flow`.
+    const before = this.#precede(flow) + flow.waitingSize
+    if (flow.type === 'story' || flow.type === 'box') {
+      const beforeCount = (flow.type === 'box' ? flow.beforeCount + flow.held.count : 0) + flow.waitingCount
+      const held = segment()
+      this.#frames.push({ type: 'box', before, beforeCount, held, waiting: [], waitingCount: 0, ...flowState() })
+    } else {
+      this.#frames.push({ type: 'cell-box', before, content: lines(this.#room(before)), waiting: [], ...flowState() })
+    }
   }
 
   endTextBox(): void {
-    const box = this.#innermost('endTextBox', 'box')
+    const box = this.#innermost('endTextBox', 'an open text box', 'box', 'cell-box')
     this.#end(box)
     this.#frames.pop()
     const flow = this.#frames.at(-1) as Flow
-    for (const item of box.items) flow.waiting.push(item)
-    flow.waitingLength += box.length
+    // A box's text ends up where that of the flow around it does: a story-level box is in a story-level flow.
+    if (box.type === 'box') {
+      const around = flow as StoryFlow | BoxFlow
+      around.waiting.push(box.held)
+      around.waitingSize += box.held.cost
+      around.waitingCount += box.held.count
+    } else {
+      const around = flow as CellFlow | CellBoxFlow
+      around.waiting.push(box.content)
+      around.waitingSize += box.content.text.length
+    }
   }
 
   /** The open story; throws StopReading once the output has stopped, and a plain Error naming `method` outside one. */
@@ -393,22 +467,38 @@ export class WordprocBuilder {
     return this.#outOfOrder(method, row ? 'an open table row and no open cell' : 'an open table and no open row')
   }
 
-  /** The innermost frame (see #open), which must be a cell or a text box as `type` says; else a plain Error. */
-  #innermost<T extends 'cell' | 'box'>(method: string, type: T): Extract<Frame, { type: T }> {
+  /** The innermost frame (see #open), which must be of one of `types`; else a plain Error saying it needs `need`. */
+  #innermost<T extends Frame['type']>(method: string, need: string, ...types: T[]): Extract<Frame, { type: T }> {
     this.#open(method)
     const frame = this.#frames.at(-1) as Frame
-    if (frame.type === type) return frame as Extract<Frame, { type: T }>
-    return this.#outOfOrder(method, type === 'cell' ? 'an open cell' : 'an open text box')
+    if ((types as Frame['type'][]).includes(frame.type)) return frame as Extract<Frame, { type: T }>
+    return this.#outOfOrder(method, need)
   }
 
   #outOfOrder(method: string, need: string): never {
     throw new Error(`${method}() was called out of order: it needs ${need}`)
   }
 
+  /** What limits.maxOutputChars leaves after `before`: the room of a new TextBuffer (see the class). */
+  #room(before: number): number {
+    return Math.max(0, this.#maxChars - before)
+  }
+
+  /**
+   * The size of what is known to come before the next paragraph of `flow` where its text ends up (see the class): at
+   * the story level nothing that is held; in a story-level box, the cost of the paragraphs held before it; in a cell
+   * or a box in one, the output length of the text before it in its story-level table.
+   */
+  #precede(flow: Flow): number {
+    if (flow.type === 'story') return 0
+    if (flow.type === 'box') return flow.before + flow.held.cost
+    return flow.before + flow.content.text.length
+  }
+
   /** Ends `flow`: adds its pending join, then places the text boxes whose anchor never came at its end. */
   #end(flow: Flow): void {
     this.#flush(flow)
-    this.#place(flow, flow.waiting.splice(0))
+    this.#place(flow, flow.waiting.length)
   }
 
   /** Adds the join `flow` holds, if any, as it is, and then the text boxes anchored to it. */
@@ -423,61 +513,71 @@ export class WordprocBuilder {
   /** Places the text boxes whose anchor has just been added in `flow`. */
   #release(flow: Flow): void {
     const n = flow.anchored
-    if (n === 0) return
     flow.anchored = 0
-    this.#place(flow, flow.waiting.splice(0, n))
+    this.#place(flow, n)
   }
 
-  /** Adds one paragraph to `flow`: a block, a line of the cell text, or a paragraph a text box holds. */
+  /** Adds one paragraph to `flow`: a block, a paragraph a story-level box holds, or a line of a cell's text. */
   #emit(flow: Flow, kind: ParaKind, text: string): void {
     if (flow.type === 'story') this.#add(kind, text)
-    else if (flow.type === 'cell') this.#append(flow, text)
-    else this.#hold(flow, kind, text)
+    else if (flow.type === 'box') this.#hold(flow, kind, text)
+    else appendLine(flow.content, text)
   }
 
-  /** Places `items`, just taken from flow.waiting (still counted in waitingLength), in `flow`, in order. */
-  #place(flow: Flow, items: readonly Item[]): void {
-    for (const item of items) {
-      if (flow.type === 'box') {
-        // As #hold: what comes after this paragraph is the rest of `waiting`; it is let go when what comes before it
-        // is already too long (an anchor held after it can push it out).
-        const dest = flow.dest
-        if (dest.held - flow.waitingLength > this.#maxChars) {
-          dest.held -= item.length
-        } else {
-          flow.items.push(item)
-          flow.length += item.length
-        }
-        flow.waitingLength -= item.length
-      } else {
-        flow.waitingLength -= item.length
-        flow.held -= item.length
-        if (flow.type === 'story') this.#add(item.kind, item.text)
-        else this.#append(flow, item.text)
+  /** Places the first `n` entries of flow.waiting in `flow`, in order. */
+  #place(flow: Flow, n: number): void {
+    if (n === 0) return
+    if (flow.type === 'story' || flow.type === 'box') {
+      const placed = flow.waiting.splice(0, n)
+      for (const s of placed) {
+        flow.waitingSize -= s.cost
+        flow.waitingCount -= s.count
       }
+      if (flow.type === 'box') this.#adopt(flow, placed)
+      else
+        for (const s of placed)
+          for (let node = s.head; node !== undefined; node = node.next) this.#add(node.kind, node.text)
+      return
+    }
+    for (const box of flow.waiting.splice(0, n)) {
+      flow.waitingSize -= box.text.length
+      appendLines(flow.content, box)
     }
   }
 
-  /** Appends one paragraph to the text of `cell`, after a '\n' when it is not the first. */
-  #append(cell: CellFlow, text: string): void {
-    if (cell.paragraphs) cell.text.append('\n')
-    cell.paragraphs = true
-    cell.text.append(text)
-  }
-
-  /** Holds one paragraph in `box` (see the class for the bound). */
+  /** Holds one paragraph in a story-level `box`, unless no output could show it (see the class). */
   #hold(box: BoxFlow, kind: ParaKind, text: string): void {
-    const dest = box.dest
-    // Everything held for `dest` comes before this paragraph, except what waits in this box for its next anchor.
-    if (dest.held - box.waitingLength > this.#maxChars) return
-    const buffer = new TextBuffer(this.#maxChars, textKind(box))
+    const before = box.before + box.held.cost
+    if (before > this.#maxChars || box.beforeCount + box.held.count >= this.#maxBlocks) return
+    const buffer = new TextBuffer(this.#room(before), 'block')
     buffer.append(text)
     const length = buffer.length
-    if (length === 0 && dest.type === 'story') return
+    if (length === 0) return
     // Held until the anchor: detached so that it keeps no larger string alive (decision 26).
-    box.items.push({ kind, text: detach(buffer.take()), length })
-    box.length += length
-    dest.held += length
+    push(box.held, kind, detach(buffer.take()), length + BLOCK_SEPARATOR)
+  }
+
+  /**
+   * Appends what the boxes in `segments` hold, anchored to the paragraph `box` holds last, to `box`; then lets go,
+   * from the end, of their paragraphs #hold would not have held after what comes before them.
+   */
+  #adopt(box: BoxFlow, segments: readonly Segment[]): void {
+    const before = box.before + box.held.cost
+    const beforeCount = box.beforeCount + box.held.count
+    let cost = 0
+    let count = 0
+    for (const s of segments) {
+      cost += s.cost
+      count += s.count
+      concat(box.held, s)
+    }
+    while (count > 0) {
+      const tail = box.held.tail as Node
+      if (before + cost - tail.cost <= this.#maxChars && beforeCount + count - 1 < this.#maxBlocks) return
+      pop(box.held)
+      cost -= tail.cost
+      count--
+    }
   }
 
   /**
@@ -538,13 +638,67 @@ export type WordprocSink = Pick<
 
 /** The state every flow starts with. */
 function flowState(): FlowState {
-  return { join: undefined, waiting: [], anchored: 0, waitingLength: 0 }
+  return { join: undefined, anchored: 0, waitingSize: 0 }
 }
 
-/** The kind of text the paragraphs of `flow` end up in: a cell's text inside a cell, else blocks. */
+/** The kind of text the paragraphs of `flow` end up in: a cell's text in a cell or a box in one, else blocks. */
 function textKind(flow: Flow): TextKind {
-  const dest = flow.type === 'box' ? flow.dest : flow
-  return dest.type === 'cell' ? 'cell' : 'block'
+  return flow.type === 'cell' || flow.type === 'cell-box' ? 'cell' : 'block'
+}
+
+function segment(): Segment {
+  return { head: undefined, tail: undefined, cost: 0, count: 0 }
+}
+
+function push(s: Segment, kind: ParaKind, text: string, cost: number): void {
+  const node: Node = { kind, text, cost, prev: s.tail, next: undefined }
+  if (s.tail === undefined) s.head = node
+  else s.tail.next = node
+  s.tail = node
+  s.cost += cost
+  s.count++
+}
+
+/** Moves the nodes of `t` to the end of `s`; `t` is not to be used again. */
+function concat(s: Segment, t: Segment): void {
+  if (t.head === undefined) return
+  if (s.tail === undefined) s.head = t.head
+  else {
+    s.tail.next = t.head
+    t.head.prev = s.tail
+  }
+  s.tail = t.tail
+  s.cost += t.cost
+  s.count += t.count
+}
+
+/** Removes the last node of `s`, which has one. */
+function pop(s: Segment): void {
+  const tail = s.tail as Node
+  s.tail = tail.prev
+  if (s.tail === undefined) s.head = undefined
+  else s.tail.next = undefined
+  s.cost -= tail.cost
+  s.count--
+}
+
+function lines(max: number): Lines {
+  return { text: new TextBuffer(max, 'cell'), lines: false }
+}
+
+/** Appends one paragraph to `l`, after a '\n' when it is not the first. */
+function appendLine(l: Lines, text: string): void {
+  if (l.lines) l.text.append('\n')
+  l.lines = true
+  l.text.append(text)
+}
+
+/** Appends the paragraphs of `other` to `l` as appendLine would, one by one; `other` is not to be used again. */
+function appendLines(l: Lines, other: Lines): void {
+  if (!other.lines) return
+  if (l.lines) l.text.append('\n')
+  l.lines = true
+  l.text.absorb(other.text)
 }
 
 /**
@@ -554,19 +708,6 @@ function textKind(flow: Flow): TextKind {
 function appendRepeated(buffer: TextBuffer, piece: string, n: number): void {
   for (let left = n; left > 0 && !buffer.full; left -= REPEAT_BATCH)
     buffer.append(piece.repeat(Math.min(left, REPEAT_BATCH)))
-}
-
-/**
- * The text of the table block ResultBuilder.addTable makes of `rows` (all of them added): the lines of its rows
- * (tableLine, null as ''), '\n' between them, without the empty lines at its ends.
- */
-function tableText(rows: readonly Cell[][]): string {
-  const lines = rows.map((row) => tableLine(row.map((cell) => (cell === null ? '' : String(cell)))))
-  let first = 0
-  let end = lines.length
-  while (first < end && lines[first] === '') first++
-  while (end > first && lines[end - 1] === '') end--
-  return lines.slice(first, end).join('\n')
 }
 
 /** The block of a paragraph: the fixed keys of its kind, and a source of its own (blocks share no object). */

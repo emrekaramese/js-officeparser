@@ -232,7 +232,7 @@ export class ResultBuilder implements BlockSink {
     if (!t.rows.some(rowHasText)) return 'empty'
     const rows = t.rows.map((row) => row.map(normalizeCell))
     const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
-    const lines = rows.map((row, i) => tableLine(t.display?.[i] ?? row.map(displayOf)))
+    const lines = rows.map((row, i) => rowLine(row, t.display?.[i]))
 
     // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
     let fit = 0
@@ -665,6 +665,27 @@ function eachBlock(entries: readonly (Block | Slot)[], from: number, fn: (block:
 
 const displayOf = (cell: Cell): string => (cell === null ? '' : String(cell))
 
+/**
+ * The text line of a table row (spec §8.1): tableLine of its display texts when given, else of its cells (null as
+ * ''). tableLine normalizes each cell, so a cell and its normalized text give the same line. The one rule of a table
+ * row's line: addTable and the readers that need a table block's text (WordprocBuilder's repeats) use it.
+ */
+export function rowLine(row: readonly Cell[], display?: readonly string[]): string {
+  return tableLine(display ?? row.map(displayOf))
+}
+
+/**
+ * The text of a table block made of the first `count` rows whose lines (rowLine) are `lines`: '\n' between them,
+ * without the empty lines before the first non-empty one and after the last.
+ */
+export function tableText(lines: readonly string[], count: number = lines.length): string {
+  let first = 0
+  let end = count
+  while (first < end && lines[first] === '') first++
+  while (end > first && lines[end - 1] === '') end--
+  return lines.slice(first, end).join('\n')
+}
+
 /** `s` cut to MAX_PATH_ELEMENT characters with '…' when longer, without splitting a surrogate pair. */
 function capElement(s: string): string {
   if (s.length <= MAX_PATH_ELEMENT) return s
@@ -704,17 +725,13 @@ function textBlock(block: TextBlock, text: string): TextBlock {
 }
 
 /**
- * The table block of the first `count` rows of `t` (`rows` already normalized and cut to them). Its text joins their
- * lines with '\n', without the empty lines before the first and after the last non-empty one.
+ * The table block of the first `count` rows of `t` (`rows` already normalized and cut to them); its text is
+ * tableText of their lines.
  */
 function tableBlock(t: TableInput, rows: Cell[][], lines: readonly string[], count: number): TableBlock {
-  let first = 0
-  let end = count
-  while (first < end && lines[first] === '') first++
-  while (end > first && lines[end - 1] === '') end--
   const block: TableBlock = {
     kind: 'table',
-    text: lines.slice(first, end).join('\n'),
+    text: tableText(lines, count),
     path: capPath(t.path),
     source: t.source,
     rows,

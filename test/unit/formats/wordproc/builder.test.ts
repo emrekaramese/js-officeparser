@@ -814,3 +814,217 @@ it('lets go of what nested text boxes hold once the anchors held after it push i
   )
   expect([r.status, r.blocks.map((b) => b.text)]).toEqual(['partial', ['çapa']])
 })
+
+// Fix round 1: the output limits bound nested tables and held text boxes together.
+/** A flattened table of `rows` rows, each a skip of 1,024 positions and a cell 'x': about 2,000 characters a row. */
+const wide = (wb: WordprocBuilder, rows: number) => {
+  wb.beginTable()
+  for (let i = 0; i < rows; i++) {
+    wb.beginRow()
+    wb.skipCells(1024)
+    cell(wb, 'x')
+    wb.endRow()
+  }
+  wb.endTable()
+}
+it('bounds the text held for nested tables at any depth by maxOutputChars together', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      for (let d = 0; d <= 40; d++) {
+        wb.beginTable()
+        wb.beginRow()
+        wb.beginCell()
+        if (d < 40) wide(wb, 60)
+      }
+      // Each level held up to maxOutputChars on its own would keep about 4 MiB.
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      for (let d = 40; d > 0; d--) {
+        wb.endCell()
+        wb.endRow()
+        wb.endTable()
+      }
+      wb.endCell()
+      wb.endRow()
+      expect(() => wb.endTable()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  expect([r.status, r.blocks, r.warnings]).toEqual([
+    'partial',
+    [],
+    [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' })],
+  ])
+})
+it('bounds the text held for the cells of a story-level table by maxOutputChars together', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      wb.beginTable()
+      wb.beginRow()
+      for (let c = 0; c < 40; c++) {
+        wb.beginCell()
+        wide(wb, 60)
+        wb.endCell()
+      }
+      // Each cell held up to maxOutputChars on its own would keep about 4 MiB.
+      expect(retainedBytes() - before).toBeLessThan(MiB)
+      wb.endRow()
+      expect(() => wb.endTable()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 100_000 } },
+  )
+  expect([r.status, r.blocks]).toEqual(['partial', []])
+})
+it('still outputs whole a table whose cells together fit maxOutputChars', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTable(2)
+      wb.beginRow()
+      cell(wb, 'a'.repeat(40))
+      wb.beginCell()
+      wb.beginTable(1)
+      wb.beginRow()
+      cell(wb, 'b'.repeat(40))
+      wb.endRow()
+      wb.endTable()
+      wb.endCell()
+      wb.endRow()
+      wb.endTable()
+      wb.endStory()
+    },
+    { limits: { maxOutputChars: 83 } },
+  )
+  expect([r.status, r.text]).toEqual(['ok', `${'a'.repeat(40)} | ${'b'.repeat(40)}`])
+})
+it('holds a text box in a cell like the cell text: a million empty paragraphs cost no more than one', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTable(1)
+      wb.beginRow()
+      wb.beginCell()
+      const before = retainedBytes()
+      wb.beginTextBox()
+      for (let i = 0; i < 1_000_000; i++) wb.paragraph('', P)
+      wb.endTextBox()
+      expect(retainedBytes() - before).toBeLessThan(4 * MiB)
+      wb.paragraph('hücre', P)
+      wb.endCell()
+      wb.endRow()
+      wb.endTable()
+      wb.endStory()
+    },
+    { limits: { maxOutputChars: 1000 } },
+  )
+  expect(rowsOf(r)).toEqual([['hücre']])
+})
+it('holds the empty paragraphs of a text box in a cell as line breaks, which the cell line counts as one space', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTable(1)
+      wb.beginRow()
+      wb.beginCell()
+      wb.beginTextBox()
+      wb.paragraph('x', P)
+      for (let i = 0; i < 100; i++) wb.paragraph('', P)
+      wb.paragraph('son', P)
+      wb.endTextBox()
+      wb.paragraph('hücre', P)
+      wb.endCell()
+      wb.endRow()
+      wb.endTable()
+      wb.endStory()
+    },
+    { limits: { maxOutputChars: 50 } },
+  )
+  expect(rowsOf(r)).toEqual([[`hücre\nx\n${'\n'.repeat(100)}son`]])
+})
+it('holds text box paragraphs at the story level only up to maxBlocks of them', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      wb.beginTextBox()
+      for (let i = 0; i < 500_000; i++) wb.paragraph('x', P)
+      wb.endTextBox()
+      expect(retainedBytes() - before).toBeLessThan(4 * MiB)
+      expect(() => wb.paragraph('çapa', P)).toThrow(StopReading)
+    },
+    { limits: { maxBlocks: 1000 } },
+  )
+  expect([r.status, r.blocks.length, r.blocks[0]?.text, r.blocks[999]?.text]).toEqual(['partial', 1000, 'çapa', 'x'])
+})
+it('a row with no position adds no line to a flattened table, as in a table block', () => {
+  const rows = (wb: WordprocBuilder) => {
+    wb.beginRow()
+    cell(wb, 'a')
+    wb.endRow()
+    wb.beginRow()
+    wb.endRow()
+    wb.beginRow()
+    wb.skipCells(0)
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'b')
+    wb.endRow()
+  }
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    rows(wb)
+    wb.endTable()
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTable(1)
+    rows(wb)
+    wb.endTable()
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect([rowsOf(r, 0), rowsOf(r, 1)]).toEqual([[['a'], ['b']], [['a\nb']]])
+})
+it('compares a header table by the text of its block: it repeats a header paragraph with that text', () => {
+  const r = build((wb) => {
+    wb.beginStory('header')
+    wb.beginTable(2)
+    wb.beginRow()
+    cell(wb, '')
+    cell(wb, ' ')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'a')
+    cell(wb, 'b', 'c')
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+    wb.beginStory('header')
+    wb.paragraph('a | b c', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([['table', 'a | b c']])
+})
+it('costs a paragraph a text box holds at the story level its length plus the block separator', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      wb.beginTextBox()
+      for (let i = 0; i < 1_000_000; i++) wb.paragraph('x', P)
+      wb.endTextBox()
+      // 100,000 paragraphs held (9 MiB); counted by length alone, 300,000 (27 MiB).
+      expect(retainedBytes() - before).toBeLessThan(16 * MiB)
+      expect(() => wb.paragraph('çapa', P)).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 300_000 } },
+  )
+  // 'çapa' and 99,998 of them fill the output: 4 + 99,998 × 3 characters.
+  expect([r.status, r.blocks.length]).toEqual(['partial', 99_999])
+})
