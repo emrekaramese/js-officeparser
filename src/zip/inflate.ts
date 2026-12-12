@@ -2,6 +2,7 @@ import { DocError } from '../api/errors'
 import { isUint8Array } from '../api/options'
 import type { InflateRaw } from '../api/types'
 import type { Ctx } from '../core/context'
+import { later } from '../core/scheduler'
 import type { ByteSource } from '../io/source'
 import { decodeZipName, readAt, type ZipArchive, type ZipEntry } from './archive'
 
@@ -185,9 +186,9 @@ async function* inflateStream(
     await writing.catch(failed)
   } finally {
     // An early exit (limit, abort, size check, or a consumer that stops) cancels the stream and so ends the writer.
-    // The timer first lets a read's pending resume of Node's zlib stream run: cancelled with one pending, Node 22 throws
-    // an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
-    if (!ended) await new Promise<void>((resolve) => setTimeout(() => resolve(), 0))
+    // A later macrotask first lets a read's pending resume of Node's zlib stream run: cancelled with one pending,
+    // Node 22 throws an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
+    if (!ended) await new Promise<void>((resolve) => later(() => resolve()))
     await reader.cancel().catch(() => {})
   }
 }

@@ -11,6 +11,19 @@ export interface Scheduler {
 
 const DEFAULT_SLICE_MS = 50
 
+const immediate = (globalThis as { setImmediate?: (callback: () => void) => unknown }).setImmediate
+const timeout = setTimeout
+
+/**
+ * Runs `callback` in a later macrotask, after every pending process.nextTick and microtask: with setImmediate where
+ * the runtime has it (no 1 ms timer clamp), otherwise with a timer. Both are taken when the module loads, so fake
+ * timers installed later (vi.useFakeTimers, say) cannot keep a read from finishing.
+ */
+export function later(callback: () => void): void {
+  if (typeof immediate === 'function') immediate(callback)
+  else timeout(callback, 0)
+}
+
 /**
  * Creates the scheduler of one extraction. Without a signal nothing can cancel the work, so tick() never yields
  * and only costs a microtask.

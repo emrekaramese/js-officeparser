@@ -376,6 +376,15 @@ it('stops quietly when a consumer that waits between chunks stops early (Node 22
     process.off('uncaughtExceptionMonitor', onUncaught)
   }
 })
+it('stops early under fake timers installed after loading', async () => {
+  const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(4 * 1024 * 1024) }, { level: 6 }))
+  vi.useFakeTimers()
+  try {
+    for await (const _ of inflateEntry(z, entry(z, 'a.xml'), ctx)) break
+  } finally {
+    vi.useRealTimers()
+  }
+})
 it('never leaves an unhandled rejection behind', async () => {
   const seen: unknown[] = []
   const onUnhandled = (e: unknown) => seen.push(e)

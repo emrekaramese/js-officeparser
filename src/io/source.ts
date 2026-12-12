@@ -1,6 +1,7 @@
 import { DocError, InputReadError } from '../api/errors'
 import { isArrayBuffer, isBlobLike, isUint8Array, typeName } from '../api/options'
 import type { Input } from '../api/types'
+import { later } from '../core/scheduler'
 
 /** Random access to the input bytes. Named ByteSource so it is not confused with the public `Source` type. */
 export interface ByteSource {
@@ -147,14 +148,14 @@ async function nextChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal
 }
 
 function cancelQuietly(reader: ReadableStreamDefaultReader<Uint8Array>, reason: unknown): void {
-  // Not awaited: a source whose cancel rejects or never settles must not change or delay the outcome. On a timer, so
-  // that a read's pending resume of a Node stream (Readable.toWeb) runs first: cancelled with one pending, Node 22
-  // throws an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
-  setTimeout(() => {
+  // Not awaited: a source whose cancel rejects or never settles must not change or delay the outcome. In a later
+  // macrotask, so that a read's pending resume of a Node stream (Readable.toWeb) runs first: cancelled with one
+  // pending, Node 22 throws an uncaught ERR_INVALID_STATE from inside the stream (nodejs/node#64529).
+  later(() => {
     try {
       Promise.resolve(reader.cancel(reason)).catch(() => undefined)
     } catch {
       // A reader that cannot be cancelled is left as it is.
     }
-  }, 0)
+  })
 }

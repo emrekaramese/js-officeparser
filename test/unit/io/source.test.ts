@@ -168,12 +168,15 @@ it('cancels a Node stream quietly when it exceeds maxInputBytes (Node 22)', asyn
   const onUncaught = (e: unknown) => seen.push(e)
   process.on('uncaughtExceptionMonitor', onUncaught)
   try {
+    const chunk = bytes(16 * 1024)
     for (let i = 0; i < 20; i++) {
       const node = new Readable({ read() {} })
-      for (let k = 0; k < 64; k++) node.push(bytes(16 * 1024))
+      for (let k = 0; k < 64; k++) node.push(chunk)
       const web = Readable.toWeb(node) as ReadableStream<Uint8Array>
       await new Promise((r) => setTimeout(r, 1))
       await expect(toSource(web, 200_000 + i * 16_384)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+      await cancelled()
+      expect(node.destroyed).toBe(true) // still cancelled, only later
     }
     await new Promise((r) => setTimeout(r, 20))
     expect(seen).toEqual([])
