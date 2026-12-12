@@ -253,7 +253,38 @@ it('keeps the followed relationships, targets resolved against their source part
     undefined,
     undefined,
   ])
+  // Every relationship keeps its Id; only a followed one has a target.
+  expect([rels.idAt(1), rels.idAt(3), rels.idAt(5), rels.idAt(6)]).toEqual(['rId2', 'rId4', 'rId4', ''])
+  expect(rels.targetAt(5)).toBe('ppt/diagrams/drawing1.xml')
+  for (const index of [1, 3, -1, 8]) expect(() => rels.targetAt(index)).toThrow(RangeError)
   expect((await pkg.rels('ppt/slides/slide2.xml')).get('rId1')).toBeUndefined()
+})
+it('sorts the relationships by Id with the signal checked: an abort while they are sorted rejects', async () => {
+  // 3,000 Ids that share a prefix of 1,000 characters: sorting them compares some 35M characters.
+  const prefix = 'x'.repeat(1000)
+  const many = Array.from({ length: 3000 }, (_, k) => REL(`${prefix}${(k * 7919) % 3000}`, `${T}slide`, `s${k}.xml`))
+  const files = { '[Content_Types].xml': CT_PPTX, 'ppt/_rels/presentation.xml.rels': RELS(...many) }
+  const open = async () => {
+    const controller = new AbortController()
+    const c = ctx({ signal: controller.signal })
+    return { controller, pkg: await openPackage(await readZip(await toSource(zip(files), 1e9), c), c) }
+  }
+  // Parsing the part alone ticks the scheduler this many times.
+  const parsed = await open()
+  const parseTicks = vi.spyOn(parsed.pkg.ctx.scheduler, 'tick')
+  await parsed.pkg.parse('ppt/_rels/presentation.xml.rels', NO_EVENTS)
+  const parsing = parseTicks.mock.calls.length
+  // Reading the relationships parses it the same way, then sorts: abort at the second tick after the parse.
+  const { controller, pkg } = await open()
+  const { scheduler } = pkg.ctx
+  const tick = scheduler.tick.bind(scheduler)
+  const reason = new Error('stop')
+  const ticks = vi.spyOn(scheduler, 'tick').mockImplementation(() => {
+    if (ticks.mock.calls.length === parsing + 2) controller.abort(reason)
+    return tick()
+  })
+  await expect(pkg.rels('ppt/presentation.xml')).rejects.toBe(reason)
+  expect(ticks).toHaveBeenCalledTimes(parsing + 2)
 })
 it('finds each Id by its first relationship among many, however they sort', async () => {
   const ids = ['rId1', 'rId10', 'rId1 ', 'RID1', 'rId', 'ç', '😀', '\uE000', 'a', 'rId10', '', 'rId1']
@@ -275,6 +306,26 @@ it('finds each Id by its first relationship among many, however they sort', asyn
       k === -1 || kinds[k % 3] === 'image' ? undefined : { id, kind: kinds[k % 3], target: `ppt/slides/t${k}.xml` }
     expect([id, rels.get(id)]).toEqual([id, expected])
   }
+})
+it('finds each Id as a Map of first relationships would, when the Ids share long prefixes', async () => {
+  // Ids from a few long prefixes and short endings, so that the sort and the search meet long runs of equal characters.
+  const prefixes = ['', 'r'.repeat(60), `${'ab'.repeat(30)}é`, `${'r'.repeat(59)}s`]
+  const ending = fc.array(fc.constantFrom('a', 'b', 'é', '😀', 'r'), { maxLength: 4 }).map((cs) => cs.join(''))
+  const id = fc.tuple(fc.constantFrom(...prefixes), ending).map(([p, e]) => p + e)
+  await fc.assert(
+    fc.asyncProperty(fc.array(fc.tuple(id, fc.boolean()), { maxLength: 60 }), fc.array(id), async (rels, others) => {
+      const xml = rels.map(([i, followed], k) => REL(i, `${T}${followed ? 'notesSlide' : 'image'}`, `t${k}.xml`))
+      const pkg = await openPackage(...(await zipOf({ 'ppt/slides/_rels/slide1.xml.rels': RELS(...xml) })))
+      const read = await pkg.rels('ppt/slides/slide1.xml')
+      const first = new Map<string, number>()
+      for (const [k, [i]] of rels.entries()) if (!first.has(i)) first.set(i, k)
+      for (const i of [...rels.map(([i]) => i), ...others]) {
+        const k = first.get(i)
+        expect([i, read.indexOf(i)]).toEqual([i, k !== undefined && rels[k]?.[1] ? k : -1])
+      }
+    }),
+    { numRuns: 200 },
+  )
 })
 it('targets written with backslashes find their part, its rels and its children', async () => {
   const pkg = await openPackage(

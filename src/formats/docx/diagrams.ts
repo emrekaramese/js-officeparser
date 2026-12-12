@@ -20,7 +20,11 @@ export async function readDiagrams(
   seen: Set<string>,
 ): Promise<Map<string, readonly string[]>> {
   const diagrams = new Map<string, readonly string[]>()
-  for (const rel of rels.of('diagramData'))
-    if (!diagrams.has(rel.id)) diagrams.set(rel.id, await readSmartArt(pkg, part, rel.id, out, seen))
+  // By index: only the Id is used (readSmartArt looks it up), so no target is resolved here.
+  for (let i = 0; i < rels.length; i++) {
+    if (rels.kindAt(i) !== 'diagramData') continue
+    const id = rels.idAt(i)
+    if (!diagrams.has(id)) diagrams.set(id, await readSmartArt(pkg, part, id, out, seen))
+  }
   return diagrams
 }

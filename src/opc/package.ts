@@ -103,7 +103,8 @@ class Package implements OpcPackage {
     const reader = new RelsReader()
     await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
     // Targets are resolved against the source part's stored name, so they do not depend on the spelling asked first.
-    return reader.rels(this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart), this.hasPart)
+    const source = this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart)
+    return reader.rels(source, this.hasPart, () => this.ctx.scheduler.tick())
   }
 }
 

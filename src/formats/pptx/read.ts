@@ -2,6 +2,7 @@ import { DocError } from '../../api/errors'
 import type { Limits, Source } from '../../api/types'
 import { ByteBudget } from '../../core/budget'
 import type { Ctx } from '../../core/context'
+import { Int32List } from '../../core/int32-list'
 import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
@@ -467,8 +468,7 @@ class SlideList implements SlideIdSink {
   /** 1 at the index of each relationship acted on. */
   readonly #named: Uint8Array
   /** Two numbers per p:sldId acted on, in order: its position, and its relationship's index (-1: it leads nowhere). */
-  #acts = new Int32Array(16)
-  #length = 0
+  readonly #acts = new Int32List()
   #position = 0
   /** Why the p:sldId that leads nowhere does; '' until there is one. */
   #reason = ''
@@ -485,33 +485,25 @@ class SlideList implements SlideIdSink {
       if (this.#reason !== '') return
       this.#reason =
         id === '' ? 'A slide id has no relationship id' : `Relationship ${clip(id)} not found or not a slide`
-      this.#push(slide, -1)
+      this.#acts.push(slide)
+      this.#acts.push(-1)
       return
     }
     if (this.#named[index] === 1) return
     this.#named[index] = 1
-    this.#push(slide, index)
+    this.#acts.push(slide)
+    this.#acts.push(index)
   }
 
   /** The p:sldIds acted on, in order. */
   *refs(): Generator<SlideRef> {
-    for (let k = 0; k < this.#length; k += 2) {
-      const slide = this.#acts[k] as number
-      const index = this.#acts[k + 1] as number
+    for (let k = 0; k < this.#acts.length; k += 2) {
+      const slide = this.#acts.at(k)
+      const index = this.#acts.at(k + 1)
       yield index === -1
         ? { slide, part: undefined, reason: this.#reason }
         : { slide, part: this.#rels.targetAt(index), reason: '' }
     }
-  }
-
-  #push(slide: number, index: number): void {
-    if (this.#length === this.#acts.length) {
-      const grown = new Int32Array(2 * this.#length)
-      grown.set(this.#acts)
-      this.#acts = grown
-    }
-    this.#acts[this.#length++] = slide
-    this.#acts[this.#length++] = index
   }
 }
 

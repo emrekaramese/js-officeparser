@@ -11,7 +11,7 @@ import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
 import { readChunks } from './altchunk'
 import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
-import { type SectionRef, type StoryEnv, StoryReader, TYPE_ORDER } from './story'
+import { NO_SECTION_KIND, type SectionRef, type StoryEnv, StoryReader, TYPE_ORDER } from './story'
 import { readStyles, StyleSheet } from './styles'
 
 /** What every story part of a document is read with (see readDocx). */
@@ -29,9 +29,6 @@ interface Reading {
   /** What the story readers of the document share. */
   readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
 }
-
-/** The parts the sections of a story part whose sections are not read name (StoryEnv.sectionKind): none. */
-const NO_SECTION_PARTS = (): undefined => undefined
 
 /**
  * Reads a Word document (docx, docm, dotx, dotm; spec §8.3): the body of the main part `mainPart`, which the runner
@@ -69,8 +66,8 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
     budget: { chars: maxChars, events: maxBlocks + maxCells, blocks: maxBlocks, entries: pkg.zip.entries.length },
     env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
   }
-  const sectionKind = (id: string) => rels.kindAt(sectionPart(rels, id))
-  const body = new StoryReader(doc.sink, await storyEnv(doc, mainPart, 'document', rels, sectionKind))
+  const env = await storyEnv(doc, mainPart, 'document', rels, (id) => sectionKind(rels, id))
+  const body = new StoryReader(doc.sink, env)
   doc.sink.beginStory('body')
   await pkg.parse(mainPart, body)
   doc.sink.endStory()
@@ -99,7 +96,7 @@ async function storyEnv(
   part: string,
   root: StoryEnv['root'],
   rels: Rels,
-  sectionKind: StoryEnv['sectionKind'] = NO_SECTION_PARTS,
+  sectionKind: StoryEnv['sectionKind'] = NO_SECTION_KIND,
 ): Promise<StoryEnv> {
   const smartArt = await readDiagrams(doc.pkg, part, rels, doc.out, doc.seen)
   const chunks = await readChunks(doc.pkg, part, doc.out, doc.budget)
@@ -108,15 +105,14 @@ async function storyEnv(
 }
 
 /**
- * The index in `rels`, the main part's relationships, of the header or footer part a section of the body names by the
- * Id `id` (DOCX-17): of the internal `header` or `footer` relationship with that Id. Of an Id written twice the first
+ * The kind of the header or footer part a section of the body names by the Id `id` (DOCX-17): of `rels`, the main
+ * part's relationships, the internal `header` or `footer` relationship with that Id. Of an Id written twice the first
  * counts, as Rels.indexOf finds it, so an Id whose first relationship is external or of another kind names none; nor
- * does the Id ''. -1 when it names none.
+ * does the Id ''. Undefined when it names none.
  */
-function sectionPart(rels: Rels, id: string): number {
-  const index = id === '' ? -1 : rels.indexOf(id)
-  const kind = rels.kindAt(index)
-  return kind === 'header' || kind === 'footer' ? index : -1
+function sectionKind(rels: Rels, id: string): 'header' | 'footer' | undefined {
+  const kind = rels.kindAt(id === '' ? -1 : rels.indexOf(id))
+  return kind === 'header' || kind === 'footer' ? kind : undefined
 }
 
 /**
@@ -138,7 +134,7 @@ async function readNotes(
 /**
  * Reads the header (or footer) parts the sections of the body name (DOCX-17, DOCX-18): of `sections`, the references
  * of `kind`, by section, and within a section `first`, `default`, then `even`, in document order for a type written
- * twice. Each is looked up in `rels`, the main part's relationships (see sectionPart): one that names none of `kind`,
+ * twice. Each is looked up in `rels`, the main part's relationships (see sectionKind): one that names none of `kind`,
  * and one without an `r:id`, is skipped with a PART_SKIPPED warning on the main part's rels part (one per part, see
  * ResultBuilder.skipPart, so a rels part that could not be read warns once; StoryReader holds only the first such
  * reference of each kind in this order, the one that warns). The target of any other is read as a story of `kind`
@@ -162,8 +158,7 @@ async function readSectionParts(
     if (doc.out.stopped) return
     // Many references may name parts read already, which read nothing, so nothing else would yield or check the signal.
     await doc.pkg.ctx.scheduler.tick()
-    const index = sectionPart(rels, ref.relId)
-    if (rels.kindAt(index) !== kind) {
+    if (sectionKind(rels, ref.relId) !== kind) {
       const reason =
         ref.relId === ''
           ? `A ${kind} reference has no relationship id`
@@ -171,7 +166,7 @@ async function readSectionParts(
       doc.out.skipPart(relsPart, reason)
       continue
     }
-    await readStoryPart(doc, rels.targetAt(index), kind, root)
+    await readStoryPart(doc, rels.targetAt(rels.indexOf(ref.relId)), kind, root)
   }
 }
 

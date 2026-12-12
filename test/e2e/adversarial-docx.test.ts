@@ -134,14 +134,19 @@ it('100k header references that lead nowhere are not held while the body is read
 it('50k footer relationships that no section names are held compactly while the document is read, under EDGE_LIMITS', async () => {
   // Held as one object and one Map entry each for the whole reading, and again in a map of the section parts, they took
   // some 14 MiB here, from a file of 0.25 MiB. Now only the Id, the kind and the target as written are held (see Rels).
-  const rels = Array.from({ length: 50_000 }, (_, k) => ({
-    id: `rId${k + 1}`,
-    type: DOCX_REL.footer,
-    target: `footer${k + 1}.xml`,
-  }))
-  const { held, kept, checks, r } = await heldWhileReading(buildDocx({ body: w.para('x'), rels }), {
-    limits: EDGE_LIMITS,
+  // The relationships are a temporary: garbage once the file is built, so the measure does not see them freed.
+  const doc = buildDocx({
+    body: w.para('x'),
+    rels: Array.from({ length: 50_000 }, (_, k) => ({
+      id: `rId${k + 1}`,
+      type: DOCX_REL.footer,
+      target: `footer${k + 1}.xml`,
+    })),
   })
+  // Not measured, so that what the measure sees does not depend on which test runs first: run alone, the test would
+  // also count the code compiled while it reads.
+  await extract(doc, { limits: EDGE_LIMITS })
+  const { held, kept, checks, r } = await heldWhileReading(doc, { limits: EDGE_LIMITS })
   expect(checks).toBeGreaterThan(64 * 4) // measured while the relationships were parsed
   expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
   expect([r.status, r.text, r.warnings]).toEqual(['ok', 'x', []])

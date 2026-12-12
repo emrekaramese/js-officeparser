@@ -397,14 +397,21 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
         },
       })
     }
+    /**
+     * An extraction that is not measured, so that what the measure sees does not depend on which test runs first: run
+     * alone, a test would also count the code compiled while it reads (some 0.5 MiB).
+     */
+    const warmUp = () => extract(deck(1), { limits: EDGE_LIMITS })
 
     it('a slide list naming only the first: the deck reads as one slide', async () => {
+      await warmUp()
       const { held, kept, checks, r } = await heldWhileReading(deck(1), { limits: EDGE_LIMITS })
       expect(checks).toBeGreaterThan(64 * 4) // measured while the relationships were parsed
       expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
       expect([r.status, r.text, r.warnings]).toEqual(['ok', 'A', []])
     })
     it('each listed once, their slide parts missing: the first 1,000 are named', async () => {
+      await warmUp()
       const { held, kept, r } = await heldWhileReading(deck(N), { limits: EDGE_LIMITS })
       expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
       expect([r.status, r.text, r.warnings.length, r.stats.slides]).toEqual(['partial', 'A', 1001, 1])

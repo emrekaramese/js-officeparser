@@ -44,12 +44,12 @@ export interface StoryEnv {
   /** include.hidden: whether hidden text is written (it is counted either way). */
   readonly includeHidden: boolean
   /**
-   * The kind ('header' or 'footer') of the part a section of a body names by an `r:id` (DOCX-17): of the main part's
-   * internal `header` or `footer` relationship with that Id (of an Id written twice, the first; see sectionPart in
-   * read.ts); undefined when it names none. A reference whose `r:id` names none of its kind leads nowhere (see
-   * StoryReader, Sections). None is named where no header or footer is read: the other roots, an embedded document.
+   * The kind of the part a section of a body names by an `r:id` (DOCX-17): of the main part's internal `header` or
+   * `footer` relationship with that Id (of an Id written twice, the first; see sectionKind in read.ts); undefined when
+   * it names none. A reference whose `r:id` names none of its kind leads nowhere (see StoryReader, Sections). None is
+   * named where no header or footer is read (NO_SECTION_KIND): the other roots, an embedded document.
    */
-  readonly sectionKind: (id: string) => string | undefined
+  readonly sectionKind: (id: string) => 'header' | 'footer' | undefined
   /**
    * The texts of the part's SmartArt diagrams, read before the part (readSmartArt), by the Id of the part's
    * `diagramData` relationship: what a `dgm:relIds@r:dm` naming it plays as a text box.
@@ -69,6 +69,9 @@ export interface StoryEnv {
    */
   readonly stop: (limit: OutputLimit) => never
 }
+
+/** The kinds of the parts the sections of a story part name where no header or footer is read (StoryEnv): none. */
+export const NO_SECTION_KIND: StoryEnv['sectionKind'] = () => undefined
 
 /**
  * A header or footer reference of a section of the body (DOCX-17): a `w:headerReference` or `w:footerReference` of a

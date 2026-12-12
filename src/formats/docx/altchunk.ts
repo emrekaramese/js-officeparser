@@ -14,7 +14,7 @@ import { inflateEntry, readEntryBytes } from '../../zip/inflate'
 import type { ParaKind } from '../wordproc/builder'
 import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
-import { type StoryEnv, StoryReader } from './story'
+import { NO_SECTION_KIND, type StoryEnv, StoryReader } from './story'
 import { readStyles, StyleSheet } from './styles'
 
 /**
@@ -252,7 +252,7 @@ async function readBody(
     numbering,
     includeHidden: out.includeHidden,
     // Its headers and footers are not read: its section references lead nowhere, so one of each kind is held at most.
-    sectionKind: () => undefined,
+    sectionKind: NO_SECTION_KIND,
     smartArt,
     warn: (kind) => out.warnUnsupported(part, kind),
     chunks: 'unsupported',

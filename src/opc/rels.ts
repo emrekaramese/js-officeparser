@@ -1,3 +1,4 @@
+import { Int32List } from '../core/int32-list'
 import { detach, StringJoiner } from '../core/strings'
 import { NS } from '../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../xml/parse'
@@ -55,28 +56,30 @@ export function relKind(type: string): string {
 /**
  * The relationships of a part (or of the package), as the package keeps them for the whole extraction: so that what is
  * held follows what the readers use, not the length of the rels part (spec §5.2), each relationship keeps its Id and,
- * when it is followed (see FOLLOWED), its kind and its target as written. The texts are one string and the rest one
- * Int32Array, about the characters of those Ids and targets and 12 bytes per relationship. A target is resolved
- * against the source part when it is asked for, the same way each time (see targetAt). The Id of a relationship that
- * is not followed is kept because it still hides a later relationship with that Id from a lookup (see indexOf).
+ * when it is followed (see FOLLOWED), its kind and its target as written. The texts are one string, about one byte
+ * per character (two for all of them once one is not Latin-1), and the rest two Int32Arrays: 12 bytes per relationship
+ * and 4 for the index by Id (see indexOf). A target is resolved against the source part when it is asked for, the same
+ * way each time (see targetAt). The Id of a relationship that is not followed is kept because it still hides a later
+ * relationship with that Id from a lookup (see indexOf).
  */
 export class Rels {
   /** No relationships: a part without a rels part, or one whose rels part was skipped. */
-  static readonly EMPTY: Rels = new Rels('', new Int32Array(0), '', () => false)
+  static readonly EMPTY: Rels = new Rels('', new Int32Array(0), '', () => false, new Int32Array(0))
   readonly #text: string
   /** Per relationship, in document order: the end of its Id in #text, the end of its target, its kind's code. */
   readonly #entries: Int32Array
   readonly #source: string
   readonly #has: (part: string) => boolean
-  /** The relationships' indexes sorted by Id, then by index; made at the first lookup by Id. */
-  #order: Int32Array | undefined
+  /** The relationships' indexes sorted by Id, then by index (see sortById). */
+  readonly #order: Int32Array
 
   /** See RelsReader.rels. */
-  constructor(text: string, entries: Int32Array, source: string, has: (part: string) => boolean) {
+  constructor(text: string, entries: Int32Array, source: string, has: (part: string) => boolean, order: Int32Array) {
     this.#text = text
     this.#entries = entries
     this.#source = source
     this.#has = has
+    this.#order = order
   }
 
   /** The number of relationships, followed or not: an index is below it. */
@@ -86,21 +89,40 @@ export class Rels {
 
   /**
    * The index of the first relationship whose Id is `id`, when it is followed; -1 when there is none, or when that
-   * first one is not followed (it is external or of another kind: a later one with the Id is never found).
+   * first one is not followed (it is external or of another kind: a later one with the Id is never found). A binary
+   * search, about log2(length) comparisons: each starts after the characters `id` shares with both Ids around the
+   * range left, as every Id between them shares those too (they are sorted), so a prefix the Ids share is not read
+   * again at every step.
    */
   indexOf(id: string): number {
-    this.#order ??= this.#sort()
+    const text = this.#text
+    const e = this.#entries
     const order = this.#order
-    // The first position whose Id is not before `id`: of the relationships with that Id, the first.
+    // The first position whose Id is not before `id`: of the relationships with that Id, the first. loShared and
+    // hiShared: the characters `id` shares with the Ids at lo - 1 and at hi.
     let lo = 0
     let hi = order.length
+    let loShared = 0
+    let hiShared = 0
     while (lo < hi) {
       const mid = (lo + hi) >>> 1
-      if (this.#compare(order[mid] as number, id) < 0) lo = mid + 1
-      else hi = mid
+      const i = order[mid] as number
+      const start = idStart(e, i)
+      const length = (e[3 * i] as number) - start
+      let p = Math.min(loShared, hiShared)
+      while (p < length && p < id.length && text.charCodeAt(start + p) === id.charCodeAt(p)) p++
+      if (p === id.length || (p < length && text.charCodeAt(start + p) > id.charCodeAt(p))) {
+        hi = mid
+        hiShared = p
+      } else {
+        lo = mid + 1
+        loShared = p
+      }
     }
-    const i = order[lo]
-    return i !== undefined && this.#compare(i, id) === 0 && this.kindAt(i) !== undefined ? i : -1
+    // The Id at hi (= lo) shares hiShared characters with `id`: all of them, and as many as it has, when it is `id`.
+    const i = order[hi]
+    const found = i !== undefined && hiShared === id.length && (e[3 * i] as number) - idStart(e, i) === id.length
+    return found && this.kindAt(i) !== undefined ? i : -1
   }
 
   /** The kind of the relationship at `index`; undefined when it is not followed, or there is none. */
@@ -109,12 +131,19 @@ export class Rels {
     return code ? FOLLOWED[code - 1] : undefined
   }
 
+  /** The Id of the relationship at `index`, which is below `length`. */
+  idAt(index: number): string {
+    return this.#text.slice(idStart(this.#entries, index), this.#entries[3 * index])
+  }
+
   /**
-   * The target of the followed relationship at `index`, resolved against the source part: the decoded part name of the
-   * target as written (resolveTarget), unless the archive has no such entry but has one under the undecoded name, as
-   * some producers (System.IO.Packaging) store URI-escaped item names such as `ppt/notes%201.xml`.
+   * The target of the relationship at `index`, which must be followed (kindAt gives its kind; the others keep no
+   * target), resolved against the source part: the decoded part name of the target as written (resolveTarget), unless
+   * the archive has no such entry but has one under the undecoded name, as some producers (System.IO.Packaging) store
+   * URI-escaped item names such as `ppt/notes%201.xml`.
    */
   targetAt(index: number): string {
+    if (this.kindAt(index) === undefined) throw new RangeError(`No followed relationship at ${index}`)
     const e = this.#entries
     // A copy: a slice of #text would keep it alive after the extraction, as the subject of the last regular expression.
     const target = detach(this.#text.slice(e[3 * index], e[3 * index + 1]))
@@ -145,42 +174,96 @@ export class Rels {
   }
 
   #at(index: number): Relationship {
-    return { id: this.#id(index), kind: this.kindAt(index) as RelKind, target: this.targetAt(index) }
-  }
-
-  #id(index: number): string {
-    return this.#text.slice(this.#start(index), this.#entries[3 * index])
-  }
-
-  /** Where the Id of the relationship at `index` starts in #text: where the one before it ends. */
-  #start(index: number): number {
-    return index === 0 ? 0 : (this.#entries[3 * index - 2] as number)
-  }
-
-  /** Compares the Id of the relationship at `index` with `id`, by UTF-16 code units as `<` does. */
-  #compare(index: number, id: string): number {
-    return compareRange(this.#text, this.#start(index), this.#entries[3 * index] as number, id, 0, id.length)
-  }
-
-  #sort(): Int32Array {
-    const text = this.#text
-    const end = this.#entries
-    const order = new Int32Array(this.length).map((_, i) => i)
-    return order.sort(
-      (a, b) =>
-        compareRange(text, this.#start(a), end[3 * a] as number, text, this.#start(b), end[3 * b] as number) || a - b,
-    )
+    return { id: this.idAt(index), kind: this.kindAt(index) as RelKind, target: this.targetAt(index) }
   }
 }
 
-/** Compares `a` from `aStart` to `aEnd` with `b` from `bStart` to `bEnd`, by UTF-16 code units as `<` does. */
-function compareRange(a: string, aStart: number, aEnd: number, b: string, bStart: number, bEnd: number): number {
+/** Where the Id of the relationship at `index` of `entries` (see Rels) starts in the text: where the one before ends. */
+function idStart(entries: Int32Array, index: number): number {
+  return index === 0 ? 0 : (entries[3 * index - 2] as number)
+}
+
+/** Compares the parts of `text` from `aStart` to `aEnd` and from `bStart` to `bEnd`, by UTF-16 code units as `<` does. */
+function compareRange(text: string, aStart: number, aEnd: number, bStart: number, bEnd: number): number {
   const n = Math.min(aEnd - aStart, bEnd - bStart)
   for (let k = 0; k < n; k++) {
-    const d = a.charCodeAt(aStart + k) - b.charCodeAt(bStart + k)
+    const d = text.charCodeAt(aStart + k) - text.charCodeAt(bStart + k)
     if (d !== 0) return d
   }
   return aEnd - aStart - (bEnd - bStart)
+}
+
+/** About how many characters sortById compares between two calls of its `tick`. */
+const SORT_SLICE = 65_536
+
+/**
+ * The indexes of the relationships of `entries` (see Rels), whose Ids are in `text`, sorted by Id, then by index: a
+ * bottom-up merge sort, which is stable, so the relationships of one Id stay in document order. A comparison costs up
+ * to the length of the shorter Id, so Ids that share a long prefix make the sort slow (about n·log2(n) times that
+ * length): `tick` is awaited each time some SORT_SLICE characters may have been compared (see merge), so the signal is
+ * checked and the reading yields however long the Ids are (spec §5.2).
+ */
+async function sortById(text: string, entries: Int32Array, tick: () => Promise<void>): Promise<Int32Array> {
+  const n = entries.length / 3
+  let from = new Int32Array(n).map((_, i) => i)
+  let to = new Int32Array(n)
+  // Where merge is: the next of each run, the next place in `to`; and the characters compared since the last tick.
+  const at = new Int32Array(4)
+  for (let width = 1; width < n; width *= 2) {
+    for (let lo = 0; lo < n; lo += 2 * width) {
+      const mid = Math.min(lo + width, n)
+      at[0] = lo
+      at[1] = mid
+      at[2] = lo
+      while (!merge(text, entries, from, to, mid, Math.min(lo + 2 * width, n), at)) {
+        at[3] = 0
+        await tick()
+      }
+    }
+    ;[from, to] = [to, from]
+  }
+  return from
+}
+
+/**
+ * Merges the sorted runs of `from` that end at `mid` and at `hi` into `to`, from where `at` says (see sortById): true
+ * once they are merged; false, with `at` updated, once SORT_SLICE characters were compared since the last tick. Ties
+ * take the left run: the earlier index, as the runs hold indexes in order.
+ */
+function merge(
+  text: string,
+  entries: Int32Array,
+  from: Int32Array,
+  to: Int32Array,
+  mid: number,
+  hi: number,
+  at: Int32Array,
+): boolean {
+  let [i, j, k, work] = at as unknown as [number, number, number, number]
+  while (i < mid && j < hi) {
+    if (work >= SORT_SLICE) {
+      at.set([i, j, k, work])
+      return false
+    }
+    const a = from[i] as number
+    const b = from[j] as number
+    const aStart = idStart(entries, a)
+    const bStart = idStart(entries, b)
+    const aEnd = entries[3 * a] as number
+    const bEnd = entries[3 * b] as number
+    work += Math.min(aEnd - aStart, bEnd - bStart) + 1
+    if (compareRange(text, aStart, aEnd, bStart, bEnd) <= 0) {
+      to[k++] = a
+      i++
+    } else {
+      to[k++] = b
+      j++
+    }
+  }
+  to.set(from.subarray(i, mid), k)
+  to.set(from.subarray(j, hi), k + mid - i)
+  at[3] = work
+  return true
 }
 
 /**
@@ -189,9 +272,8 @@ function compareRange(a: string, aStart: number, aEnd: number, b: string, bStart
  */
 export class RelsReader implements XmlHandler {
   readonly #text = new StringJoiner()
-  /** See Rels: three numbers per relationship, the first #length of them used. */
-  #entries = new Int32Array(24)
-  #length = 0
+  /** See Rels: three numbers per relationship. */
+  readonly #entries = new Int32List()
 
   start(name: XmlName, attrs: XmlAttrs): void {
     if (name.ns !== NS.pr || name.local !== 'Relationship') return
@@ -201,17 +283,10 @@ export class RelsReader implements XmlHandler {
     const code = attrs.get('TargetMode') === 'External' ? 0 : (CODES.get(relKind(type)) ?? 0)
     const text = this.#text
     text.append(attrs.get('Id') ?? '')
-    const idEnd = text.length
+    this.#entries.push(text.length)
     if (code !== 0) text.append(target)
-    if (this.#length === this.#entries.length) {
-      const grown = new Int32Array(2 * this.#length)
-      grown.set(this.#entries)
-      this.#entries = grown
-    }
-    const e = this.#entries
-    e[this.#length++] = idEnd
-    e[this.#length++] = text.length
-    e[this.#length++] = code
+    this.#entries.push(text.length)
+    this.#entries.push(code)
   }
 
   end(): void {}
@@ -220,9 +295,11 @@ export class RelsReader implements XmlHandler {
 
   /**
    * The relationships read, whose internal targets resolve against the part name `sourcePart`; `has` tells whether
-   * the archive has an entry of a name (see Rels.targetAt).
+   * the archive has an entry of a name (see Rels.targetAt). Sorting them by Id awaits `tick` now and then (sortById).
    */
-  rels(sourcePart: string, has: (part: string) => boolean): Rels {
-    return new Rels(this.#text.take(), this.#entries.slice(0, this.#length), sourcePart, has)
+  async rels(sourcePart: string, has: (part: string) => boolean, tick: () => Promise<void>): Promise<Rels> {
+    const text = this.#text.take()
+    const entries = this.#entries.toArray()
+    return new Rels(text, entries, sourcePart, has, await sortById(text, entries, tick))
   }
 }
