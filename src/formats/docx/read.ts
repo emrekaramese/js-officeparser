@@ -23,9 +23,10 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   const styles = await sidePart(pkg, rels, out, 'styles', StyleSheet.EMPTY, readStyles)
   const numbering = await sidePart(pkg, rels, out, 'numbering', Numbering.EMPTY, readNumbering)
   const sink = new WordprocBuilder(out)
-  const maxChars = pkg.ctx.limits.maxOutputChars
+  const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
   sink.beginStory('body')
-  await pkg.parse(mainPart, new StoryReader(sink, { part: mainPart, root: 'document', maxChars, styles, numbering }))
+  const env = { part: mainPart, root: 'document', maxChars, maxDepth, styles, numbering } as const
+  await pkg.parse(mainPart, new StoryReader(sink, env))
   sink.endStory()
 }
 

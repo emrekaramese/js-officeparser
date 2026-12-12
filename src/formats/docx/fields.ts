@@ -1,0 +1,137 @@
+import { DocError } from '../../api/errors'
+import { detach } from '../../core/strings'
+
+/** How much of a field's instruction is kept: enough for its type, its first word. */
+const INSTRUCTION_LENGTH = 64
+
+/** The first word of an instruction: its first run of characters other than white space. */
+const FIRST_WORD = /^\s*(\S+)/
+
+/** An open field. */
+interface Field {
+  /** The first INSTRUCTION_LENGTH characters of its instruction. */
+  instruction: string
+  /** Whether it is in its result (after its separate), else in its instruction. */
+  result: boolean
+  /** Whether it hides the text (see FieldStack.visible): in its instruction, or a form field. */
+  hides: boolean
+  /** The state checkBox gave it. */
+  checked: boolean
+  /** The entry dropDown gave it. */
+  entry: string
+}
+
+/** The text that stands for a checkbox (DOCX-26): `☒` checked, `☐` not. */
+export function checkBoxText(checked: boolean): string {
+  return checked ? '☒' : '☐'
+}
+
+/** The type of a field whose instruction is `instruction`: its first word in upper case, '' when it has none. */
+function typeOf(instruction: string): string {
+  return FIRST_WORD.exec(instruction)?.[1]?.toUpperCase() ?? ''
+}
+
+/** Whether a field of type `type` is a form field whose value stands for its result (DOCX-26). */
+function isFormValue(type: string): boolean {
+  return type === 'FORMCHECKBOX' || type === 'FORMDROPDOWN'
+}
+
+/**
+ * The open complex fields of a story (`w:fldChar` begin / separate / end; DOCX-03, DOCX-26), innermost last. Only
+ * the result of a field is text, and only when every field around it is in its result too: an instruction, and the
+ * cached values of the fields nested in it, never are (D6). A form field gives its value at its end instead of its
+ * result: a checkbox `☒`/`☐`, a dropdown its selected entry.
+ *
+ * A field's type is the first word of its instruction (white space of any kind around it), in any case. What is held
+ * is bounded: at most `maxDepth` fields, each with the first 64 characters of its instruction and the entry it was
+ * given (StoryReader gives one bounded by the output limit). A step costs at most those 64 characters; dropDown one
+ * copy of its entry.
+ */
+export class FieldStack {
+  readonly #maxDepth: number
+  readonly #part: string
+  readonly #fields: Field[] = []
+  /** The number of open fields that hide the text (Field.hides). */
+  #hiding = 0
+
+  /** `maxDepth`: limits.maxXmlDepth, the most fields open at once; `part`: the story part, for that error. */
+  constructor(maxDepth: number, part: string) {
+    this.#maxDepth = maxDepth
+    this.#part = part
+  }
+
+  /**
+   * Whether text is visible: every open field is in its result, and none is a FORMCHECKBOX or FORMDROPDOWN (whose
+   * result is their value's cached display). True when no field is open.
+   */
+  get visible(): boolean {
+    return this.#hiding === 0
+  }
+
+  /** Opens a field, in its instruction. More than `maxDepth` open fields throw DocError LIMIT_EXCEEDED (`maxXmlDepth`). */
+  begin(): void {
+    if (this.#fields.length >= this.#maxDepth)
+      throw new DocError('LIMIT_EXCEEDED', `Fields are nested deeper than maxXmlDepth (${this.#maxDepth})`, {
+        limit: 'maxXmlDepth',
+        part: this.#part,
+      })
+    this.#fields.push({ instruction: '', result: false, hides: true, checked: false, entry: '' })
+    this.#hiding++
+  }
+
+  /** Adds `text` to the instruction of the innermost open field, up to its first 64 characters; none: nothing. */
+  instruction(text: string): void {
+    const field = this.#fields.at(-1)
+    if (field === undefined || field.instruction.length >= INSTRUCTION_LENGTH) return
+    field.instruction = detach(field.instruction + text.slice(0, INSTRUCTION_LENGTH - field.instruction.length))
+    this.#update(field)
+  }
+
+  /** Puts the innermost open field in its result; none: nothing. */
+  separate(): void {
+    const field = this.#fields.at(-1)
+    if (field === undefined || field.result) return
+    field.result = true
+    this.#update(field)
+  }
+
+  /**
+   * Closes the innermost open field and returns the text that stands for it: a FORMCHECKBOX `☒` or `☐` by the state
+   * checkBox gave it (unchecked without one), a FORMDROPDOWN the entry dropDown gave it ('' without one), any other
+   * field ''. Without an open field it does nothing and returns ''.
+   */
+  end(): string {
+    const field = this.#fields.pop()
+    if (field === undefined) return ''
+    if (field.hides) this.#hiding--
+    const type = typeOf(field.instruction)
+    if (type === 'FORMCHECKBOX') return checkBoxText(field.checked)
+    return type === 'FORMDROPDOWN' ? field.entry : ''
+  }
+
+  /** Gives the innermost open field the state of its checkbox (the last call counts); none: nothing. */
+  checkBox(checked: boolean): void {
+    const field = this.#fields.at(-1)
+    if (field !== undefined) field.checked = checked
+  }
+
+  /** Gives the innermost open field the selected entry of its dropdown (the last call counts); none: nothing. */
+  dropDown(entry: string): void {
+    const field = this.#fields.at(-1)
+    if (field !== undefined) field.entry = detach(entry)
+  }
+
+  /** Closes every open field (the end of a story). */
+  reset(): void {
+    this.#fields.length = 0
+    this.#hiding = 0
+  }
+
+  /** Recounts `field`, the innermost open field, after its instruction or its phase changed. */
+  #update(field: Field): void {
+    const hides = !field.result || isFormValue(typeOf(field.instruction))
+    if (hides === field.hides) return
+    field.hides = hides
+    this.#hiding += hides ? 1 : -1
+  }
+}

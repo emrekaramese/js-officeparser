@@ -1,0 +1,249 @@
+import type { ExtractOptions } from '../../../src/api/types.ts'
+import { FieldStack } from '../../../src/formats/docx/fields.ts'
+import { asFailure, asSuccess } from '../../helpers/common.ts'
+import { type DocxSpec, w } from '../../helpers/docx.ts'
+import { readDocument } from '../../helpers/read.ts'
+
+const read = async (spec: DocxSpec, opts?: ExtractOptions) => asSuccess(await readDocument(spec, opts))
+const fld = (type: 'begin' | 'separate' | 'end', inner = '') =>
+  `<w:r><w:fldChar w:fldCharType="${type}">${inner}</w:fldChar></w:r>`
+const instr = (t: string) => `<w:r><w:instrText xml:space="preserve">${t}</w:instrText></w:r>`
+const texts = async (body: string) => (await read({ body })).blocks.map((b) => b.text)
+
+it('keeps the result of the outermost field only; nested cached values do not leak (DOCX-03, D6)', async () => {
+  const gender = fld('begin') + instr(' MERGEFIELD Gender ') + fld('separate') + w.r('«Gender»') + fld('end')
+  const p = w.p(
+    w.r('Sayın ') +
+      fld('begin') +
+      instr(' IF ') +
+      gender +
+      instr(' = "F" "Hanım" "Bey" ') +
+      fld('separate') +
+      w.r('Bey') +
+      fld('end'),
+  )
+  expect(await texts(p)).toEqual(['Sayın Bey'])
+})
+it('a TOC field spanning paragraphs keeps its entries and page numbers (Review Focus 2)', async () => {
+  const pageRef = (anchor: string, page: string) =>
+    fld('begin') +
+    instr(` PAGEREF ${anchor} \\h `) +
+    fld('separate') +
+    `<w:r><w:rPr><w:webHidden/></w:rPr><w:t>${page}</w:t></w:r>` +
+    fld('end')
+  const entry = (text: string, page: string, anchor: string) =>
+    `<w:hyperlink w:anchor="${anchor}">${w.r(text)}<w:r><w:rPr><w:webHidden/></w:rPr><w:tab/></w:r>${pageRef(anchor, page)}</w:hyperlink>`
+  const body =
+    w.p(fld('begin') + instr(' TOC \\o "1-3" \\h \\z \\u ') + fld('separate') + entry('Giriş', '1', '_Toc1')) +
+    w.p(entry('Yöntem', '3', '_Toc2')) +
+    w.p(fld('end')) +
+    w.para('Gövde')
+  expect(await texts(body)).toEqual(['Giriş 1', 'Yöntem 3', 'Gövde'])
+})
+it('a stray end is ignored; an unclosed field hides only the rest of its story', async () => {
+  expect(await texts(w.p(fld('end') + w.r('metin')))).toEqual(['metin'])
+  expect(
+    await texts(w.para('önce') + w.p(fld('begin') + instr(' REF x ') + w.r('kayıp')) + w.para('kayıp da')),
+  ).toEqual(['önce'])
+})
+it('fields nested deeper than maxXmlDepth fail the document with LIMIT_EXCEEDED', async () => {
+  const nested = (n: number) => w.p(fld('begin').repeat(n) + w.r('x'))
+  expect((await read({ body: nested(8) }, { limits: { maxXmlDepth: 8 } })).status).toBe('empty')
+  expect(asFailure(await readDocument({ body: nested(9) }, { limits: { maxXmlDepth: 8 } })).error).toEqual({
+    code: 'LIMIT_EXCEEDED',
+    message: 'Fields are nested deeper than maxXmlDepth (8)',
+    limit: 'maxXmlDepth',
+    part: 'word/document.xml',
+  })
+})
+it('legacy checkboxes become ☒/☐: checked beats default (DOCX-26)', async () => {
+  const box = (state: string) =>
+    fld(
+      'begin',
+      `<w:ffData><w:name w:val="Onay"/><w:enabled/><w:checkBox><w:sizeAuto/>${state}</w:checkBox></w:ffData>`,
+    ) +
+    instr(' FORMCHECKBOX ') +
+    fld('end')
+  const body = [
+    '<w:default w:val="1"/>',
+    '<w:default w:val="1"/><w:checked w:val="0"/>',
+    '<w:default w:val="0"/><w:checked/>',
+    '',
+  ]
+    .map((s) => w.p(w.r('Kabul ') + box(s)))
+    .join('')
+  expect(await texts(body)).toEqual(['Kabul ☒', 'Kabul ☐', 'Kabul ☒', 'Kabul ☐'])
+})
+it('a dropdown gives its selected entry, not its cached result (DOCX-26)', async () => {
+  const dd = (pick: string) =>
+    fld(
+      'begin',
+      `<w:ffData><w:ddList>${pick}<w:listEntry w:val="Kırmızı"/><w:listEntry w:val="Yeşil"/><w:listEntry w:val="Mavi"/></w:ddList></w:ffData>`,
+    ) +
+    instr(' FORMDROPDOWN ') +
+    fld('separate') +
+    w.r('eski') +
+    fld('end')
+  const body = ['<w:result w:val="1"/>', '<w:default w:val="2"/>', '', '<w:result w:val="5"/>']
+    .map((s) => w.p(w.r('Renk: ') + dd(s)))
+    .join('')
+  expect(await texts(body)).toEqual(['Renk: Yeşil', 'Renk: Mavi', 'Renk: Kırmızı', 'Renk:'])
+})
+it('reads content controls; skips those showing placeholder text (DOCX-25)', async () => {
+  const sdt = (pr: string, content: string) =>
+    `<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`
+  const body =
+    sdt('<w:alias w:val="Ad"/>', w.para('Ayşe Yılmaz')) +
+    sdt('<w:showingPlcHdr/>', w.para('Metin girmek için buraya tıklayın.')) +
+    w.p(w.r('Tarih: ') + sdt('<w:showingPlcHdr/><w:date/>', w.r('Tarih girmek için tıklayın.'))) +
+    sdt('<w:showingPlcHdr w:val="0"/>', w.para('dolu'))
+  expect(await texts(body)).toEqual(['Ayşe Yılmaz', 'Tarih:', 'dolu'])
+})
+it('w14 checkboxes give their state, not their glyph (DOCX-26)', async () => {
+  const box = (checked: string) =>
+    `<w:sdt><w:sdtPr><w14:checkbox>${checked}<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>` +
+    '<w:sdtContent><w:r><w:t>☒</w:t></w:r></w:sdtContent></w:sdt>'
+  const body = w.p(
+    w.r('Evet ') + box('<w14:checked w14:val="1"/>') + w.r(' Hayır ') + box('<w14:checked w14:val="0"/>'),
+  )
+  const block = `<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent>${w.para('☒')}</w:sdtContent></w:sdt>`
+  expect(await texts(body + block)).toEqual(['Evet ☒ Hayır ☐', '☐'])
+})
+
+describe('choices the rules leave open', () => {
+  const sdt = (pr: string, content: string) =>
+    `<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`
+  const checkbox = (checked: string) => `<w14:checkbox><w14:checked w14:val="${checked}"/></w14:checkbox>`
+  const legacyBox = (state: string) =>
+    fld('begin', `<w:ffData><w:checkBox>${state}</w:checkBox></w:ffData>`) + instr(' FORMCHECKBOX ') + fld('end')
+  const entries = (...values: string[]) => values.map((v) => `<w:listEntry w:val="${v}"/>`).join('')
+  const dropDown = (list: string) =>
+    fld('begin', `<w:ffData>${list}</w:ffData>`) + instr(' FORMDROPDOWN ') + fld('separate') + w.r('eski') + fld('end')
+
+  it('field characters and instructions count only in a paragraph, outside properties; fldCharType as written', async () => {
+    expect(await texts(`${fld('begin')}${w.para('dışarıda açılmaz')}`)).toEqual(['dışarıda açılmaz'])
+    expect(
+      await texts(w.p('<w:r><w:rPr><w:fldChar w:fldCharType="begin"/></w:rPr><w:t>özellikte</w:t></w:r>')),
+    ).toEqual(['özellikte'])
+    const other = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+    expect(await texts(w.p(other('Begin') + other(' begin') + other('') + w.r('yazılır')))).toEqual(['yazılır'])
+    expect(await texts(w.p(instr(' FORMCHECKBOX ') + w.r('alan yok')))).toEqual(['alan yok'])
+    const deleted = `<w:del w:id="1" w:author="a"><w:r><w:fldChar w:fldCharType="begin"/></w:r>${instr(' REF x ')}</w:del>`
+    expect(await texts(w.p(deleted + w.r('silinen alan açılmaz')))).toEqual(['silinen alan açılmaz'])
+  })
+  it('the content of a w:fldChar gives no text; only the w:ffData of a begin is read', async () => {
+    const begin = fld(
+      'begin',
+      `<w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData>${w.r('içeride')}<w:t>de</w:t>`,
+    )
+    const separate = fld('separate', '<w:ffData><w:checkBox><w:checked w:val="0"/></w:checkBox></w:ffData>')
+    expect(await texts(w.p(begin + instr(' FORMCHECKBOX ') + separate + w.r('sonuç') + fld('end')))).toEqual(['☒'])
+  })
+  it('a form field gives its value only where its text would be visible', async () => {
+    const inIf =
+      fld('begin') +
+      instr(' IF ') +
+      legacyBox('<w:checked/>') +
+      instr(' = 1 "a" "b" ') +
+      fld('separate') +
+      w.r('b') +
+      fld('end')
+    expect(await texts(w.p(inIf))).toEqual(['b'])
+    const inResult = fld('begin') + instr(' REF x ') + fld('separate') + legacyBox('<w:checked/>') + fld('end')
+    expect(await texts(w.p(inResult))).toEqual(['☒'])
+    const control =
+      fld('begin') + instr(' IF ') + sdt(checkbox('1'), w.r('☐')) + fld('separate') + w.r('c') + fld('end')
+    expect(await texts(w.p(control))).toEqual(['c'])
+  })
+  it('of a w:ffData the first w:checkBox and w:ddList count, and of each the first valid value', async () => {
+    const twice = fld(
+      'begin',
+      '<w:ffData><w:checkBox><w:checked/><w:checked w:val="0"/></w:checkBox><w:checkBox><w:checked w:val="0"/></w:checkBox></w:ffData>',
+    )
+    expect(await texts(w.p(twice + instr(' FORMCHECKBOX ') + fld('end')))).toEqual(['☒'])
+    const defaults = fld('begin', '<w:ffData><w:checkBox><w:default w:val="0"/><w:default/></w:checkBox></w:ffData>')
+    expect(await texts(w.p(w.r('a') + defaults + instr(' FORMCHECKBOX ') + fld('end')))).toEqual(['a☐'])
+    const lists = [
+      `<w:ddList><w:result w:val="x"/><w:result w:val="2"/><w:default w:val="1"/>${entries('a', 'b', 'c')}</w:ddList>`,
+      `<w:ddList><w:result w:val="x"/><w:default w:val=" 1 "/>${entries('a', 'b', 'c')}</w:ddList>`,
+      `<w:ddList><w:result/><w:default w:val="1.0"/>${entries('a', 'b', 'c')}</w:ddList>`,
+      `<w:ddList><w:result w:val="1"/>${entries('a', 'b')}</w:ddList><w:ddList><w:result w:val="0"/>${entries('c')}</w:ddList>`,
+    ]
+    expect(await texts(lists.map((l) => w.p(w.r('- ') + dropDown(l))).join(''))).toEqual(['- c', '- b', '- a', '- b'])
+  })
+  it("a dropdown's index is read before its entries; out of range or without a value it gives nothing", async () => {
+    const lists = [
+      `<w:ddList>${entries('a', 'b')}<w:result w:val="1"/></w:ddList>`,
+      `<w:ddList><w:result w:val="-1"/>${entries('a')}</w:ddList>`,
+      `<w:ddList><w:result w:val="99999999999999999999"/>${entries('a')}</w:ddList>`,
+      '<w:ddList><w:result w:val="1"/><w:listEntry w:val="a"/><w:listEntry/></w:ddList>',
+      '<w:ddList/>',
+    ]
+    expect(await texts(lists.map((l) => w.p(w.r('- ') + dropDown(l))).join(''))).toEqual(['- a', '-', '-', '-', '-'])
+  })
+  it('a dropdown entry gives what the same run text gives, cut by maxOutputChars alike; what is held is bounded', async () => {
+    const entry = `  çok   boşluklu ${'x'.repeat(40)}`
+    const asRun = await read({ body: w.p(w.r('Renk: ') + w.r(entry)) }, { limits: { maxOutputChars: 20 } })
+    const asEntry = await read(
+      { body: w.p(w.r('Renk: ') + dropDown(`<w:ddList>${entries(entry)}</w:ddList>`)) },
+      { limits: { maxOutputChars: 20 } },
+    )
+    expect(asEntry).toEqual(asRun)
+    expect(asEntry).toMatchObject({
+      status: 'partial',
+      warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }],
+    })
+    const given: number[] = []
+    const spy = vi.spyOn(FieldStack.prototype, 'dropDown').mockImplementation((e) => void given.push(e.length))
+    try {
+      await read(
+        { body: w.p(dropDown(`<w:ddList>${entries('y'.repeat(100_000))}</w:ddList>`)) },
+        { limits: { maxOutputChars: 100 } },
+      )
+    } finally {
+      spy.mockRestore()
+    }
+    expect(given).toHaveLength(1)
+    expect(given[0]).toBeLessThanOrEqual(300)
+  })
+  it('fields inside a content control showing its placeholder still open and close', async () => {
+    const p = w.p(
+      w.r('x ') +
+        fld('begin') +
+        instr(' REF a ') +
+        fld('separate') +
+        w.r('sonuç') +
+        sdt('<w:showingPlcHdr/>', w.r('yer tutucu') + fld('end')) +
+        w.r(' sonra'),
+    )
+    expect(await texts(p)).toEqual(['x sonuç sonra'])
+  })
+  it('a checkbox showing its placeholder gives its state; a control inside a placeholder gives nothing', async () => {
+    expect(
+      await texts(sdt('<w:showingPlcHdr/><w14:checkbox><w14:checked/></w14:checkbox>', w.para('yer tutucu'))),
+    ).toEqual(['☒'])
+    const inner = w.p(w.r('a') + sdt(checkbox('1'), w.r('☐')))
+    expect(await texts(sdt('<w:showingPlcHdr/>', inner + sdt(checkbox('1'), w.para('☐'))) + w.para('sonra'))).toEqual([
+      'sonra',
+    ])
+  })
+  it('a control in an open paragraph is inline; a block checkbox is a plain paragraph of its own', async () => {
+    const styles = w.style('paragraph', 'H1', '<w:name w:val="heading 1"/>')
+    const block = sdt(checkbox('true'), w.para('Başlık', '<w:pStyle w:val="H1"/>') + w.para('ikinci'))
+    const inline = w.p(`${w.r('bağ: ')}<w:hyperlink w:anchor="x">${sdt(checkbox('off'), w.r('☒'))}</w:hyperlink>`)
+    const r = await read({ styles, body: block + inline })
+    expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([
+      ['paragraph', '☒'],
+      ['paragraph', 'bağ: ☐'],
+    ])
+  })
+  it('only the own w:sdtPr of a control counts, and of each property the first', async () => {
+    const body =
+      sdt('<w:x><w:showingPlcHdr/></w:x>', w.para('derinde değil')) +
+      sdt('<w:showingPlcHdr w:val="0"/><w:showingPlcHdr/>', w.para('ilki sayılır')) +
+      sdt('<w:x><w14:checkbox/></w:x>', w.para('kutu değil')) +
+      sdt('<w14:checkbox><w14:checked w14:val="0"/><w14:checked w14:val="1"/></w14:checkbox>', w.para('☒')) +
+      sdt('<w:alias w:val="dış"/>', sdt('<w:showingPlcHdr/>', w.para('iç yer tutucu')) + w.para('dış metin'))
+    expect(await texts(body)).toEqual(['derinde değil', 'ilki sayılır', 'kutu değil', '☐', 'dış metin'])
+  })
+})
