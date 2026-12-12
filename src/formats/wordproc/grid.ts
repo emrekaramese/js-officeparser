@@ -44,11 +44,15 @@ export class TableGrid {
 
   constructor(columns: number | undefined, maxCells: number) {
     this.#columns = columns !== undefined && Number.isFinite(columns) && columns >= 1 ? Math.floor(columns) : undefined
-    this.#maxCells = Number.isNaN(maxCells) ? 0 : maxCells
-    this.#cap = Math.max(1, Math.floor(this.#maxCells) + 1)
+    this.#maxCells = maxCells
+    this.#cap = Math.floor(maxCells) + 1
   }
 
-  /** Whether the grid left out a row or a position (the table is cut where it is output). */
+  /**
+   * Whether the grid left out a row or a position: a row not stored, a position a row cannot hold, a stored row
+   * rows() does not return, or known columns past floor(maxCells) + 1 (rows() leaves those out; columns equal to
+   * floor(maxCells) + 1 are all kept).
+   */
   get cut(): boolean {
     if (this.#overflow) return true
     if (this.#rows.length > this.#keep(this.#width())) return true

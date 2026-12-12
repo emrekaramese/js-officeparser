@@ -109,3 +109,35 @@ it('a row with no cells has no width, is not stored and does not divide by zero'
   row(g, ['son', 1])
   expect(g.rows()).toEqual([['son']])
 })
+it('reads known columns below 1 or not finite as unknown, and floors a fraction', () => {
+  for (const columns of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const g = new TableGrid(columns, 100)
+    row(g, ['a', 1], ['b', 3])
+    row(g, ['c', 1])
+    expect([columns, g.rows()]).toEqual([
+      columns,
+      [
+        ['a', 'b', null, null],
+        ['c', null, null, null],
+      ],
+    ])
+  }
+  const f = new TableGrid(2.9, 100)
+  row(f, ['a', 1_000])
+  expect(f.rows()).toEqual([['a', null]])
+})
+it('is cut when the known columns exceed floor(maxCells) + 1, not when they equal it', () => {
+  const equal = new TableGrid(4, 3)
+  row(equal, ['a', 1])
+  expect([equal.rows(), equal.cut]).toEqual([[['a', null, null, null]], false])
+  const past = new TableGrid(5, 3)
+  row(past, ['a', 1])
+  expect([past.rows(), past.cut]).toEqual([[['a', null, null, null]], true])
+})
+it('is cut when a stored row is not returned, with nothing else left out', () => {
+  const g = new TableGrid(undefined, 10)
+  for (let i = 0; i < 5; i++) row(g, [`r${i}`, 1])
+  row(g, ['w', 1], ...Array.from({ length: 9 }, (): [string | null, number] => [null, 1]))
+  expect(g.rows()).toHaveLength(2)
+  expect(g.cut).toBe(true)
+})
