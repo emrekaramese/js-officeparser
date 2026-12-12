@@ -152,3 +152,149 @@ describe('Recorder', () => {
     expect([r.events, r.cut]).toEqual([[['paragraph', 'ab', P]], 'maxOutputChars'])
   })
 })
+
+describe('Recorder: the blocks budget and shared events (decisions 153, 154)', () => {
+  it('only a paragraph with text spends a block; the one that spends the last cuts at maxBlocks', () => {
+    const budget = { chars: 100, events: 100, blocks: 1, entries: 0 }
+    const r = new Recorder(budget)
+    r.paragraph('', P)
+    r.beginTable()
+    r.beginRow()
+    r.beginCell()
+    r.paragraph('', P, { hidden: true })
+    r.endCell()
+    r.endRow()
+    r.endTable()
+    expect([r.cut, budget.blocks]).toEqual([undefined, 1])
+    r.paragraph('a', P)
+    r.paragraph('', P)
+    expect([r.cut, budget.blocks]).toEqual([undefined, 0])
+    r.beginTextBox()
+    r.paragraph('b', P)
+    r.paragraph('c', P)
+    expect([r.cut, budget, r.events.slice(-3)]).toEqual([
+      'maxBlocks',
+      { chars: 98, events: 88, blocks: -1, entries: 0 },
+      [['beginTextBox'], ['paragraph', 'b', P], ['endTextBox']],
+    ])
+  })
+  it('a paragraph with text in a cell spends a block too', () => {
+    const r = new Recorder({ chars: 100, events: 100, blocks: 0, entries: 0 })
+    r.beginTable()
+    r.beginRow()
+    r.beginCell()
+    r.paragraph('a', P)
+    expect([r.cut, r.events]).toEqual([
+      'maxBlocks',
+      [['beginTable'], ['beginRow'], ['beginCell'], ['paragraph', 'a', P], ['endCell'], ['endRow'], ['endTable']],
+    ])
+  })
+  it('the events of calls without arguments, with a number below 1024, and of empty paragraphs are shared and frozen', () => {
+    const record = (): Recorder => {
+      const r = new Recorder({ chars: 100, events: 100, blocks: 100, entries: 0 })
+      r.beginTable(3)
+      r.beginRow()
+      r.skipCells(1023)
+      r.beginCell()
+      r.paragraph('', { kind: 'heading', level: 2 }, { joinNext: true })
+      r.paragraph('', { kind: 'list-item', level: 0, ordered: true })
+      r.endCell()
+      r.coveredCell(2)
+      r.endRow()
+      r.endTable()
+      r.beginTextBox()
+      r.endTextBox()
+      return r
+    }
+    const a = record().events
+    const b = record().events
+    expect(a).toHaveLength(12)
+    for (let i = 0; i < a.length; i++) {
+      expect(b[i], String(i)).toBe(a[i])
+      expect(Object.isFrozen(a[i]), String(i)).toBe(true)
+    }
+  })
+  it('a paragraph with text gets an event of its own, whose kind and flags are shared values equal to those passed', () => {
+    const budget = { chars: 100, events: 100, blocks: 100, entries: 0 }
+    const kind = { kind: 'heading', level: 2 } as const
+    const flags = { hidden: true }
+    const a = new Recorder(budget)
+    const b = new Recorder(budget)
+    a.paragraph('x', kind, flags)
+    b.paragraph('x', { kind: 'heading', level: 2 }, { hidden: true })
+    const [ea, eb] = [a.events[0], b.events[0]]
+    expect(ea).toStrictEqual(['paragraph', 'x', kind, flags])
+    expect(eb).not.toBe(ea)
+    expect([eb?.[2], eb?.[3]]).toEqual([ea?.[2], ea?.[3]])
+    expect(eb?.[2]).toBe(ea?.[2])
+    expect(eb?.[3]).toBe(ea?.[3])
+    expect([ea?.[2] === kind, ea?.[3] === flags, Object.isFrozen(ea?.[2]), Object.isFrozen(ea?.[3])]).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ])
+  })
+  it.each([1024, 5000, 1.5, -1])('a call with the number %s records an event of its own', (n) => {
+    const record = (): Recorder => {
+      const r = new Recorder({ chars: 100, events: 100, blocks: 100, entries: 0 })
+      r.beginTable(n)
+      r.beginRow()
+      r.skipCells(n)
+      r.beginCell(n)
+      r.paragraph('', { kind: 'heading', level: n })
+      r.endCell()
+      r.coveredCell(n)
+      return r
+    }
+    const a = record().events
+    const b = record().events
+    expect(a).toStrictEqual([
+      ['beginTable', n],
+      ['beginRow'],
+      ['skipCells', n],
+      ['beginCell', n],
+      ['paragraph', '', { kind: 'heading', level: n }],
+      ['endCell'],
+      ['coveredCell', n],
+    ])
+    for (const i of [0, 2, 3, 4, 6]) {
+      expect(b[i], String(i)).not.toBe(a[i])
+      expect(Object.isFrozen(a[i]), String(i)).toBe(false)
+    }
+  })
+  it('an argument passed as undefined is recorded and replayed as passed, in an event of its own', () => {
+    const r = new Recorder({ chars: 100, events: 100, blocks: 100, entries: 0 })
+    r.beginTable(undefined)
+    r.beginRow()
+    r.beginCell(undefined)
+    r.paragraph('', P, undefined)
+    r.endCell()
+    r.coveredCell(undefined)
+    r.endRow()
+    r.endTable()
+    const recorded = [
+      ['beginTable', undefined],
+      ['beginRow'],
+      ['beginCell', undefined],
+      ['paragraph', '', P, undefined],
+      ['endCell'],
+      ['coveredCell', undefined],
+      ['endRow'],
+      ['endTable'],
+    ]
+    // toStrictEqual tells an argument passed as undefined from one not passed (the array lengths differ).
+    expect(r.events).toStrictEqual(recorded)
+    const shared = new Recorder({ chars: 100, events: 100, blocks: 100, entries: 0 })
+    shared.beginTable()
+    shared.paragraph('', P)
+    expect([r.events[0] === shared.events[0], r.events[3] === shared.events[1], Object.isFrozen(r.events[3])]).toEqual([
+      false,
+      false,
+      false,
+    ])
+    const { sink, calls: replayed } = calls()
+    replay(r.events, sink)
+    expect(replayed).toStrictEqual(recorded)
+  })
+})

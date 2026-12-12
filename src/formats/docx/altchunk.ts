@@ -1,6 +1,6 @@
 import { DocError } from '../../api/errors'
 import type { Limits } from '../../api/types'
-import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { type PartOutput, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import { toSource } from '../../io/source'
 import type { OpcPackage } from '../../opc/package'
@@ -229,7 +229,7 @@ function embeddedError(err: unknown, part: string): unknown {
  * (UNSUPPORTED_CONTENT) and errors name `part`, the outer document's part it is in, as do the outer warnings of what
  * it plays. Every error passes through: a relationships, styles or numbering part that cannot be read breaks the
  * embedded document, which is skipped whole. A SmartArt part that cannot be read is skipped as readSmartArt skips it,
- * with a PART_SKIPPED that names it as the embedded document does.
+ * with a PART_SKIPPED that names it by its path through `part` (see within).
  */
 async function readBody(
   pkg: OpcPackage,
@@ -241,7 +241,7 @@ async function readBody(
   const rels = await pkg.rels(mainPart)
   const styles = await firstOf(pkg, rels, 'styles', StyleSheet.EMPTY, readStyles)
   const numbering = await firstOf(pkg, rels, 'numbering', Numbering.EMPTY, readNumbering)
-  const smartArt = await readDiagrams(pkg, mainPart, rels, out, new Set([partKey(mainPart)]))
+  const smartArt = await readDiagrams(pkg, mainPart, rels, within(out, part), new Set([partKey(mainPart)]))
   const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
   const env: StoryEnv = {
     part,
@@ -260,6 +260,25 @@ async function readBody(
     },
   }
   await pkg.parse(mainPart, new StoryReader(recorder, env))
+}
+
+/**
+ * `out` for reading the parts of the embedded document of the outer part `part`: a part it skips is named
+ * `<part>!/<its name in the embedded archive>` (word/afchunk.docx!/word/diagrams/data1.xml), so the warning neither
+ * names an outer part of the same name, which may have been read, nor is merged with the warning of one that was
+ * skipped too (skipPart gives one warning per name). A skip of the whole chunk is still named `part` (readChunk), and
+ * the warnings given before it stay, as warnings do on rollback.
+ */
+function within(out: ResultBuilder, part: string): PartOutput {
+  return {
+    get stopped() {
+      return out.stopped
+    },
+    signal: out.signal,
+    mark: () => out.mark(),
+    rollback: (mark) => out.rollback(mark),
+    skipPart: (name, reason) => out.skipPart(`${part}!/${name}`, reason),
+  }
 }
 
 /** What `read` gives of the target of the first internal relationship of kind `kind` of `rels`; `empty` without one. */

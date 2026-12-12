@@ -423,13 +423,32 @@ describe('what plays where', () => {
       ['Dış', 'önce', 'Şema', 'Adım 1', 'Adım 2', 'sonra'],
       [],
     ])
-    // A diagram part of it that cannot be read is skipped as readSmartArt skips it, named as the embedded document
-    // names it; the rest of the chunk is read.
+    // A diagram part of it that cannot be read is skipped as readSmartArt skips it, named by its path through the
+    // chunk's part: `<chunk part>!/<its name in the embedded document>`; the rest of the chunk is read.
     const broken = buildDocx({ body: w.p(w.r('Şema') + frame), smartArt: { rawData: '<dgm:dataModel' } })
     const b = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, broken)))
     expect([b.text, b.warnings]).toEqual([
       'Dış\n\nönce\n\nŞema\n\nsonra',
-      [expect.objectContaining({ code: 'PART_SKIPPED', part: 'word/diagrams/data1.xml' })],
+      [expect.objectContaining({ code: 'PART_SKIPPED', part: 'word/afchunk.docx!/word/diagrams/data1.xml' })],
+    ])
+  })
+  it('a broken diagram part of an embedded document and a broken outer one of the same name give two warnings', async () => {
+    const frame = `<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="${SMARTART_REL_ID.dm}"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+    const smartArt = { rawData: '<dgm:dataModel' }
+    const inner = buildDocx({ body: w.p(w.r('İç şema') + frame), smartArt })
+    const r = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, inner), { smartArt }))
+    const skipped = (part: string) =>
+      expect.objectContaining({ code: 'PART_SKIPPED', part, message: expect.stringContaining('skipped: ') })
+    expect([r.text, r.warnings]).toEqual([
+      'Dış\n\nönce\n\nİç şema\n\nsonra',
+      [skipped('word/diagrams/data1.xml'), skipped('word/afchunk.docx!/word/diagrams/data1.xml')],
+    ])
+    // Warnings stay when the chunk is then skipped whole: that skip names the chunk's part.
+    const brokenBody = buildDocx({ body: `${w.p(w.r('İç şema') + frame)}<w:p>`, smartArt })
+    const whole = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, brokenBody)))
+    expect([whole.text, whole.warnings]).toEqual([
+      'Dış\n\nönce\n\nsonra',
+      [skipped('word/afchunk.docx!/word/diagrams/data1.xml'), skipped('word/afchunk.docx')],
     ])
   })
   it('an embedded document is read no further than its recording: a limit its rest would pass does not fail', async () => {
@@ -598,6 +617,36 @@ describe('a cut chunk keeps what precedes it', () => {
   it('at the story level: the output stops after it at once', async () => {
     const r = await read(outer(cutChunk), { limits })
     expect([r.text, r.warnings]).toEqual(['Dış\n\nönce\n\nbir\n\niki', truncated])
+  })
+  /** As `spent`, but the quiet chunk spends all 60 characters and is cut: a.txt's recording is empty, cut at once. */
+  const allSpent = (body: string): DocxSpec => {
+    const spec = spent(body)
+    return { ...spec, parts: { ...spec.parts, 'word/q.txt': 'q'.repeat(61) } }
+  }
+  it('a paragraph waiting at the cut to join the next is kept: it precedes the cut', async () => {
+    const hiddenMark = '<w:rPr><w:vanish/></w:rPr>'
+    const r = await read(allSpent(`${w.para('önce', hiddenMark)}<w:altChunk r:id="rIdC"/>${w.para('sonra')}`), {
+      limits: fitting,
+    })
+    expect([r.status, r.text, r.warnings]).toEqual(['partial', 'önce', truncated])
+    // So is the last paragraph of a cut recording waiting to join the next: 'içerik' spends the last 5 characters and
+    // more, so the recording is cut after it.
+    const spec = spent(`${w.para('önce')}<w:altChunk r:id="rIdC"/>${w.para('sonra')}`)
+    const inner = buildDocx({ body: w.para('içerik', hiddenMark) + w.para('son') })
+    const last = await read(
+      {
+        ...spec,
+        parts: { ...spec.parts, 'word/a.txt': inner },
+        overrides: { ...spec.overrides, 'word/a.txt': DOCX_PACKAGE },
+      },
+      { limits: fitting },
+    )
+    expect([last.text, last.warnings]).toEqual(['önce\n\niçerik', truncated])
+    // The text boxes waiting for their anchor at the cut (in the paragraph of the cut chunk, before it) are placed
+    // there too, as at the end of a note (decision 127).
+    const boxed = w.p(`${box(w.para('kutu'))}${w.r('a')}<w:altChunk r:id="rIdC"/>${w.r('b')}`)
+    const placed = await read(allSpent(w.para('önce') + boxed + w.para('sonra')), { limits: fitting })
+    expect([placed.blocks.map((b) => b.text), placed.warnings]).toEqual([['önce', 'kutu'], truncated])
   })
 })
 

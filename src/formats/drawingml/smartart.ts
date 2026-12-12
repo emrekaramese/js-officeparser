@@ -1,5 +1,4 @@
-import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
-import type { ResultBuilder } from '../../core/result'
+import { type PartOutput, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import type { Scheduler } from '../../core/scheduler'
 import type { OpcPackage } from '../../opc/package'
 import { partKey } from '../../opc/part-name'
@@ -51,7 +50,7 @@ export async function readSmartArt(
   pkg: OpcPackage,
   hostPart: string,
   dataRelId: string,
-  out: ResultBuilder,
+  out: PartOutput,
   seen: Set<string>,
   probed?: Set<string>,
 ): Promise<string[]> {

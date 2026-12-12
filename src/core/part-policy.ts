@@ -14,6 +14,12 @@ export function isSkippable(err: unknown): err is DocError {
 }
 
 /**
+ * What reading a part that may be skipped uses of the output: a ResultBuilder, or an adapter of one that names the
+ * parts it skips otherwise (the parts of an embedded document, see src/formats/docx/altchunk.ts).
+ */
+export type PartOutput = Pick<ResultBuilder, 'stopped' | 'signal' | 'mark' | 'rollback' | 'skipPart'>
+
+/**
  * Reads a part that may be skipped (spec §5.3) with `fn`, which writes its blocks to `out`. Resolves to true when the
  * part was read, or read as far as the output budget allows (StopReading); to false when it could not be read for a
  * skippable reason (see isSkippable): the blocks it added are rolled back and a PART_SKIPPED warning names `part`
@@ -26,7 +32,7 @@ export function isSkippable(err: unknown): err is DocError {
  * skippable (a structural ZIP problem, LIMIT_EXCEEDED, an input read error, a bug) as it is.
  */
 export async function readSecondary(
-  out: ResultBuilder,
+  out: PartOutput,
   part: string,
   fn: () => Promise<void>,
   afterStop = false,
@@ -55,7 +61,7 @@ export async function readSecondary(
  */
 export async function readRelsOrSkip(
   pkg: OpcPackage,
-  out: ResultBuilder,
+  out: PartOutput,
   part: string,
   afterStop = false,
 ): Promise<readonly Relationship[]> {

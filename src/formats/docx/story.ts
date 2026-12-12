@@ -477,15 +477,17 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   embedded document), every `w:altChunk` is reported (#unsupported). In a table outside its cells, as a paragraph
  *   there, it is not read.
  * - Draining (after a cut altChunk): what precedes the cut in the output is still held, by the sink (the open tables,
- *   the text boxes waiting for their anchor) and here (the open paragraphs). So the output is stopped only once nothing
- *   is open: until then nothing more is written and no row, cell, text box or paragraph begins (every element that
- *   opens is skipped), and the open ones end as their elements do, balanced. The one exception is the anchors of the
- *   text boxes open at the cut (#drainKeep): an anchor's text comes before its boxes in the output, so its runs, text,
- *   fields and equations are still read, but no table, paragraph, text box, altChunk or element of another namespace (a
- *   drawing, SmartArt) in it. The paragraph the cut altChunk is in, if any (it plays before that paragraph), is not
- *   written. When the last open table, text box and paragraph has ended (at once, when none was open), `env.stop(cut)`
- *   is called. So the rows and anchored boxes that precede the cut, and the cut recording itself, are kept, and nothing
- *   that follows the cut is written.
+ *   the text boxes waiting for their anchor, a paragraph waiting to join the next) and here (the open paragraphs). So
+ *   the output is stopped only once nothing is open: until then nothing more is written and no row, cell, text box or
+ *   paragraph begins (every element that opens is skipped), and the open ones end as their elements do, balanced. The
+ *   one exception is the anchors of the text boxes open at the cut (#drainKeep): an anchor's text comes before its
+ *   boxes in the output, so its runs, text, fields and equations are still read, but no table, paragraph, text box,
+ *   altChunk or element of another namespace (a drawing, SmartArt) in it. The paragraph the cut altChunk is in, if any
+ *   (it plays before that paragraph), is not written. When the last open table, text box and paragraph has ended (at
+ *   once, when none was open), an empty plain paragraph goes to the sink, as at the end of a note, which places what
+ *   the sink holds at the story level (a paragraph waiting to join the next, text boxes waiting for their anchor); then
+ *   `env.stop(cut)` is called. So the rows, anchored boxes and joins that precede the cut, and the cut recording
+ *   itself, are kept, and nothing that follows the cut is written.
  * - Equations (DOCX-23, DOCX-24): the events of the `m` elements inside an `m:oMath` of a paragraph (not the
  *   `m:oMath` itself) go to an OmmlLinearizer, whose text is written at its end; the excluded subtrees in it are
  *   skipped, and its other elements (`w:ins`, `w:sdt`, `w:rPr`, unknown wrappers) are read through, but for the content
@@ -854,11 +856,17 @@ export class StoryReader implements XmlHandler {
     return name.ns === NS.m
   }
 
-  /** While draining: once no table, text box or paragraph is open, stops the output at the cut (env.stop). */
+  /**
+   * While draining: once no table, text box or paragraph is open, stops the output at the cut (env.stop). An empty
+   * plain paragraph goes to the sink first, as at the end of a note: it places what the sink holds at the story level,
+   * which precedes the cut (a paragraph waiting to join the next, the text boxes waiting for their anchor).
+   */
   #stopWhenDrained(): void {
     if (this.#drain === undefined) return
-    if (this.#tables.length === 0 && this.#boxes.length === 0 && this.#paragraphs.length === 0)
+    if (this.#tables.length === 0 && this.#boxes.length === 0 && this.#paragraphs.length === 0) {
+      this.#sink.paragraph('', PARAGRAPH)
       this.#env.stop(this.#drain)
+    }
   }
 
   /** Whether the fields show text here: those of the innermost open text box (or story) and those around it. */

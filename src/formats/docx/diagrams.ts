@@ -1,4 +1,4 @@
-import type { ResultBuilder } from '../../core/result'
+import type { PartOutput } from '../../core/part-policy'
 import type { OpcPackage } from '../../opc/package'
 import type { Relationship } from '../../opc/rels'
 import { readSmartArt } from '../drawingml/smartart'
@@ -16,7 +16,7 @@ export async function readDiagrams(
   pkg: OpcPackage,
   part: string,
   rels: readonly Relationship[],
-  out: ResultBuilder,
+  out: PartOutput,
   seen: Set<string>,
 ): Promise<Map<string, readonly string[]>> {
   const diagrams = new Map<string, readonly string[]>()
