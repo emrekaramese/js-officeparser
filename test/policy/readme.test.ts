@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
+import { runCli } from '../../src/cli/run.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
@@ -9,6 +10,28 @@ import { rawZip } from '../helpers/raw-zip.ts'
 
 const README = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
 const CHANGELOG = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8')
+const TYPES = readFileSync(new URL('../../src/api/types.ts', import.meta.url), 'utf8')
+
+/** The README section headed `heading`, up to the next `## ` heading. */
+function section(heading: string): string {
+  const found = README.split(/^## /m).find((s) => s.startsWith(`${heading}\n`))
+  if (found === undefined) throw new Error(`no "## ${heading}" section`)
+  return found
+}
+
+/** `s` with each run of whitespace, and the ` * ` that starts a JSDoc line, as one space: prose is wrapped. */
+const flat = (s: string): string => s.replace(/\n\s*\* ?/g, ' ').replace(/\s+/g, ' ')
+
+/** The JSDoc comment right before `declaration` in src/api/types.ts. */
+function jsdoc(declaration: string): string {
+  const at = TYPES.indexOf(declaration)
+  const start = TYPES.lastIndexOf('/**', at)
+  if (at < 0 || start < 0) throw new Error(`no JSDoc before ${declaration}`)
+  return TYPES.slice(start, at)
+}
+
+/** The convertible formats `l` names, in the order of NATURAL_TARGET. */
+const named = (l: string) => Object.keys(NATURAL_TARGET).filter((f) => new RegExp(`\\b${f.toUpperCase()}\\b`).test(l))
 
 /** The first ```js block of the README section headed `heading`. */
 function codeBlock(heading: string): string {
@@ -87,6 +110,68 @@ describe('README and types: the order of the blocks', () => {
   })
 })
 
+describe('README and types: DOCX in 2.1.0', () => {
+  it('names DOCX as supported and plans only what is still to come', () => {
+    expect(README).not.toMatch(/planned for 2\.1\.0/i)
+    expect(section('Supported formats')).toMatch(
+      /^\| DOCX +\| Supported: documents and templates \(docx, docm, dotx, dotm\) +\|$/m,
+    )
+    expect(flat(section('Known limitations'))).toContain(
+      '- **DOCX and PPTX.** An XLSX file gives `UNSUPPORTED_FORMAT`; XLSX support is planned for 2.2.0.',
+    )
+    expect(flat(section('Versioning and changelog'))).toContain(
+      '- **Planned:** XLSX in 2.2.0, the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS ' +
+        '(2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).',
+    )
+  })
+
+  it('the convert hook takes the formats converted to DOCX or PPTX, wherever they are listed', () => {
+    const lines = [
+      section('Supported formats').match(/^\| DOC, [^\n]*/m)?.[0],
+      section('Quick start').match(/^\| `convert` [^\n]*/m)?.[0],
+      flat(section('Convert hook')).match(/In 2\.1 that means ([^;]*);/)?.[1],
+      flat(jsdoc('convert?: Converter')).match(/\(([^)]*) in 2\.1\)/)?.[1],
+    ]
+    for (const l of lines) expect(named(l ?? '')).toEqual(['doc', 'rtf', 'odt', 'ppt', 'odp'])
+  })
+
+  it('gives the order of the blocks of a DOCX file and how a part of an embedded document is named', () => {
+    const blocks = flat(section('Result shape').match(/^- \*\*`blocks`\*\*: [\s\S]*?\n {2}-/m)?.[0] ?? '')
+    expect(blocks).toContain(
+      'In a DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with ' +
+        "`source.part` naming each (`'body'`, `'footnote'`, …).",
+    )
+    expect(flat(jsdoc('blocks: Block[]'))).toContain(
+      'In a DOCX file: the body, then the footnotes, endnotes, comments (with include.comments), headers and footers; ' +
+        '`source.part` names each.',
+    )
+    const example = '`word/afchunk.docx!/word/diagrams/data1.xml`'
+    expect(flat(section('Result shape'))).toContain(example)
+    expect(flat(jsdoc('part?: string\n  /** UNSUPPORTED_CONTENT only. */'))).toContain(example)
+  })
+})
+
+describe('README: CLI', () => {
+  it('gives the synopsis of --help, with a row for each of its options, and a DOCX example', async () => {
+    let help = ''
+    const fail = async (): Promise<never> => {
+      throw new Error('not read for --help')
+    }
+    const stdout = (s: string) => {
+      help += s
+    }
+    const io = { stdout, stderr: () => {}, readFile: fail, readStdin: fail, readVersion: fail }
+    expect(await runCli(['--help'], io)).toBe(0)
+    const synopsis = help.split('\n', 2).map((l) => l.replace(/^(Usage: | {7})/, ''))
+    const cli = section('CLI')
+    expect(cli.match(/^```text\n([\s\S]*?)\n```$/m)?.[1]).toBe(synopsis.join('\n'))
+    const options = synopsis[0]?.match(/--[a-z-]+(=error)?/g) ?? []
+    expect(options).toContain('--no-footnotes')
+    for (const option of options) expect(cli).toMatch(new RegExp(`^\\| \`${option}\` +\\| `, 'm'))
+    expect(cli).toContain('\nnpx js-officeparser report.docx\n')
+  })
+})
+
 describe('README: Install', () => {
   // Spec §13: the README gives the install size. npm pack reports it (unpacked size and file count); size-limit gives
   // what a bundle adds. The changelog the README points to ships in the package.
@@ -109,7 +194,6 @@ describe('CHANGELOG', () => {
     if (found === undefined) throw new Error(`no line with ${needle} under ## ${release}`)
     return found
   }
-  const named = (l: string) => Object.keys(NATURAL_TARGET).filter((f) => new RegExp(`\\b${f.toUpperCase()}\\b`).test(l))
   it('keeps the formats each past release claimed (fixed history)', () => {
     expect(named(line('2.0.0-alpha.0', '`convert` hook'))).toEqual(['ppt', 'odp'])
     expect(line('2.0.0', 'message for a PDF')).toContain('(PPTX in 2.0)')

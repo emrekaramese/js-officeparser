@@ -8,12 +8,15 @@
   and through the new `js-officeparser/docx` entry point. Paragraphs, headings, list items and tables become blocks;
   footnotes, endnotes, comments, headers and footers follow the body; text boxes, SmartArt, equations, fields, content
   controls and embedded Word or plain-text documents (altChunk) are read in place.
+- The CLI option `--no-footnotes` leaves out DOCX footnotes and endnotes; `--comments` now includes DOCX comments.
 
 ### Changed
 
 - `UNSUPPORTED_FORMAT` messages for legacy and OpenDocument files at the root entry point name the release planned to
   read each format natively, for example "Native PPT support is planned for 2.7.0."
 - The `UNSUPPORTED_FORMAT` message for a PDF lists the formats the entry point reads in a fixed order: DOCX, XLSX, PPTX.
+- The CLI help, the README and the package description name DOCX as supported; the `convert` hook reads DOC, RTF and
+  ODT files at the root entry point through a converter to DOCX.
 
 ### Output changes
 

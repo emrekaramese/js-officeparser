@@ -66,8 +66,8 @@ export interface ExtractOptions {
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
   /**
-   * Converter hook for legacy and OpenDocument files (PPT and ODP in 2.0): it turns them into an OOXML file this entry
-   * point reads. Without it they give UNSUPPORTED_FORMAT.
+   * Converter hook for legacy and OpenDocument files (PPT, ODP, DOC, RTF and ODT in 2.1): it turns them into an OOXML
+   * file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
    */
   convert?: Converter
   /**
@@ -100,7 +100,8 @@ export interface ExtractSuccess extends ResultBase {
   text: string
   /**
    * A flat list in document order. In a PPTX file: slide by slide, and on each slide in the order of its shape tree
-   * (z-order, back to front), which is not always the visual reading order.
+   * (z-order, back to front), which is not always the visual reading order. In a DOCX file: the body, then the
+   * footnotes, endnotes, comments (with include.comments), headers and footers; `source.part` names each.
    */
   blocks: Block[]
   /** slides/sheets: how many made it into the output. */
@@ -249,7 +250,9 @@ export interface Warning {
   message: string
   /**
    * Path of the ZIP part: its first 1,024 characters followed by '…' when it is longer. Absent on the one
-   * PART_SKIPPED warning that says further skipped parts are not named.
+   * PART_SKIPPED warning that says further skipped parts are not named. A part skipped inside an embedded DOCX document
+   * (altChunk) is named `<embedded part>!/<its name inside it>`, for example
+   * `word/afchunk.docx!/word/diagrams/data1.xml`; the other warnings of an embedded document name the embedded part.
    */
   part?: string
   /** UNSUPPORTED_CONTENT only. */
@@ -275,7 +278,7 @@ export interface Limits {
   maxBlocks: number
   /** Default 5 000 000: table area in the output (rows × columns, empty cells included). */
   maxCells: number
-  /** Default 512. */
+  /** Default 512. Also bounds DOCX style chains (`basedOn`) and field nesting. */
   maxXmlDepth: number
 }
 

@@ -3,6 +3,7 @@ import { packageVersion } from '../../../src/cli/package-version.ts'
 import { runCli } from '../../../src/cli/run.ts'
 import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc } from '../../helpers/common.ts'
+import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
 
 /** The bin's URL here, as src/cli.ts passes import.meta.url; once built it is dist/cli.js, one level below package.json too. */
@@ -118,22 +119,44 @@ it('--on-output-limit with a value other than error names the option and the val
     })
   }
 })
-it('the usage claims only PPTX and says which format each DOCX or XLSX option applies to', async () => {
-  const text = await usage()
-  expect(text).toMatch(/^Usage: js-officeparser <file\|-> \[--json\] \[--hidden\] \[--comments\] \[--no-notes\] /)
-  expect(text).toContain(
-    '\nPrints the text of a PPTX file. "-" reads the file from stdin.\n' +
-      'DOCX and XLSX support is planned for 2.1.0 and 2.2.0; the options for them are already accepted.\n',
-  )
-  expect(text).not.toMatch(/DOCX, XLSX or PPTX/)
-  expect(text).toContain(
-    '\n  --hidden                 include hidden slides and shapes (XLSX: sheets, rows, columns; DOCX: text)\n',
-  )
-  expect(text).toContain('\n  --comments               DOCX only: include comments\n')
-  expect(text).toContain('\n  --no-notes               leave out PPTX speaker notes\n')
-  expect(text).toContain('\n  --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)\n')
-  expect(text).toContain('\n  -h, --help               print this help\n')
-  expect(text).toContain('\n  --version                print the package version\n')
+/** The 2.1.0 usage text (roadmap §7, Plan 2), line by line. */
+const USAGE_2_1 =
+  'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]\n' +
+  '       js-officeparser --help | --version\n' +
+  '\n' +
+  'Prints the text of a DOCX or PPTX file. "-" reads the file from stdin.\n' +
+  'XLSX support is planned for 2.2.0.\n' +
+  '\n' +
+  '  --json                   print the whole result as JSON\n' +
+  '  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)\n' +
+  '  --comments               Word documents: include comments\n' +
+  '  --no-footnotes           leave out DOCX footnotes and endnotes\n' +
+  '  --no-notes               leave out PPTX speaker notes\n' +
+  '  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers\n' +
+  '  --on-output-limit=error  fail instead of truncating when an output limit is reached\n' +
+  '  -h, --help               print this help\n' +
+  '  --version                print the package version\n' +
+  '\n' +
+  'Exit codes: 0 success, 1 document error, 2 usage or I/O error.\n'
+it('the usage is the 2.1.0 text', async () => {
+  expect(await usage()).toBe(USAGE_2_1)
+})
+it('--comments adds DOCX comments; --no-footnotes leaves out footnotes and endnotes', async () => {
+  const doc = buildDocx({
+    body: w.para('Gövde'),
+    footnotes: '<w:footnote w:id="1"><w:p><w:r><w:t>Dipnot</w:t></w:r></w:p></w:footnote>',
+    endnotes: '<w:endnote w:id="1"><w:p><w:r><w:t>Sonnot</w:t></w:r></w:p></w:endnote>',
+    comments: '<w:comment w:id="0" w:author="A"><w:p><w:r><w:t>Yorum</w:t></w:r></w:p></w:comment>',
+  })
+  for (const [args, stdout] of [
+    [[], 'Gövde\n\nDipnot\n\nSonnot\n'],
+    [['--comments'], 'Gövde\n\nDipnot\n\nSonnot\n\nYorum\n'],
+    [['--no-footnotes'], 'Gövde\n'],
+  ] as const) {
+    const x = io({ 'a.docx': doc })
+    expect(await runCli(['a.docx', ...args], x.io)).toBe(0)
+    expect(x.out).toEqual({ stdout, stderr: '' })
+  }
 })
 it('--help and -h print the usage on stdout and exit 0, with or without a file', async () => {
   const text = await usage()

@@ -26,17 +26,18 @@ const EXIT_DOCUMENT_ERROR = 1
 const EXIT_USAGE = 2
 const EXIT_IO = 2
 
-const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
+const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
        js-officeparser --help | --version
 
-Prints the text of a PPTX file. "-" reads the file from stdin.
-DOCX and XLSX support is planned for 2.1.0 and 2.2.0; the options for them are already accepted.
+Prints the text of a DOCX or PPTX file. "-" reads the file from stdin.
+XLSX support is planned for 2.2.0.
 
   --json                   print the whole result as JSON
-  --hidden                 include hidden slides and shapes (XLSX: sheets, rows, columns; DOCX: text)
-  --comments               DOCX only: include comments
+  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)
+  --comments               Word documents: include comments
+  --no-footnotes           leave out DOCX footnotes and endnotes
   --no-notes               leave out PPTX speaker notes
-  --no-headers-footers     leave out PPTX slide footers (DOCX: also headers and footers)
+  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
   --on-output-limit=error  fail instead of truncating when an output limit is reached
   -h, --help               print this help
   --version                print the package version
@@ -117,7 +118,7 @@ function parse(argv: readonly string[]): Command | string {
   let json = false
   let help = false
   let version = false
-  const include = { notes: true, headersFooters: true, comments: false, hidden: false }
+  const include = { notes: true, footnotes: true, headersFooters: true, comments: false, hidden: false }
   let failOnOutputLimit = false
   for (const arg of argv) {
     switch (arg) {
@@ -129,6 +130,9 @@ function parse(argv: readonly string[]): Command | string {
         break
       case '--comments':
         include.comments = true
+        break
+      case '--no-footnotes':
+        include.footnotes = false
         break
       case '--no-notes':
         include.notes = false

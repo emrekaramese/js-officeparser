@@ -1,6 +1,6 @@
 # js-officeparser
 
-Text extraction for Office documents, starting with PowerPoint, in plain JavaScript with zero dependencies.
+Text extraction for Office documents: Word and PowerPoint today, Excel next, in plain JavaScript with zero dependencies.
 
 [![npm](https://img.shields.io/npm/v/js-officeparser)](https://www.npmjs.com/package/js-officeparser)
 [![CI](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml)
@@ -9,10 +9,9 @@ Text extraction for Office documents, starting with PowerPoint, in plain JavaScr
 [![node](https://img.shields.io/node/v/js-officeparser)](package.json)
 [![license](https://img.shields.io/npm/l/js-officeparser)](LICENSE)
 
-js-officeparser reads PowerPoint (PPTX) files and returns their plain text, together with a structured list of
-headings, paragraphs, list items and tables, each with its source. It is for applications that take documents from
-users, for example to index, search or summarize them. Word (DOCX) and Excel (XLSX) support is planned for 2.1.0 and
-2.2.0.
+js-officeparser reads Word (DOCX) and PowerPoint (PPTX) files and returns their plain text, together with a structured
+list of headings, paragraphs, list items and tables, each with its source. It is for applications that take documents
+from users, for example to index, search or summarize them. Excel (XLSX) support is planned for 2.2.0.
 
 Independent project; not affiliated with officeparser.
 
@@ -74,8 +73,9 @@ three bullets as list items. [Result shape](#result-shape) describes the result.
 - **One codebase for many runtimes.** The same code is written for Node.js 22.12+, Bun, Deno, browsers and edge
   runtimes, and its core imports no Node.js modules. [Supported environments](#supported-environments) says which of
   them are tested.
-- **Structured output.** Each block records where it came from (slide, speaker notes or footer), and the result also
-  holds the document metadata, warnings and a summary of hidden content.
+- **Structured output.** Each block records where it came from (the slide, speaker notes or footer of a deck; the body,
+  a footnote, endnote, comment, header or footer of a Word document), and the result also holds the document metadata,
+  warnings and a summary of hidden content.
 - **Document problems are results, not exceptions.** With `extract`, a broken, encrypted, unsupported or oversized file
   resolves to `status: 'error'` with an error code; it rejects only for a wrong argument, an input stream or Blob that
   fails to read, or an abort.
@@ -84,21 +84,24 @@ three bullets as list items. [Result shape](#result-shape) describes the result.
   `EDGE_LIMITS` and an `AbortSignal` timeout; see [Limits and untrusted input](#limits-and-untrusted-input).
 - **Small and typed.** About 28 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
   TypeScript types.
-- **A command-line tool.** `npx js-officeparser deck.pptx` prints the text; `--json` prints the whole result.
+- **A command-line tool.** `npx js-officeparser report.docx` prints the text; `--json` prints the whole result.
 
 ## Supported formats
 
-| Format   | Status                                                                                                                                               |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PPTX     | Supported                                                                                                                                            |
-| PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0. |
-| DOCX     | Planned for 2.1.0                                                                                                                                    |
-| XLSX     | Planned for 2.2.0                                                                                                                                    |
+| Format                  | Status                                                                                                                                                                                                                |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DOCX                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                           |
+| PPTX                    | Supported                                                                                                                                                                                                             |
+| DOC, RTF, ODT, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX or PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0; native reading follows from 2.6.0 (DOC) to 2.10.0 (RTF). |
+| XLSX                    | Planned for 2.2.0                                                                                                                                                                                                     |
 
-From a PPTX file, js-officeparser reads the slides in presentation order, with their titles, text, lists, tables
-(merged cells included), SmartArt text and equations (as linear text). It also reads the speaker notes, the slide
-footers and the document properties. [Known limitations](#known-limitations) lists what it leaves out. Other formats,
-such as PDF, resolve to an `UNSUPPORTED_FORMAT` error.
+From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
+cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
+endnotes, comments (when asked for), headers and footers, and the document properties. From a PPTX file, js-officeparser
+reads the slides in presentation order, with their titles, text, lists, tables (merged cells included), SmartArt text
+and equations (as linear text). It also reads the speaker notes, the slide footers and the document properties.
+[Known limitations](#known-limitations) lists what it leaves out. Other formats, such as PDF, resolve to an
+`UNSUPPORTED_FORMAT` error.
 
 ## Contents
 
@@ -165,8 +168,8 @@ const text = await extractText(await openAsBlob('deck.pptx'))
 status, the truncation warning and the hidden-content summary. A truncated or partly unreadable file therefore looks
 complete. Use `extract` when completeness matters.
 
-`js-officeparser/pptx` exports the same `extract` and `extractText`, limited to PPTX. `detectFormat`, the constants
-and `ExtractError` are exported by `js-officeparser` only.
+`js-officeparser/pptx` and `js-officeparser/docx` export the same `extract` and `extractText`, limited to PPTX and to
+DOCX. `detectFormat`, the constants and `ExtractError` are exported by `js-officeparser` only.
 
 ### Input
 
@@ -187,13 +190,13 @@ All options are optional.
 | Option                                  | Default          | Effect                                                                                                 |
 | --------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
 | `include.notes`                         | `true`           | Speaker notes.                                                                                         |
-| `include.headersFooters`                | `true`           | Slide footers, once for each distinct text (DOCX headers and footers too, planned for 2.1.0).          |
-| `include.hidden`                        | `false`          | Hidden slides and shapes; see [Hidden content](#hidden-content).                                       |
-| `include.footnotes`, `include.comments` | `true`, `false`  | DOCX only; DOCX support is planned for 2.1.0.                                                          |
+| `include.headersFooters`                | `true`           | DOCX headers and footers, and PPTX slide footers; each distinct text once.                             |
+| `include.hidden`                        | `false`          | Hidden text, slides and shapes; see [Hidden content](#hidden-content).                                 |
+| `include.footnotes`, `include.comments` | `true`, `false`  | DOCX footnotes and endnotes; DOCX comments.                                                            |
 | `limits`                                | `DEFAULT_LIMITS` | Overrides for some of the limits; see [Limits and untrusted input](#limits-and-untrusted-input).       |
 | `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                 |
 | `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](#limits-and-untrusted-input). |
-| `convert`                               | none             | A converter for PPT and ODP files; see [Convert hook](#convert-hook).                                  |
+| `convert`                               | none             | A converter for DOC, RTF, ODT, PPT and ODP files; see [Convert hook](#convert-hook).                   |
 | `inflateRaw`                            | none             | A raw DEFLATE decoder; see [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw).           |
 
 ## Result shape
@@ -269,10 +272,13 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   - `'error'`: see [Errors](#errors).
 - **`format`**: the format that was read; on a failed result, the format that was found.
 - **`text`**: the texts of the blocks, joined with a blank line (`'\n\n'`).
-- **`blocks`**: a flat list in document order: slide by slide, and on each slide in the order of its shape tree
-  (z-order, back to front), which is not always the visual reading order (see
+- **`blocks`**: a flat list in document order: in a PPTX file, slide by slide, and on each slide in the order of its
+  shape tree (z-order, back to front), which is not always the visual reading order (see
   [Known limitations](#known-limitations)). Each block has a `kind` (`'heading'`, `'paragraph'`, `'list-item'` or
-  `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`.
+  `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`. In a DOCX file: the body first,
+  then the footnotes, endnotes, comments, headers and footers, with `source.part` naming each
+  (`'body'`, `'footnote'`, …). The `path` of a body block is the headings above it; blocks outside the body have
+  `path: []`. A text box follows the paragraph it is anchored to.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
   - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`, with `level: 1`.
@@ -287,9 +293,11 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
   65,536 characters.
 - **`warnings`**: what could not be read in full.
-  - `PART_SKIPPED`: a slide, notes or SmartArt part could not be read. `part` names it (its first 1,024 characters,
-    then '…' when longer). The first 1,000 such parts are named; one more `PART_SKIPPED` warning, without a `part`,
-    says that more were skipped.
+  - `PART_SKIPPED`: a slide, notes or SmartArt part, a DOCX styles, numbering, notes, comments, header or footer part,
+    or an embedded document could not be read. `part` names it (its first 1,024 characters, then '…' when longer). A
+    part skipped inside an embedded Word document (altChunk) is named `<embedded part>!/<its name inside it>`, for
+    example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000 such parts are named; one more `PART_SKIPPED`
+    warning, without a `part`, says that more were skipped.
   - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart or an OLE object, with its `kind` and
     `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
@@ -304,9 +312,9 @@ exposing them.
 
 ## Hidden content
 
-By default the output matches what a person sees when they open the file in PowerPoint: hidden slides and hidden
-shapes are left out. Every successful result has a `hidden` summary of what was left out. It counts only hidden items
-that would add text, so `found: true` means that `include: { hidden: true }` would add something.
+By default the output matches what a person sees when they open the file in Word or PowerPoint: hidden text, hidden
+slides and hidden shapes are left out. Every successful result has a `hidden` summary of what was left out. It counts
+only hidden items that would add text, so `found: true` means that `include: { hidden: true }` would add something.
 
 The library cannot ask the user whether hidden content should be read, but your application can:
 
@@ -330,7 +338,8 @@ if (result.status !== 'error' && result.hidden.found) {
 - Keep the input until the question is answered. A `ReadableStream` can be read only once, so keep its bytes, or the
   `Blob` or `File` it came from.
 - With `include: { hidden: true }`, blocks from hidden slides have `source.hidden: true`. Hidden shapes on visible
-  slides are not marked.
+  slides are not marked. Hidden Word text is counted per paragraph (`hidden.paragraphs`) and is not marked in the
+  output.
 - `hidden.complete: false` means the output was truncated before the end of the file. The counts then cover only the
   part that was read.
 - A hidden footer is counted only when no visible footer shows the same text, which is known only at the end of the
@@ -468,7 +477,7 @@ Every document problem resolves to a result with `status: 'error'` and an `error
 
 | `error.code`         | Meaning                                                                                                                                                                                                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'docx'` (in 2.0), `'pdf'`, `'odp'` without a converter, or `'unknown'`.                                                                             |
+| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'xlsx'` (in 2.1), `'pdf'`, `'odp'` without a converter, or `'unknown'`.                                                                             |
 | `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                      |
 | `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                              |
 | `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                         |
@@ -581,10 +590,9 @@ const result = await extract(await readFile('slides.odp'), {
 if (result.conversion) console.log(`read as ${result.conversion.to}, converted from ${result.conversion.from}`)
 ```
 
-- **When it is called.** The detected format must be convertible (`doc`, `rtf`, `odt`, `xls`, `xlsb`, `ods`, `ppt`
-  or `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx.
-  In 2.0 that means PPT and ODP files only; DOC, RTF and ODT are planned to follow with DOCX in 2.1.0, and XLS, XLSB
-  and ODS with XLSX in 2.2.0.
+- **When it is called.** The detected format must be convertible (`doc`, `rtf`, `odt`, `xls`, `xlsb`, `ods`, `ppt` or
+  `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx. In 2.1 that
+  means DOC, RTF, ODT, PPT and ODP files; XLS, XLSB and ODS follow with XLSX in 2.2.0.
 - **At most once per call.** It is never called for encrypted files, PDF, plain ZIP, unknown CFB files or unknown
   files.
 - **What it returns.** `null` gives `UNSUPPORTED_FORMAT`. A thrown error, or a file that is not the target format,
@@ -616,8 +624,8 @@ may leave your system is your decision; make it deliberately.
 
 In this release:
 
-- **PPTX only.** A DOCX or XLSX file gives `UNSUPPORTED_FORMAT`; DOCX support is planned for 2.1.0 and XLSX for
-  2.2.0. PPT and ODP files need a [converter](#convert-hook).
+- **DOCX and PPTX.** An XLSX file gives `UNSUPPORTED_FORMAT`; XLSX support is planned for 2.2.0. Legacy and OpenDocument
+  files need a [converter](#convert-hook).
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
   reading order. A text box drawn last comes last, even when it sits at the top of the slide.
 - **No list numbers.** List items carry `ordered` and `level`, but no number or bullet appears in the text. List
@@ -625,6 +633,11 @@ In this release:
   - in body and content placeholders, a paragraph is a list item unless its bullet is turned off;
   - in text boxes, only paragraphs with an explicit bullet or number are list items;
   - styles inherited from slide layouts and masters are not followed.
+- **No list numbers or right-to-left refinements in Word files.** List items carry `ordered` and `level`, not the number
+  Word would show; right-to-left text is extracted in storage order.
+- **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored, so that text is extracted,
+  and a text box inside an equation is not read. Text in ordinary Word runs placed directly inside an equation, outside
+  its math runs, is not read.
 - **No chart text.** The titles, series and categories of charts are not extracted. A chart gives an
   `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date
@@ -634,13 +647,14 @@ In this release:
 ## CLI
 
 ```sh
+npx js-officeparser report.docx
 npx js-officeparser deck.pptx
 npx js-officeparser deck.pptx --json > result.json
 cat deck.pptx | npx js-officeparser -
 ```
 
 ```text
-js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
+js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
 js-officeparser --help | --version
 ```
 
@@ -648,10 +662,11 @@ js-officeparser --help | --version
 | ------------------------- | ------------------------------------------------------------ |
 | `-`                       | Read the file from stdin.                                    |
 | `--json`                  | Print the whole result as JSON, for a failed extraction too. |
-| `--hidden`                | Include hidden slides and shapes.                            |
-| `--comments`              | DOCX only (planned for 2.1.0): include comments.             |
-| `--no-notes`              | Leave out speaker notes.                                     |
-| `--no-headers-footers`    | Leave out slide footers.                                     |
+| `--hidden`                | Include hidden text, slides and shapes.                      |
+| `--comments`              | Word documents: include comments.                            |
+| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                       |
+| `--no-notes`              | Leave out PPTX speaker notes.                                |
+| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.   |
 | `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.  |
 | `-h`, `--help`            | Print the usage.                                             |
 | `--version`               | Print the package version.                                   |
@@ -681,7 +696,8 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
   release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
   never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
-- **Planned:** DOCX in 2.1.0, XLSX in 2.2.0 and the LibreOffice converter in 2.3.0.
+- **Planned:** XLSX in 2.2.0, the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0),
+  DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).
 
 ## Security
 
