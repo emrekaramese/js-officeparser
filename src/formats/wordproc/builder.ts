@@ -341,7 +341,7 @@ export class WordprocBuilder {
     if (flow.type !== 'cell') flow.anchored = flow.waiting.length
     const join = flow.join
     if (join !== undefined) {
-      // No text yet: the paragraphs held so far were deleted or hidden whole, and their kind with them.
+      // No text yet: what is held adds nothing, nor its kind.
       if (join.text.length === 0) join.kind = kind
       join.text.append(text)
       if (flags?.joinNext !== true) this.#flush(flow)

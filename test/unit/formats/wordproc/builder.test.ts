@@ -100,6 +100,24 @@ it('a join takes the kind of its first paragraph with text: ones deleted or hidd
     ['paragraph', 'Bugün', ['Bölüm']],
   ])
 })
+it('a heading joining an empty join is placed by its own level; a list item gives its own level and ordered', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('Bölüm', H(1))
+    wb.paragraph('', H(1), { joinNext: true })
+    wb.paragraph('Alt', H(2))
+    wb.paragraph('metin', P)
+    wb.paragraph('', { kind: 'list-item', level: 0, ordered: false }, { joinNext: true })
+    wb.paragraph('madde', { kind: 'list-item', level: 1, ordered: true })
+    wb.endStory()
+  })
+  expect(r.blocks.map(({ source: _, ...b }) => b)).toEqual([
+    { kind: 'heading', level: 1, text: 'Bölüm', path: [] },
+    { kind: 'heading', level: 2, text: 'Alt', path: ['Bölüm'] },
+    { kind: 'paragraph', text: 'metin', path: ['Bölüm', 'Alt'] },
+    { kind: 'list-item', level: 1, ordered: true, text: 'madde', path: ['Bölüm', 'Alt'] },
+  ])
+})
 it('counts a hidden paragraph once per call, even with no text (spec §8.6)', () => {
   const r = build((wb) => {
     wb.beginStory('body')
