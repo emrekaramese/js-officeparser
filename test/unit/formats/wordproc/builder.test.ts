@@ -225,3 +225,592 @@ it('holds a pending join only up to what an output can show (maxOutputChars), th
     [expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' })],
   ])
 })
+
+// Tables and text boxes (Task 7).
+const cell = (wb: WordprocBuilder, ...paras: string[]) => {
+  wb.beginCell()
+  for (const p of paras) wb.paragraph(p, P)
+  wb.endCell()
+}
+const rowsOf = (r: ExtractSuccess, i = 0) => {
+  const block = r.blocks[i]
+  return block?.kind === 'table' ? block.rows : undefined
+}
+
+it('builds a table: cells join their paragraphs, covered and skipped positions are null', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('Bölüm', H(1))
+    wb.beginTable(3)
+    wb.beginRow()
+    cell(wb, 'a')
+    wb.beginCell(2)
+    wb.paragraph('b', P)
+    wb.endCell()
+    wb.endRow()
+    wb.beginRow()
+    wb.coveredCell()
+    cell(wb, 'c1', 'c2')
+    wb.skipCells(1)
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(r.blocks[1]).toEqual({
+    kind: 'table',
+    text: 'a | b\n | c1 c2',
+    rows: [
+      ['a', 'b', null],
+      [null, 'c1\nc2', null],
+    ],
+    path: ['Bölüm'],
+    source: body,
+  })
+})
+it('flattens a nested table into the cell text: rows "\\n", cells " | "', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('önce', P)
+    wb.beginTable(2)
+    wb.beginRow()
+    cell(wb, 'n1')
+    cell(wb, 'n2')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'n3')
+    wb.coveredCell()
+    wb.endRow()
+    wb.endTable()
+    wb.paragraph('sonra', P)
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([['önce\nn1 | n2\nn3\nsonra']])
+})
+it('puts body text boxes after the anchoring paragraph, nested boxes after their own anchor', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTextBox()
+    wb.beginTextBox()
+    wb.paragraph('iç', P)
+    wb.endTextBox()
+    wb.paragraph('dış', P)
+    wb.endTextBox()
+    wb.paragraph('çapa', P)
+    wb.paragraph('sonraki', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text)).toEqual(['çapa', 'dış', 'iç', 'sonraki'])
+})
+it('appends text boxes in a cell to the end of the cell text', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTextBox()
+    wb.paragraph('kutu', P)
+    wb.endTextBox()
+    wb.paragraph('hücre', P)
+    wb.paragraph('ikinci', P)
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([['hücre\nikinci\nkutu']])
+})
+it('a table in a text box becomes one paragraph after the anchor', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTextBox()
+    wb.beginTable(2)
+    wb.beginRow()
+    cell(wb, 'a')
+    cell(wb, 'b')
+    wb.endRow()
+    wb.endTable()
+    wb.endTextBox()
+    wb.paragraph('çapa', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([
+    ['paragraph', 'çapa'],
+    ['paragraph', 'a | b'],
+  ])
+})
+it('tables outside the body get path []; a table without text adds nothing', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('B', H(1))
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, '')
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+    wb.beginStory('footer')
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, 'alt')
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.kind, b.path])).toEqual([
+    ['heading', []],
+    ['table', []],
+  ])
+})
+it('a table over maxCells is cut with OUTPUT_TRUNCATED', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTable(2)
+      for (let i = 0; i < 3; i++) {
+        wb.beginRow()
+        cell(wb, `r${i}`)
+        cell(wb, 'x')
+        wb.endRow()
+      }
+      // addTable stops the output, so endTable throws StopReading (roadmap §3.1).
+      expect(() => wb.endTable()).toThrow(StopReading)
+    },
+    { limits: { maxCells: 4 } },
+  )
+  expect(r.status).toBe('partial')
+  expect(rowsOf(r)).toEqual([
+    ['r0', 'x'],
+    ['r1', 'x'],
+  ])
+  expect(r.warnings).toEqual([expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' })])
+})
+
+it('throws StopReading from every call once the output has stopped, even one that adds nothing', () => {
+  build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.paragraph('a', P)
+      expect(() => wb.paragraph('b', P)).toThrow(StopReading)
+      for (const call of [
+        () => wb.paragraph('', P),
+        () => wb.paragraph('c', P, { joinNext: true }),
+        () => wb.beginTable(),
+        () => wb.beginTextBox(),
+        () => wb.endStory(),
+        () => wb.beginStory('footer'),
+      ])
+        expect(call).toThrow(StopReading)
+    },
+    { limits: { maxBlocks: 1 } },
+  )
+})
+it('takes back every block of a repeated header story, its join added at endStory included', () => {
+  const story = (wb: WordprocBuilder) => {
+    wb.beginStory('header')
+    wb.paragraph('Bir', P, { hidden: true })
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, 'hücre')
+    wb.endRow()
+    wb.endTable()
+    wb.paragraph('Son', P, { joinNext: true, hidden: true })
+    wb.endStory()
+  }
+  const r = build((wb) => {
+    story(wb)
+    story(wb)
+  })
+  expect([r.blocks.map((b) => b.text), r.hidden.paragraphs]).toEqual([['Bir', 'hücre', 'Son'], 2])
+})
+it('compares header and footer tables by their text when it takes back a repeated story', () => {
+  const story = (wb: WordprocBuilder, part: 'header' | 'footer', ...cells: string[]) => {
+    wb.beginStory(part)
+    wb.beginTable(2)
+    wb.beginRow()
+    for (const c of cells) cell(wb, c)
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  }
+  const r = build((wb) => {
+    story(wb, 'header', 'a', 'b')
+    story(wb, 'header', 'a', 'b')
+    story(wb, 'header', 'a', 'c')
+    story(wb, 'footer', 'a', 'b')
+  })
+  expect(r.blocks.map((b) => [b.source.part, b.text])).toEqual([
+    ['header', 'a | b'],
+    ['header', 'a | c'],
+    ['footer', 'a | b'],
+  ])
+})
+it('throws a plain Error when a table or text box method is called outside a story', () => {
+  build((wb) => {
+    const calls: [string, () => void][] = [
+      ['beginTable', () => wb.beginTable()],
+      ['beginRow', () => wb.beginRow()],
+      ['beginCell', () => wb.beginCell()],
+      ['coveredCell', () => wb.coveredCell()],
+      ['skipCells', () => wb.skipCells(1)],
+      ['endCell', () => wb.endCell()],
+      ['endRow', () => wb.endRow()],
+      ['endTable', () => wb.endTable()],
+      ['beginTextBox', () => wb.beginTextBox()],
+      ['endTextBox', () => wb.endTextBox()],
+    ]
+    for (const [name, call] of calls) expect(call).toThrow(`${name}() needs an open story: call beginStory() first`)
+  })
+})
+it('throws a plain Error when a table or text box call comes out of order', () => {
+  const order = (method: string, need: string) => `${method}() was called out of order: it needs ${need}`
+  const flow = 'a story, a cell or a text box, not a table outside its cells'
+  build((wb) => {
+    wb.beginStory('body')
+    expect(() => wb.endCell()).toThrow(order('endCell', 'an open cell'))
+    expect(() => wb.endTextBox()).toThrow(order('endTextBox', 'an open text box'))
+    expect(() => wb.beginRow()).toThrow(order('beginRow', 'an open table and no open row'))
+    expect(() => wb.endTable()).toThrow(order('endTable', 'an open table and no open row'))
+    expect(() => wb.skipCells(1)).toThrow(order('skipCells', 'an open table row and no open cell'))
+    wb.beginTable(2)
+    expect(() => wb.paragraph('a', P)).toThrow(order('paragraph', flow))
+    expect(() => wb.beginTextBox()).toThrow(order('beginTextBox', flow))
+    expect(() => wb.beginTable()).toThrow(order('beginTable', flow))
+    expect(() => wb.beginCell()).toThrow(order('beginCell', 'an open table row and no open cell'))
+    expect(() => wb.endStory()).toThrow(order('endStory', 'every table and text box of the story closed'))
+    wb.beginRow()
+    expect(() => wb.beginRow()).toThrow(order('beginRow', 'an open table and no open row'))
+    expect(() => wb.endTable()).toThrow(order('endTable', 'an open table and no open row'))
+    expect(() => wb.endCell()).toThrow(order('endCell', 'an open cell'))
+    wb.beginCell()
+    expect(() => wb.beginCell()).toThrow(order('beginCell', 'an open table row and no open cell'))
+    expect(() => wb.coveredCell()).toThrow(order('coveredCell', 'an open table row and no open cell'))
+    expect(() => wb.endRow()).toThrow(order('endRow', 'an open table row and no open cell'))
+    wb.beginTextBox()
+    expect(() => wb.endCell()).toThrow(order('endCell', 'an open cell'))
+    expect(() => wb.endStory()).toThrow(order('endStory', 'every table and text box of the story closed'))
+  })
+})
+it('adds a pending join where a table starts or a cell or text box ends, and lets a join run across a text box', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('B', P, { joinNext: true })
+    wb.beginTextBox()
+    wb.paragraph('kutu', P, { joinNext: true })
+    wb.endTextBox()
+    wb.paragraph('ugün', P)
+    wb.beginTextBox()
+    wb.paragraph('ikinci kutu', P)
+    wb.endTextBox()
+    wb.paragraph('Baş', P, { joinNext: true })
+    wb.paragraph('ka', P)
+    wb.paragraph('tablodan önce', P, { joinNext: true })
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('hüc', P, { joinNext: true })
+    wb.paragraph('re', P, { joinNext: true })
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text)).toEqual(['Bugün', 'kutu', 'Başka', 'ikinci kutu', 'tablodan önce', 'hücre'])
+})
+it('places text boxes after an anchor with no text, and those with no anchor at the end of their box or story', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTextBox()
+    wb.paragraph('k1', P)
+    wb.endTextBox()
+    wb.paragraph('', P)
+    wb.paragraph('sonra', P)
+    wb.beginTextBox()
+    wb.paragraph('dış', P)
+    wb.beginTextBox()
+    wb.paragraph('iç', P)
+    wb.endTextBox()
+    wb.endTextBox()
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text)).toEqual(['k1', 'sonra', 'dış', 'iç'])
+})
+it('leaves text boxes waiting at the story level across a table: the next paragraph of the story anchors them', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTextBox()
+    wb.paragraph('kutu', P)
+    wb.endTextBox()
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, 'hücre')
+    wb.endRow()
+    wb.endTable()
+    wb.paragraph('sonra', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text)).toEqual(['hücre', 'sonra', 'kutu'])
+})
+it('a heading from a text box changes the heading stack when it is added', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('Bölüm', H(1))
+    wb.beginTextBox()
+    wb.paragraph('Kutu başlığı', H(2))
+    wb.endTextBox()
+    wb.paragraph('çapa', P)
+    wb.paragraph('sonra', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.text, b.path])).toEqual([
+    ['Bölüm', []],
+    ['çapa', ['Bölüm']],
+    ['Kutu başlığı', ['Bölüm']],
+    ['sonra', ['Bölüm', 'Kutu başlığı']],
+  ])
+})
+it('a text box in a cell keeps its empty paragraphs and its table as lines; its headings stay text', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTextBox()
+    wb.paragraph('Kutu başlığı', H(1))
+    wb.paragraph('', P)
+    wb.beginTable(2)
+    wb.beginRow()
+    cell(wb, 'a')
+    cell(wb, 'b')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'c')
+    cell(wb, 'd')
+    wb.endRow()
+    wb.endTable()
+    wb.endTextBox()
+    wb.paragraph('hücre', P)
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.paragraph('sonra', P)
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([['hücre\nKutu başlığı\n\na | b\nc | d']])
+  expect(r.blocks[1]?.path).toEqual([])
+})
+it('flattens a nested table as its table text: spans, covered and skipped positions are empty, end rows dropped', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTable(3)
+    wb.beginRow()
+    wb.endRow()
+    wb.beginRow()
+    wb.beginCell(2)
+    wb.paragraph('a', P)
+    wb.endCell()
+    cell(wb, 'b')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, '')
+    wb.endRow()
+    wb.beginRow()
+    wb.skipCells(1)
+    wb.coveredCell()
+    cell(wb, 'c')
+    wb.endRow()
+    wb.beginRow()
+    wb.skipCells(0)
+    cell(wb, 'd', 'e')
+    wb.coveredCell(5)
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, ' ')
+    wb.endRow()
+    wb.endTable()
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([['a | | b\n\n| | c\nd e']])
+})
+it('caps a nested span to the known columns, and to 1024 positions when they are not known', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTable(2)
+    wb.beginRow()
+    wb.beginCell(9)
+    wb.paragraph('a', P)
+    wb.endCell()
+    cell(wb, 'b')
+    wb.endRow()
+    wb.endTable()
+    wb.beginTable()
+    wb.beginRow()
+    wb.coveredCell(5000)
+    cell(wb, 'c')
+    wb.endRow()
+    wb.endTable()
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  const [text] = rowsOf(r)?.[0] ?? []
+  const [first, second] = String(text).split('\n')
+  expect(first).toBe('a | | b')
+  expect(second).toBe(`${'| '.repeat(1024)}c`)
+})
+it('skips nothing for a skipCells count below 1 or not finite, and floors a fraction', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable()
+    wb.beginRow()
+    for (const n of [0, -2, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) wb.skipCells(n)
+    cell(wb, 'a')
+    wb.endRow()
+    wb.beginRow()
+    wb.skipCells(1.9)
+    cell(wb, 'b')
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([
+    ['a', null],
+    [null, 'b'],
+  ])
+})
+it('a nested table or a table in a text box without text adds nothing', () => {
+  const empty = (wb: WordprocBuilder) => {
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, ' ', '')
+    wb.endRow()
+    wb.endTable()
+  }
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('önce', P)
+    empty(wb)
+    wb.paragraph('sonra', P)
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.beginTextBox()
+    empty(wb)
+    wb.endTextBox()
+    wb.paragraph('çapa', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text)).toEqual(['önce sonra', 'çapa'])
+  expect(rowsOf(r)).toEqual([['önce\nsonra']])
+})
+it('holds a cell text only up to what an output can show (maxOutputChars)', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTable(1)
+      wb.beginRow()
+      wb.beginCell()
+      const before = retainedBytes()
+      for (let i = 0; i < 64; i++) wb.paragraph(bigString(i), P)
+      // Held whole, the cell would keep 64 MiB.
+      expect(retainedBytes() - before).toBeLessThan(16 * MiB)
+      wb.endCell()
+      wb.endRow()
+      expect(() => wb.endTable()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 1000 } },
+  )
+  expect([r.status, r.blocks]).toEqual(['partial', []])
+})
+it('holds text box paragraphs only up to what an output can show (maxOutputChars)', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      wb.beginTextBox()
+      for (let i = 0; i < 32; i++) wb.paragraph(bigString(i), P)
+      wb.endTextBox()
+      for (let i = 32; i < 64; i++) {
+        wb.beginTextBox()
+        wb.paragraph(bigString(i), P)
+        wb.endTextBox()
+      }
+      // Held whole, the boxes would keep 64 MiB.
+      expect(retainedBytes() - before).toBeLessThan(16 * MiB)
+      expect(() => wb.paragraph('çapa', P)).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 1000 } },
+  )
+  expect([r.status, r.blocks.map((b) => b.text)]).toEqual(['partial', ['çapa']])
+})
+it('still holds the anchor of a nested text box whose inner box alone is over maxOutputChars', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.beginTextBox()
+      wb.beginTextBox()
+      wb.paragraph('x'.repeat(30), P)
+      wb.endTextBox()
+      wb.paragraph('iç çapa', P)
+      wb.endTextBox()
+      expect(() => wb.paragraph('çapa', P)).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 20 } },
+  )
+  expect(r.blocks.map((b) => b.text)).toEqual(['çapa', 'iç çapa'])
+})
+it('holds a text box paragraph detached from the string it was cut from', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    const before = retainedBytes()
+    let big: string | undefined = bigString(0, 16 * MiB)
+    wb.beginTextBox()
+    // A slice of 100 characters keeps its 16 MiB parent alive unless copied.
+    wb.paragraph(big.slice(0, 100), P)
+    wb.endTextBox()
+    big = undefined
+    expect(retainedBytes() - before).toBeLessThan(8 * MiB)
+    wb.paragraph('çapa', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => b.text.length)).toEqual([4, 100])
+})
+it('lets go of what nested text boxes hold once the anchors held after it push it past maxOutputChars', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      const before = retainedBytes()
+      for (let i = 0; i < 32; i++) wb.beginTextBox()
+      wb.paragraph(bigString(0), P)
+      // Each box's anchor, held in the box around it, comes before the 1 MiB paragraphs of the boxes inside it.
+      for (let i = 1; i < 32; i++) {
+        wb.endTextBox()
+        wb.paragraph(bigString(i), P)
+      }
+      wb.endTextBox()
+      // Kept whole, the boxes would hold 32 MiB.
+      expect(retainedBytes() - before).toBeLessThan(16 * MiB)
+      expect(() => wb.paragraph('çapa', P)).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: MiB } },
+  )
+  expect([r.status, r.blocks.map((b) => b.text)]).toEqual(['partial', ['çapa']])
+})

@@ -5,6 +5,22 @@ import { normalizeText } from '../../text/normalize'
 /** The widest span of a cell, skip or covered run when the table's column count is not known (Word writes at most 63). */
 const MAX_SPAN = 1024
 
+/** The column count of a table as a grid reads it: known when finite and at least 1 (then floored), else unknown. */
+export function knownColumns(columns: number | undefined): number | undefined {
+  return columns !== undefined && Number.isFinite(columns) && columns >= 1 ? Math.floor(columns) : undefined
+}
+
+/**
+ * The positions a cell, skip or covered run of `n` takes at position `cursor` of its row: Math.floor(n) when finite
+ * and at least 1, else 1; at most max(1, columns - cursor) when `columns` (knownColumns) is known, else at most 1024.
+ * TableGrid and the flattened tables of WordprocBuilder share it.
+ */
+export function spanAt(n: number, columns: number | undefined, cursor: number): number {
+  const span = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1
+  if (columns === undefined) return Math.min(span, MAX_SPAN)
+  return Math.min(span, Math.max(1, columns - cursor))
+}
+
 /**
  * The grid of one word-processing table (spec §7.1), built from the cell events of a reader. Each row has a cursor:
  * `cell(value, n)` writes `value` at the cursor and null over the other positions it spans; `covered(n)` and `skip(n)`
@@ -43,7 +59,7 @@ export class TableGrid {
   #cursor = 0
 
   constructor(columns: number | undefined, maxCells: number) {
-    this.#columns = columns !== undefined && Number.isFinite(columns) && columns >= 1 ? Math.floor(columns) : undefined
+    this.#columns = knownColumns(columns)
     this.#maxCells = maxCells
     this.#cap = Math.floor(maxCells) + 1
   }
@@ -138,10 +154,8 @@ export class TableGrid {
     return Math.min(this.#rows.length, Math.floor(this.#maxCells / width) + 1)
   }
 
-  /** The span `n` of a cell, skip or covered run, clamped as the class comment says. */
+  /** The span `n` of a cell, skip or covered run, clamped as the class comment says (spanAt). */
   #span(n: number): number {
-    const span = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1
-    if (this.#columns === undefined) return Math.min(span, MAX_SPAN)
-    return Math.min(span, Math.max(1, this.#columns - this.#cursor))
+    return spanAt(n, this.#columns, this.#cursor)
   }
 }
