@@ -1,4 +1,5 @@
 import type { WarningKind } from '../../api/types'
+import { detach } from '../../core/strings'
 import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
@@ -23,7 +24,11 @@ import { symbolChar } from './sym'
 export interface StoryEnv {
   /** The part's name, for its errors. */
   readonly part: string
-  /** The local name of the part's root element, in the `w` namespace. */
+  /**
+   * The local name of the part's root element, in the `w` namespace: `document` (the body), `hdr` and `ftr` (a header
+   * and a footer: the root holds the story), `footnotes`, `endnotes` and `comments` (each note or comment of the root
+   * holds a story of the part's, see StoryReader).
+   */
   readonly root: 'document' | 'hdr' | 'ftr' | 'footnotes' | 'endnotes' | 'comments'
   /** limits.maxOutputChars: what a paragraph's text holds is bounded by it (TextBuffer). */
   readonly maxChars: number
@@ -43,6 +48,36 @@ export interface StoryEnv {
   /** Reports content of the part that is not extracted: one UNSUPPORTED_CONTENT per part and kind, counted. */
   readonly warn: (kind: WarningKind) => void
 }
+
+/**
+ * A header or footer reference of a section of the body (DOCX-17): a `w:headerReference` or `w:footerReference` of a
+ * `w:sectPr`, its `w:type` (`first`, `default` or `even` as written; absent or any other value is `default`, the
+ * default of ECMA-376) and its `r:id` ('' when absent).
+ */
+export interface SectionRef {
+  readonly kind: 'header' | 'footer'
+  readonly type: 'first' | 'default' | 'even'
+  readonly relId: string
+  /** The section's position in the body, from 0: its `w:sectPr` is the section's last element. */
+  readonly section: number
+}
+
+/** The `w:type` values of a header or footer reference, as written; any other is `default` (SectionRef). */
+const REFERENCE_TYPES: ReadonlyMap<string, SectionRef['type']> = new Map([
+  ['first', 'first'],
+  ['default', 'default'],
+  ['even', 'even'],
+])
+
+/** The element of each notes or comments root that holds one of its stories, its notes or comments (see StoryReader). */
+const NOTES: ReadonlyMap<string, string> = new Map([
+  ['footnotes', 'footnote'],
+  ['endnotes', 'endnote'],
+  ['comments', 'comment'],
+])
+
+/** The `w:type` values, as written, of the notes that separate the notes from the text: not read (DOCX-19). */
+const SEPARATORS: ReadonlySet<string> = new Set(['separator', 'continuationSeparator'])
 
 /** What a `w:rPr` gives the hidden-text decision so far: its toggles (readToggle) and its first `w:rStyle@w:val`. */
 interface RunFormat extends ToggleState {
@@ -172,17 +207,17 @@ type Context = 'flow' | 'paragraph' | 'table' | 'row' | 'cell'
  * The property containers whose content is read: the own `w:pPr` of the innermost open `w:p` (`paragraph`), the own
  * `w:rPr` of the innermost open `w:r` (`run`), the own `w:sdtPr` of the innermost open `w:sdt` (`control`), a
  * `w:fldChar` that begins a field (`field`: its `w:ffData`), the own first `w:tblGrid` of the innermost open `w:tbl`
- * (`grid`), and the own `w:trPr` of its open row (`row`) and the own `w:tcPr` of that row's open cell (`cell`) before
- * their first content element.
+ * (`grid`), the own `w:trPr` of its open row (`row`) and the own `w:tcPr` of that row's open cell (`cell`) before
+ * their first content element, and a `w:sectPr` of `w:body` (`section`).
  */
-type ReadProperties = 'paragraph' | 'run' | 'control' | 'field' | 'grid' | 'row' | 'cell'
+type ReadProperties = 'paragraph' | 'run' | 'control' | 'field' | 'grid' | 'row' | 'cell' | 'section'
 
 /**
- * The child of a read property container whose own children are read too: the `w:numPr` (`numbering`) and the
- * `w:rPr` (`mark`) of a paragraph's `w:pPr`, the `w14:checkbox` (`checkbox`) and the `w:rPr` (`glyph`) of a
- * control's `w:sdtPr`, the `w:ffData` of a field (`form`).
+ * The child of a read property container whose own children are read too: the `w:numPr` (`numbering`), the `w:rPr`
+ * (`mark`) and, in a body, the `w:sectPr` (`section`) of a paragraph's `w:pPr`, the `w14:checkbox` (`checkbox`) and
+ * the `w:rPr` (`glyph`) of a control's `w:sdtPr`, the `w:ffData` of a field (`form`).
  */
-type InnerProperties = 'numbering' | 'mark' | 'checkbox' | 'glyph' | 'form'
+type InnerProperties = 'numbering' | 'mark' | 'section' | 'checkbox' | 'glyph' | 'form'
 
 /** Where the reading of the first `w:checkBox` or the first `w:ddList` of a field's `w:ffData` is. */
 type FormPhase = 'unread' | 'open' | 'read'
@@ -250,7 +285,9 @@ const DROP_CAPS: ReadonlySet<string> = new Set(['drop', 'margin'])
 
 /**
  * Subtrees whose content is never read, their properties included: deleted and moved-from content, field
- * instructions, ruby readings and the old properties of tracked changes (spec §8.3).
+ * instructions, ruby readings and the old properties of tracked changes (spec §8.3); and the marks of notes and
+ * comments (DOCX-16), empty by the schema, which Word shows as a number or not at all: their references in the text,
+ * the reference marks and separators in the notes.
  */
 const EXCLUDED: ReadonlySet<string> = new Set([
   'del',
@@ -266,6 +303,14 @@ const EXCLUDED: ReadonlySet<string> = new Set([
   'sectPrChange',
   'tblGridChange',
   'numberingChange',
+  'footnoteReference',
+  'endnoteReference',
+  'commentReference',
+  'footnoteRef',
+  'endnoteRef',
+  'annotationRef',
+  'separator',
+  'continuationSeparator',
 ])
 
 /** A math run's elements, and no attributes: a checkbox in an equation gives the equation its state as such a run. */
@@ -330,9 +375,20 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  * Reads one story part of a Word document (spec §8.3) and writes its paragraphs to `sink`, in a single pass over the
  * part's events: it knows the XML of a story, not blocks, paths or tables (WordprocBuilder's).
  *
- * - The root element must be `w:<env.root>`; any other throws CORRUPT (unexpectedRoot). Of a `w:document`, only the
- *   content of `w:body` is read; the content of the other roots is not read yet (headers, notes and comments come
- *   with Task 15).
+ * - The root element must be `w:<env.root>`; any other throws CORRUPT (unexpectedRoot). What is read is the content of
+ *   the elements that hold the part's stories (DOCX-16): of a `w:document`, its `w:body`; of a `w:hdr` or `w:ftr`, the
+ *   root itself; of a `w:footnotes`, `w:endnotes` or `w:comments`, each `w:footnote`, `w:endnote` or `w:comment` child
+ *   in order, but for the notes whose `w:type` is `separator` or `continuationSeparator`, as written, whatever their
+ *   id (DOCX-19). Any other child of a root is skipped. Each such element is read as a story of its own: the fields it
+ *   leaves open end with it (FieldStack.reset), and so, for a note or a comment, does what its paragraphs hold in the
+ *   sink (a pending join, text boxes waiting for their anchor): one empty plain paragraph at its end places them, and
+ *   adds nothing else, so a note never runs into the next. The marks of notes and comments give no text (EXCLUDED).
+ * - Sections (DOCX-17): in a body, each `w:sectPr` of a paragraph's own `w:pPr`, wherever the paragraph is, and each
+ *   `w:sectPr` child of `w:body`, is a section, numbered from 0 in document order. The `w:headerReference` and
+ *   `w:footerReference` children of each are collected in `sections` (SectionRef), in document order, but for one
+ *   whose kind, type and `r:id` an earlier one has: it would read nothing new, as the earlier one names the same part
+ *   and comes first in reading order (by section, then type). So what is held is bounded by the distinct references,
+ *   not by how often they are written.
  * - Each `w:p` is a paragraph, written when it ends (`sink.paragraph`): a heading when `env.styles.headingLevel`
  *   gives its `w:pStyle` and `w:outlineLvl` a level (of each, the first one in the paragraph's own `w:pPr` that has
  *   a valid value); else a list item when `env.numbering.listKind` gives it a kind (see #listKind: the first
@@ -431,7 +487,10 @@ export class StoryReader implements XmlHandler {
   readonly #env: StoryEnv
   /** The number of open elements. */
   #depth = 0
-  /** The depth of the open element whose content is read (`w:body`); 0 when there is none. */
+  /**
+   * The depth of the open element that holds a story, whose content is read (`w:body`, the root of a header or footer,
+   * a note or a comment; see the class); 0 when there is none.
+   */
   #storyDepth = 0
   /** The depth of the outermost open element whose subtree is skipped; 0 when there is none. */
   #skipDepth = 0
@@ -485,6 +544,12 @@ export class StoryReader implements XmlHandler {
   #fields: FieldStack
   /** Whether the fields around the innermost open text box show text (the boxes around it, the story); true outside. */
   #around = true
+  /** The header and footer references of the body's sections (see sections). */
+  readonly #sections: SectionRef[] = []
+  /** The kind, type and `r:id` of each reference in #sections, as one key. */
+  readonly #references = new Set<string>()
+  /** The number of `w:sectPr` of the body begun so far: the open one is the last of them. */
+  #sectionCount = 0
 
   constructor(sink: WordprocSink, env: StoryEnv) {
     this.#sink = sink
@@ -494,16 +559,26 @@ export class StoryReader implements XmlHandler {
     this.#fields = new FieldStack(env.maxDepth, env.part)
   }
 
+  /**
+   * The header and footer references of the sections of the body read so far (see the class): the first of each kind,
+   * type and `r:id`, in document order. Empty for the other roots.
+   */
+  get sections(): readonly SectionRef[] {
+    return this.#sections
+  }
+
   start(name: XmlName, attrs: XmlAttrs): void {
     const depth = ++this.#depth
     if (this.#skipDepth !== 0) return
     const w = name.ns === NS.w
     if (depth === 1) {
       if (!w || name.local !== this.#env.root) throw unexpectedRoot(name, this.#env.part)
+      // The root of a header or footer holds its story.
+      if (this.#env.root === 'hdr' || this.#env.root === 'ftr') this.#storyDepth = depth
       return
     }
     if (this.#storyDepth === 0) {
-      if (depth === 2 && w && this.#env.root === 'document' && name.local === 'body') this.#storyDepth = depth
+      if (depth === 2 && w && this.#holdsStory(name.local, attrs)) this.#storyDepth = depth
       else this.#skipDepth = depth
       return
     }
@@ -666,6 +741,8 @@ export class StoryReader implements XmlHandler {
     else if (depth === this.#storyDepth) {
       this.#storyDepth = 0
       this.#fields.reset()
+      // A note or comment places what its paragraphs hold in the sink, and that paragraph adds nothing (see the class).
+      if (NOTES.has(this.#env.root)) this.#sink.paragraph('', PARAGRAPH)
     }
   }
 
@@ -673,6 +750,19 @@ export class StoryReader implements XmlHandler {
     if (this.#instrDepth !== 0 && this.#depth === this.#instrDepth) this.#fields.instruction(text)
     else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(text)
     else if (this.#math !== undefined && this.#skipDepth === 0) this.#math.text(text)
+  }
+
+  /**
+   * Whether a child `w:<local>` of the root (`attrs` its attributes) holds a story of the part: the `w:body` of a
+   * document, a note that is not a separator, a comment (see the class).
+   */
+  #holdsStory(local: string, attrs: XmlAttrs): boolean {
+    const root = this.#env.root
+    if (root === 'document') return local === 'body'
+    if (NOTES.get(root) !== local) return false
+    if (root === 'comments') return true
+    const type = attrs.get('type', NS.w)
+    return type === undefined || !SEPARATORS.has(type)
   }
 
   /** Whether text is written here: not in a `w:sdtContent` whose text is not read, and visible to the fields. */
@@ -1047,6 +1137,11 @@ export class StoryReader implements XmlHandler {
       this.#properties = 'grid'
     } else if (local === 'trPr' && row?.phase === 'open' && depth === row.depth + 1) this.#properties = 'row'
     else if (local === 'tcPr' && cell?.phase === 'open' && depth === cell.depth + 1) this.#properties = 'cell'
+    else if (local === 'sectPr' && depth === this.#storyDepth + 1 && this.#env.root === 'document') {
+      // A section of the body: its sectPr is a child of w:body.
+      this.#properties = 'section'
+      this.#sectionCount++
+    }
   }
 
   /** An element `level` levels inside (1: a child of) the open property container that is read. */
@@ -1056,6 +1151,8 @@ export class StoryReader implements XmlHandler {
     if (this.#properties === 'paragraph') {
       if (level === 1) this.#paragraphProperty(name, attrs)
       else if (level === 2) this.#paragraphInner(name, attrs)
+    } else if (this.#properties === 'section') {
+      if (level === 1) this.#reference(name, attrs)
     } else if (this.#properties === 'run') {
       if (level === 1) this.#runProperty(name, attrs)
     } else if (this.#properties === 'control') {
@@ -1081,18 +1178,42 @@ export class StoryReader implements XmlHandler {
     else if (name.local === 'framePr') paragraph.dropCap ??= attrs.get('dropCap', NS.w)
     else if (name.local === 'numPr') this.#inner = 'numbering'
     else if (name.local === 'rPr') this.#inner = 'mark'
+    else if (name.local === 'sectPr' && this.#env.root === 'document') {
+      // A section of the body, wherever the paragraph is.
+      this.#inner = 'section'
+      this.#sectionCount++
+    }
   }
 
   /**
-   * A child of the `w:numPr` or of the `w:rPr` (the mark) of the innermost open paragraph's own `w:pPr`. A `w:del` or
-   * `w:moveFrom` of the mark is an excluded subtree: start() sees it.
+   * A child of the `w:numPr`, of the `w:rPr` (the mark) or of the `w:sectPr` of the innermost open paragraph's own
+   * `w:pPr`. A `w:del` or `w:moveFrom` of the mark is an excluded subtree: start() sees it.
    */
   #paragraphInner(name: XmlName, attrs: XmlAttrs): void {
     if (name.ns !== NS.w) return
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
-    if (this.#inner === 'mark') readToggle(paragraph.mark, name.local, attrs.get('val', NS.w))
+    if (this.#inner === 'section') this.#reference(name, attrs)
+    else if (this.#inner === 'mark') readToggle(paragraph.mark, name.local, attrs.get('val', NS.w))
     else if (name.local === 'numId') paragraph.numId ??= attrs.get('val', NS.w)
     else if (name.local === 'ilvl') paragraph.ilvl ??= numberingLevel(attrs.get('val', NS.w))
+  }
+
+  /**
+   * A child `name` of the open `w:sectPr` of the body: a header or footer reference of its section is collected, unless
+   * an earlier one has its kind, type and `r:id` (see the class).
+   */
+  #reference(name: XmlName, attrs: XmlAttrs): void {
+    if (name.ns !== NS.w) return
+    const kind = name.local === 'headerReference' ? 'header' : name.local === 'footerReference' ? 'footer' : undefined
+    if (kind === undefined) return
+    const type = REFERENCE_TYPES.get(attrs.get('type', NS.w) ?? 'default') ?? 'default'
+    // Held after the part is read: detached (decision 26), so neither it nor its key keeps a larger string alive.
+    const relId = detach(attrs.get('id', NS.r) ?? '')
+    // The kind and the type hold no space: the key is unambiguous.
+    const key = `${kind} ${type} ${relId}`
+    if (this.#references.has(key)) return
+    this.#references.add(key)
+    this.#sections.push({ kind, type, relId, section: this.#sectionCount - 1 })
   }
 
   /** A child of the innermost open run's own `w:rPr`. */

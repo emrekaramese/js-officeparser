@@ -175,10 +175,8 @@ interface FlatTable {
 type Table = GridTable | FlatTable
 type Frame = Flow | Table
 
-/** What a header or footer story needs to be taken back when it repeats (see endStory). */
+/** What a header or footer story needs to be compared with the earlier ones of its part (see endStory). */
 interface Repeats {
-  /** Where the story starts in the output. */
-  readonly mark: BuilderMark
   /** The normalized texts of the blocks the story added, in order. */
   readonly texts: string[]
   /** The texts of the earlier stories of the same part that were kept. */
@@ -187,6 +185,10 @@ interface Repeats {
 
 interface Story {
   readonly part: StoryPart
+  /** Where the story starts in the output: a repeated header or footer, or an abandoned story, goes back to it. */
+  readonly mark: BuilderMark
+  /** For a body story, the heading stack as it began (an abandoned story leaves it so); undefined for the others. */
+  readonly headings: readonly Heading[] | undefined
   /** Set for a header or footer story; undefined for the others. */
   readonly repeats: Repeats | undefined
 }
@@ -247,11 +249,12 @@ interface Heading {
  * - A header or footer story whose text (its normalized block texts, tables included, joined with '\n\n') equals that
  *   of an earlier kept story of the same part is taken back (ResultBuilder.mark/rollback), its hidden counts included.
  *   An empty story is never taken back: it adds no block, and its hidden counts stay.
+ * - A story can be abandoned instead of ended (abortStory): it is taken back whole, as if it had never begun.
  *
- * Once the output has stopped, every call throws StopReading; the reader does not catch it. A call made outside a
- * story, beginStory() inside one, or a table or text box call out of order (a row outside a table, endCell() with no
- * open cell, a paragraph in a table outside its cells, endStory() inside a table or box...) throws a plain Error (a
- * programming error).
+ * Once the output has stopped, every call but abortStory() throws StopReading; the reader does not catch it. A call
+ * made outside a story, beginStory() inside one, or a table or text box call out of order (a row outside a table,
+ * endCell() with no open cell, a paragraph in a table outside its cells, endStory() inside a table or box...) throws a
+ * plain Error (a programming error).
  */
 export class WordprocBuilder {
   readonly #out: ResultBuilder
@@ -279,8 +282,10 @@ export class WordprocBuilder {
     if (this.#story !== undefined)
       throw new Error('beginStory() was called while a story is open: call endStory() first')
     const seen = part === 'header' ? this.#headers : part === 'footer' ? this.#footers : undefined
-    const repeats = seen === undefined ? undefined : { mark: this.#out.mark(), texts: [], seen }
-    this.#story = { part, repeats }
+    const repeats = seen === undefined ? undefined : { texts: [], seen }
+    // The stack holds at most 9 headings, levels 1 to 9 increasing: a copy is cheap.
+    const headings = part === 'body' ? this.#headings.slice() : undefined
+    this.#story = { part, mark: this.#out.mark(), headings, repeats }
     this.#frames.push({ type: 'story', waiting: [], waitingCount: 0, ...flowState() })
   }
 
@@ -289,7 +294,7 @@ export class WordprocBuilder {
    * taken back (ResultBuilder.mark/rollback).
    */
   endStory(): void {
-    const { repeats } = this.#open('endStory')
+    const { mark, repeats } = this.#open('endStory')
     if (this.#frames.length !== 1) this.#outOfOrder('endStory', 'every table and text box of the story closed')
     this.#end(this.#frames[0] as StoryFlow)
     this.#frames.length = 0
@@ -297,8 +302,27 @@ export class WordprocBuilder {
     if (repeats === undefined || repeats.texts.length === 0) return
     // Normalized texts are flat strings that own their memory, and so is their join: nothing to detach.
     const text = repeats.texts.join('\n\n')
-    if (repeats.seen.has(text)) this.#out.rollback(repeats.mark)
+    if (repeats.seen.has(text)) this.#out.rollback(mark)
     else repeats.seen.add(text)
+  }
+
+  /**
+   * Abandons the open story, as if it had never begun: what it added is taken back (ResultBuilder.mark/rollback, its
+   * hidden counts included), what it holds is dropped (a pending join, the text boxes waiting for their anchor, its
+   * open tables, cells and boxes), and a body story's heading stack is as the story found it. A header or footer story
+   * is neither compared with the earlier ones of its part nor kept for the later ones (see endStory).
+   *
+   * For a reader whose part breaks mid-parse, wherever it is (DOCX: a side part that is skipped, see readSecondary):
+   * endStory() there would add what the story holds, and throws inside a table or box. Unlike the other methods it
+   * does not throw StopReading once the output has stopped; outside a story it throws a plain Error.
+   */
+  abortStory(): void {
+    const story = this.#story
+    if (story === undefined) throw new Error('abortStory() needs an open story: call beginStory() first')
+    this.#frames.length = 0
+    this.#story = undefined
+    if (story.headings !== undefined) this.#headings.splice(0, this.#headings.length, ...story.headings)
+    this.#out.rollback(story.mark)
   }
 
   /**

@@ -1,0 +1,414 @@
+import type { ExtractOptions, ExtractSuccess } from '../../../src/api/types.ts'
+import { Numbering } from '../../../src/formats/docx/numbering.ts'
+import { type SectionRef, StoryReader } from '../../../src/formats/docx/story.ts'
+import { StyleSheet } from '../../../src/formats/docx/styles.ts'
+import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
+import { parseXml } from '../../../src/xml/parse.ts'
+import { asSuccess, ctx, enc } from '../../helpers/common.ts'
+import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
+import { dataModelXml, SMARTART_REL_ID } from '../../helpers/pptx.ts'
+import { readDocument } from '../../helpers/read.ts'
+
+const read = async (spec: DocxSpec, opts?: ExtractOptions) => asSuccess(await readDocument(spec, opts))
+
+const note = (id: string, text: string, type?: string) =>
+  `<w:footnote${type === undefined ? '' : ` w:type="${type}"`} w:id="${id}"><w:p><w:r><w:footnoteRef/></w:r>${w.r(text)}</w:p></w:footnote>`
+const sect = (refs: string) => `<w:sectPr>${refs}</w:sectPr>`
+const ref = (kind: 'header' | 'footer', type: string, id: string) =>
+  `<w:${kind}Reference w:type="${type}" r:id="${id}"/>`
+const parts = (r: ExtractSuccess) => r.blocks.map((b) => `${b.source.part}:${b.text}`)
+const FULL: DocxSpec = {
+  body:
+    w.p(`${w.r('Gövde')}<w:r><w:footnoteReference w:id="1"/></w:r>`) +
+    sect(ref('header', 'default', 'rIdH1') + ref('footer', 'default', 'rIdF1')),
+  footnotes: note('-1', '', 'separator') + note('0', '', 'continuationSeparator') + note('1', 'Dipnot'),
+  endnotes: '<w:endnote w:id="1"><w:p><w:r><w:t>Sonnot</w:t></w:r></w:p></w:endnote>',
+  comments:
+    '<w:comment w:id="0" w:author="A"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t>Yorum</w:t></w:r></w:p></w:comment>',
+  headers: { rIdH1: w.para('Üst') },
+  footers: { rIdF1: w.para('Alt') },
+}
+
+/** The namespace declaration of the parts these tests write by hand. */
+const NS_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+/** A hidden paragraph mark: the paragraph joins the next one. */
+const HIDDEN_MARK = '<w:rPr><w:vanish/></w:rPr>'
+
+it('adds the other stories after the body in a fixed order (DOCX-16, DOCX-35)', async () => {
+  expect(parts(await read(FULL, { include: { comments: true } }))).toEqual([
+    'body:Gövde',
+    'footnote:Dipnot',
+    'endnote:Sonnot',
+    'comment:Yorum',
+    'header:Üst',
+    'footer:Alt',
+  ])
+  expect((await read(FULL, { include: { comments: true } })).blocks.every((b) => b.path.length === 0)).toBe(true)
+})
+it('follows include: comments are off by default; footnotes and headersFooters turn parts off', async () => {
+  expect(parts(await read(FULL))).toEqual([
+    'body:Gövde',
+    'footnote:Dipnot',
+    'endnote:Sonnot',
+    'header:Üst',
+    'footer:Alt',
+  ])
+  expect(parts(await read(FULL, { include: { footnotes: false, headersFooters: false } }))).toEqual(['body:Gövde'])
+  const hidden = await read({
+    ...FULL,
+    comments: `<w:comment w:id="0" w:author="A">${w.p(w.r('gizli', '<w:vanish/>'))}</w:comment>`,
+  })
+  expect(hidden.hidden.paragraphs).toBe(0)
+})
+it('knows separators by w:type, not by id (DOCX-19)', async () => {
+  const r = await read({
+    body: w.para('x'),
+    footnotes:
+      note('0', 'Kimliği sıfır') + note('5', 'ayraç', 'separator') + note('6', 'devam', 'continuationSeparator'),
+  })
+  expect(parts(r)).toEqual(['body:x', 'footnote:Kimliği sıfır'])
+})
+it('reads headers and footers by section, first → default → even, each part once, repeats dropped (DOCX-17, DOCX-18)', async () => {
+  const body =
+    w.p(
+      w.r('Bölüm 1'),
+      sect(
+        ref('header', 'even', 'rIdHE') +
+          ref('header', 'default', 'rIdHD') +
+          ref('header', 'first', 'rIdHF') +
+          ref('footer', 'default', 'rIdFD'),
+      ),
+    ) +
+    w.para('Bölüm 2') +
+    sect(ref('header', 'default', 'rIdHD') + ref('header', 'first', 'rIdH2') + ref('footer', 'default', 'rIdF2'))
+  const r = await read({
+    body,
+    headers: { rIdHE: w.para('Çift'), rIdHD: w.para('Varsayılan'), rIdHF: w.para('İlk'), rIdH2: w.para('Varsayılan') },
+    footers: { rIdFD: w.para('Sayfa'), rIdF2: w.para('Varsayılan') },
+  })
+  expect(parts(r)).toEqual([
+    'body:Bölüm 1',
+    'body:Bölüm 2',
+    'header:İlk',
+    'header:Varsayılan',
+    'header:Çift',
+    'footer:Sayfa',
+    'footer:Varsayılan',
+  ])
+})
+it('a header reference without w:type, or with an unknown one, counts as default', async () => {
+  const body =
+    w.para('x') +
+    sect(
+      '<w:headerReference r:id="rIdA"/><w:headerReference w:type="first" r:id="rIdB"/><w:headerReference w:type="tuhaf" r:id="rIdC"/>',
+    )
+  const r = await read({ body, headers: { rIdA: w.para('Türsüz'), rIdB: w.para('İlk'), rIdC: w.para('Bilinmeyen') } })
+  expect(parts(r)).toEqual(['body:x', 'header:İlk', 'header:Türsüz', 'header:Bilinmeyen'])
+})
+it('a glossary document (building blocks, AutoText) is never read', async () => {
+  const glossary = `<w:glossaryDocument xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docParts><w:docPart><w:docPartBody>${w.para('AutoText')}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>`
+  const r = await read({
+    body: w.para('Gövde'),
+    mainType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml',
+    rels: [{ id: 'rIdG', type: DOCX_REL.glossaryDocument, target: 'glossary/document.xml' }],
+    parts: { 'word/glossary/document.xml': glossary },
+    overrides: {
+      'word/glossary/document.xml':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml',
+    },
+  })
+  expect([r.text, r.warnings]).toEqual(['Gövde', []])
+})
+it('a field left open in the body does not hide the notes', async () => {
+  const open = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF x </w:instrText></w:r>'
+  expect(parts(await read({ body: w.para('önce') + w.p(open), footnotes: note('1', 'Dipnot') }))).toEqual([
+    'body:önce',
+    'footnote:Dipnot',
+  ])
+})
+it('skips a header it cannot find or read; the rest is read (DOCX-39)', async () => {
+  const body =
+    w.para('x') +
+    sect(
+      ref('header', 'default', 'rIdYok') +
+        ref('header', 'first', 'rIdDis') +
+        ref('header', 'even', 'rIdBozuk') +
+        ref('footer', 'default', 'rIdF'),
+    )
+  const r = await readDocument({
+    body,
+    headers: { rIdBozuk: w.para('yarım') },
+    footers: { rIdF: w.para('Alt') },
+    parts: {
+      'word/header-rIdBozuk.xml': '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>',
+    },
+    rels: [{ id: 'rIdDis', type: DOCX_REL.header, target: 'https://example.com/h.xml', external: true }],
+  })
+  expect(r).toMatchObject({ status: 'partial', text: 'x\n\nAlt' })
+  expect(asSuccess(r).warnings.map((x) => [x.code, x.part])).toEqual([
+    ['PART_SKIPPED', 'word/_rels/document.xml.rels'],
+    ['PART_SKIPPED', 'word/header-rIdBozuk.xml'],
+  ])
+})
+it('a footnotes part with another root element is skipped', async () => {
+  const r = await readDocument({
+    body: w.para('x'),
+    footnotes: '',
+    parts: {
+      'word/footnotes.xml': '<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+    },
+  })
+  expect(r).toMatchObject({
+    status: 'partial',
+    warnings: [
+      {
+        code: 'PART_SKIPPED',
+        part: 'word/footnotes.xml',
+        message: 'The part could not be read and was skipped: Unexpected root element <w:endnotes>',
+      },
+    ],
+  })
+})
+
+describe('side parts that break and fields left open', () => {
+  it('abandons a header part that breaks mid-table or mid-text-box: PART_SKIPPED, none of its blocks or counts, the later stories read', async () => {
+    // Malformed where a table cell, and where a text box, is open: the header that breaks first has the text of the
+    // header that comes last, so a broken story that counted as kept would drop that one as a repeat.
+    const midTable = `<w:hdr ${NS_W}>${w.para('Aynı')}<w:tbl><w:tr><w:tc>${w.para('hücre')}</w:tr></w:tbl></w:hdr>`
+    const midBox =
+      `<w:hdr ${NS_W}>${w.p(w.r('gizli', '<w:vanish/>'))}${w.para('bekleyen', HIDDEN_MARK)}` +
+      `<w:p>${w.r('çapa')}<w:r><w:txbxContent>${w.para('kutu')}</w:r></w:p></w:hdr>`
+    const r = await read({
+      body:
+        w.para('x') +
+        sect(
+          ref('header', 'first', 'rIdT') +
+            ref('header', 'default', 'rIdK') +
+            ref('header', 'even', 'rIdA') +
+            ref('footer', 'default', 'rIdF'),
+        ),
+      footnotes: note('1', 'Dipnot'),
+      headers: { rIdT: '', rIdK: '', rIdA: w.para('Aynı') },
+      footers: { rIdF: w.para('Alt') },
+      parts: { 'word/header-rIdT.xml': midTable, 'word/header-rIdK.xml': midBox },
+    })
+    expect(parts(r)).toEqual(['body:x', 'footnote:Dipnot', 'header:Aynı', 'footer:Alt'])
+    expect(r.warnings.map((x) => [x.code, x.part])).toEqual([
+      ['PART_SKIPPED', 'word/header-rIdT.xml'],
+      ['PART_SKIPPED', 'word/header-rIdK.xml'],
+    ])
+    expect([r.status, r.hidden.paragraphs]).toEqual(['partial', 0])
+  })
+  it('a field left open in a note or a header hides nothing of the next note or story', async () => {
+    const open = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF x </w:instrText></w:r>'
+    const r = await read({
+      body: w.para('x') + sect(ref('header', 'default', 'rIdH1') + ref('footer', 'default', 'rIdF1')),
+      footnotes: `<w:footnote w:id="1"><w:p>${open}</w:p>${w.para('aynı notta gizli')}</w:footnote>${note('2', 'İkinci')}`,
+      headers: { rIdH1: w.p(open) + w.para('aynı üst bilgide gizli') },
+      footers: { rIdF1: w.para('Alt') },
+    })
+    expect(parts(r)).toEqual(['body:x', 'footnote:İkinci', 'footer:Alt'])
+  })
+  it('a note ends what its paragraphs hold: a hidden mark joins within a note, never into the next note', async () => {
+    const r = await read({
+      body: w.para('x'),
+      footnotes:
+        `<w:footnote w:id="1">${w.para('Bir', HIDDEN_MARK)}${w.para('leşik')}${w.para('son', HIDDEN_MARK)}</w:footnote>` +
+        note('2', 'İki'),
+    })
+    expect(parts(r)).toEqual(['body:x', 'footnote:Birleşik', 'footnote:son', 'footnote:İki'])
+    const comments = await read(
+      {
+        body: w.para('x'),
+        comments: `<w:comment w:id="0">${w.para('Yorum', HIDDEN_MARK)}</w:comment><w:comment w:id="1">${w.para('öteki')}</w:comment>`,
+      },
+      { include: { comments: true } },
+    )
+    expect(parts(comments)).toEqual(['body:x', 'comment:Yorum', 'comment:öteki'])
+  })
+})
+
+describe('relationships and parts', () => {
+  it('reads every notes relationship in relationship order; a part read already is not read again, without a warning', async () => {
+    const r = await read({
+      body: w.para('x') + sect(ref('header', 'default', 'rIdMain') + ref('header', 'first', 'rIdNotes')),
+      footnotes: note('1', 'Bir'),
+      rels: [
+        { id: 'rIdF2', type: DOCX_REL.footnotes, target: 'notes2.xml' },
+        // Another spelling of word/footnotes.xml, a footnotes part as endnotes, the main part and a notes part as headers.
+        { id: 'rIdF3', type: DOCX_REL.footnotes, target: '/WORD/Footnotes.xml' },
+        { id: 'rIdE', type: DOCX_REL.endnotes, target: 'notes2.xml' },
+        { id: 'rIdMain', type: DOCX_REL.header, target: 'document.xml' },
+        { id: 'rIdNotes', type: DOCX_REL.header, target: 'footnotes.xml' },
+      ],
+      parts: { 'word/notes2.xml': `<w:footnotes ${NS_W}>${note('1', 'İki')}</w:footnotes>` },
+    })
+    expect(parts(r)).toEqual(['body:x', 'footnote:Bir', 'footnote:İki'])
+    expect(r.warnings).toEqual([])
+  })
+  it('w:titlePg and w:evenAndOddHeaders do not change what is read', async () => {
+    const r = await read({
+      body:
+        w.para('x') + sect(`${ref('header', 'even', 'rIdE')}${ref('header', 'first', 'rIdF')}<w:titlePg w:val="0"/>`),
+      headers: { rIdE: w.para('Çift'), rIdF: w.para('İlk') },
+      parts: { 'word/settings.xml': `<w:settings ${NS_W}><w:evenAndOddHeaders w:val="false"/></w:settings>` },
+    })
+    expect(parts(r)).toEqual(['body:x', 'header:İlk', 'header:Çift'])
+  })
+  it('a header or footer reference without a relationship id is skipped on the main part’s relationships', async () => {
+    const r = await read({
+      body:
+        w.p(w.r('x'), sect('<w:headerReference w:type="default"/><w:footerReference w:type="first" r:id=""/>')) +
+        sect(ref('footer', 'default', 'rIdF')),
+      footers: { rIdF: w.para('Alt') },
+    })
+    expect(parts(r)).toEqual(['body:x', 'footer:Alt'])
+    expect(r.warnings).toEqual([
+      {
+        code: 'PART_SKIPPED',
+        part: 'word/_rels/document.xml.rels',
+        message: 'The part could not be read and was skipped: A header reference has no relationship id',
+      },
+    ])
+  })
+  it('the main part’s relationships are read once: when they cannot be read, one warning, and only the body is read', async () => {
+    const r = await read({
+      body: w.para('x') + sect(ref('header', 'default', 'rIdH1')),
+      footnotes: note('1', 'Dipnot'),
+      headers: { rIdH1: w.para('Üst') },
+      parts: { 'word/_rels/document.xml.rels': '<Relationships' },
+    })
+    expect([parts(r), r.warnings.map((x) => [x.code, x.part])]).toEqual([
+      ['body:x'],
+      [['PART_SKIPPED', 'word/_rels/document.xml.rels']],
+    ])
+  })
+  it('reads the SmartArt of a story part through that part’s own relationships; a diagram read already plays once', async () => {
+    const frame = (dm: string) =>
+      `<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="${dm}"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+    const rels = (id: string, target: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="${id}" Type="${DOCX_REL.diagramData}" Target="${target}"/></Relationships>`
+    const r = await read({
+      // The body knows no rIdD: the header's relationship is the header's.
+      body:
+        w.p(w.r('Gövde') + frame(SMARTART_REL_ID.dm) + frame('rIdD')) +
+        sect(ref('header', 'default', 'rIdH1') + ref('header', 'first', 'rIdH2')),
+      smartArt: { data: [{ type: 'doc' }, { text: 'Gövde şeması' }], cxn: [{ src: 0, dest: 1 }] },
+      headers: { rIdH1: w.p(w.r('Üst') + frame('rIdD')), rIdH2: w.p(w.r('İlk') + frame('rIdS')) },
+      parts: {
+        'word/_rels/header-rIdH1.xml.rels': rels('rIdD', 'diagrams/hdata.xml'),
+        'word/diagrams/hdata.xml': dataModelXml({
+          data: [{ type: 'doc' }, { text: 'Üst şeması' }],
+          cxn: [{ src: 0, dest: 1 }],
+        }),
+        // The body's diagram, read for the body already.
+        'word/_rels/header-rIdH2.xml.rels': rels('rIdS', 'diagrams/data1.xml'),
+      },
+    })
+    expect(parts(r)).toEqual(['body:Gövde', 'body:Gövde şeması', 'header:İlk', 'header:Üst', 'header:Üst şeması'])
+    expect(r.warnings).toEqual([])
+    const broken = await read({
+      body: w.para('x') + sect(ref('header', 'default', 'rIdH1')),
+      headers: { rIdH1: w.para('Üst') },
+      parts: { 'word/_rels/header-rIdH1.xml.rels': '<Relationships' },
+    })
+    expect([parts(broken), broken.warnings.map((x) => [x.code, x.part])]).toEqual([
+      ['body:x', 'header:Üst'],
+      [['PART_SKIPPED', 'word/_rels/header-rIdH1.xml.rels']],
+    ])
+  })
+  it('the references of notes and comments give no text, whatever they hold', async () => {
+    const r = await read(
+      {
+        body: w.p(
+          w.r('a') +
+            '<w:r><w:footnoteReference w:id="1"><w:t>1</w:t></w:footnoteReference></w:r>' +
+            '<w:r><w:endnoteReference w:id="1"><w:t>i</w:t></w:endnoteReference></w:r>' +
+            '<w:r><w:commentReference w:id="0"><w:t>[A]</w:t></w:commentReference></w:r>' +
+            w.r('b'),
+        ),
+        footnotes:
+          '<w:footnote w:id="1"><w:p><w:r><w:footnoteRef><w:t>1</w:t></w:footnoteRef><w:separator><w:t>-</w:t></w:separator>' +
+          '<w:continuationSeparator><w:t>=</w:t></w:continuationSeparator><w:t>Not</w:t></w:r></w:p></w:footnote>',
+        endnotes:
+          '<w:endnote w:id="1"><w:p><w:r><w:endnoteRef><w:t>i</w:t></w:endnoteRef><w:t>Son</w:t></w:r></w:p></w:endnote>',
+        comments:
+          '<w:comment w:id="0"><w:p><w:r><w:annotationRef><w:t>[A]</w:t></w:annotationRef><w:t>Yorum</w:t></w:r></w:p></w:comment>',
+      },
+      { include: { comments: true } },
+    )
+    expect(parts(r)).toEqual(['body:ab', 'footnote:Not', 'endnote:Son', 'comment:Yorum'])
+  })
+})
+
+describe('StoryReader.sections', () => {
+  const ignore = () => {}
+  const sink: WordprocSink = {
+    paragraph: ignore,
+    beginTable: ignore,
+    beginRow: ignore,
+    beginCell: ignore,
+    coveredCell: ignore,
+    skipCells: ignore,
+    endCell: ignore,
+    endRow: ignore,
+    endTable: ignore,
+    beginTextBox: ignore,
+    endTextBox: ignore,
+  }
+  const sections = async (xml: string, root: 'document' | 'hdr' = 'document'): Promise<readonly SectionRef[]> => {
+    const env = {
+      part: 'word/document.xml',
+      root,
+      maxChars: 1000,
+      maxDepth: 32,
+      styles: StyleSheet.EMPTY,
+      numbering: Numbering.EMPTY,
+      includeHidden: false,
+      smartArt: new Map(),
+      warn: ignore,
+    } as const
+    const reader = new StoryReader(sink, env)
+    async function* one() {
+      yield enc(xml)
+    }
+    await parseXml(one(), reader, ctx(), 'word/document.xml')
+    return reader.sections
+  }
+  const doc = (body: string) => docxFiles({ body })['word/document.xml'] as string
+
+  it('collects the references of every section of the body, in order: paragraph ones, the body’s own', async () => {
+    const body =
+      w.p(
+        w.r('a'),
+        sect(`${ref('header', 'even', 'rId1')}<w:headerReference r:id="rId2"/>${ref('footer', 'x', 'rId3')}`),
+      ) +
+      // A paragraph's own sectPr is a section wherever the paragraph is; a reference outside a sectPr is none.
+      w.tbl(w.tr(w.tc(w.p('', sect(ref('header', 'first', 'rId4'))))), 1) +
+      w.p('', `<w:rPr/>${ref('header', 'default', 'rIdNo')}`) +
+      sect(`${ref('header', 'default', 'rId5')}<w:footerReference w:type="even"/>`)
+    expect(await sections(doc(body))).toEqual([
+      { kind: 'header', type: 'even', relId: 'rId1', section: 0 },
+      { kind: 'header', type: 'default', relId: 'rId2', section: 0 },
+      { kind: 'footer', type: 'default', relId: 'rId3', section: 0 },
+      { kind: 'header', type: 'first', relId: 'rId4', section: 1 },
+      { kind: 'header', type: 'default', relId: 'rId5', section: 2 },
+      { kind: 'footer', type: 'even', relId: '', section: 2 },
+    ])
+  })
+  it('keeps the first reference of each kind, type and relationship id: a later one reads nothing new', async () => {
+    const one = ref('header', 'default', 'rIdH') + ref('header', 'first', 'rIdH')
+    const body = `${w.p('', sect(one + one))}${w.p('', sect(one + ref('footer', 'default', 'rIdH')))}`.repeat(500)
+    expect(await sections(doc(body))).toEqual([
+      { kind: 'header', type: 'default', relId: 'rIdH', section: 0 },
+      { kind: 'header', type: 'first', relId: 'rIdH', section: 0 },
+      { kind: 'footer', type: 'default', relId: 'rIdH', section: 1 },
+    ])
+  })
+  it('has no sections outside a document body', async () => {
+    const hdr = docxFiles({ body: '', headers: { rIdH: w.p('', sect(ref('header', 'default', 'rIdX'))) } })[
+      'word/header-rIdH.xml'
+    ] as string
+    expect(await sections(hdr, 'hdr')).toEqual([])
+  })
+})

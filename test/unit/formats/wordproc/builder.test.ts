@@ -147,6 +147,73 @@ it('throws a plain Error when beginStory() is called while a story is open', () 
     )
   })
 })
+it('abortStory() abandons the open story: its blocks and hidden counts, its pending join, open tables and boxes', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('Bölüm', H(1))
+    wb.endStory()
+    // In a text box, with a join pending at the story level.
+    wb.beginStory('header')
+    wb.paragraph('Aynı', P, { hidden: true })
+    wb.paragraph('çapa', P, { joinNext: true })
+    wb.beginTextBox()
+    wb.paragraph('kutu', P)
+    wb.abortStory()
+    // In a cell of a nested table, in a text box of a story-level table.
+    wb.beginStory('footer')
+    wb.paragraph('önce', P)
+    wb.beginTable(1)
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTextBox()
+    wb.beginTable()
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('hücre', P, { hidden: true })
+    wb.abortStory()
+    // An abandoned header is not a repeat of a later one, nor of an earlier one.
+    wb.beginStory('header')
+    wb.paragraph('Aynı', P)
+    wb.endStory()
+    // An abandoned body story leaves the heading stack as it found it.
+    wb.beginStory('body')
+    wb.paragraph('Yeni', H(1))
+    wb.paragraph('Alt', H(2))
+    wb.abortStory()
+    wb.beginStory('body')
+    wb.paragraph('x', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.source.part, b.text, b.path])).toEqual([
+    ['body', 'Bölüm', []],
+    ['header', 'Aynı', []],
+    ['body', 'x', ['Bölüm']],
+  ])
+  expect([r.hidden.paragraphs, r.status, r.warnings]).toEqual([0, 'ok', []])
+})
+it('abortStory() closes the story; outside one it throws a plain Error; once the output has stopped it still works', () => {
+  build((wb) => {
+    expect(() => wb.abortStory()).toThrow('abortStory() needs an open story: call beginStory() first')
+    wb.beginStory('footnote')
+    wb.abortStory()
+    expect(() => wb.endStory()).toThrow('endStory() needs an open story: call beginStory() first')
+    expect(() => wb.abortStory()).toThrow('abortStory() needs an open story: call beginStory() first')
+  })
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.paragraph('a', P)
+      wb.endStory()
+      wb.beginStory('footnote')
+      wb.paragraph('b', P)
+      expect(() => wb.paragraph('c', P)).toThrow(StopReading)
+      wb.abortStory()
+      expect(() => wb.beginStory('footnote')).toThrow(StopReading)
+    },
+    { limits: { maxBlocks: 2 } },
+  )
+  expect([r.text, r.status, r.warnings.map((x) => x.code)]).toEqual(['a', 'partial', ['OUTPUT_TRUNCATED']])
+})
 it('adds a pending join as it is when the story ends', () => {
   const r = build((wb) => {
     wb.beginStory('body')
