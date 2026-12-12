@@ -21,7 +21,8 @@ interface Reading {
   readonly sink: WordprocBuilder
   /**
    * The keys (see partKey) of the parts read so far: the main part, the story parts and the diagram parts. Each is
-   * read once (spec §8.3, §9), whatever relationship names it again.
+   * read once (spec §8.3, §9), whatever relationship names it again. A diagram part the archive lacks, along with its
+   * rels part, is not held, as no attempt reads it (see claim); a story part is held all the same (readStoryPart).
    */
   readonly seen: Set<string>
   /** What the recordings of the document's altChunks may hold, all of them together (see readChunks). */

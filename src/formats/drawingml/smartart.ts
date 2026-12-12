@@ -1,7 +1,6 @@
-import { type PartOutput, readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { claim, type PartOutput, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import type { Scheduler } from '../../core/scheduler'
 import type { OpcPackage } from '../../opc/package'
-import { partKey } from '../../opc/part-name'
 import type { Relationship } from '../../opc/rels'
 import { normalizeText } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
@@ -41,10 +40,12 @@ const AFTER_STOP = true
  *   PART_SKIPPED and the text comes from the data model: none of the drawing's text is used. Other errors (limits,
  *   aborts) are passed on.
  * - Each part is read once (spec §9). `seen` holds the keys (see partKey) of the parts read so far: a data part in it
- *   gives [], a drawing part in it is not read again (the data model is read instead), and the parts read are added.
- *   With `probed`, the read is a probe: its text will not be output, it only tells whether there is any (spec §8.6).
- *   A probe treats the parts in `seen` or in `probed` as read and adds the parts it reads to `probed` only, so a later
- *   read whose text is output still reads them.
+ *   gives [], a drawing part in it is not read again (the data model is read instead), and the parts read are added
+ *   (see claim: not a part the archive lacks along with its rels part, which no attempt can read, so each attempt at
+ *   it gives [] and its one warning, given at the first, is not repeated). With `probed`, the read is a probe: its
+ *   text will not be output, it only tells whether there is any (spec §8.6). A probe treats the parts in `seen` or in
+ *   `probed` as read and adds the parts it reads to `probed` only, so a later read whose text is output still reads
+ *   them.
  */
 export async function readSmartArt(
   pkg: OpcPackage,
@@ -57,7 +58,7 @@ export async function readSmartArt(
   // Rels.EMPTY, where no Id is found, when the host part has no rels part or it cannot be read.
   const rels = await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)
   const data = followed(rels.get(dataRelId), 'diagramData')
-  if (data === undefined || !claim(data.target, seen, probed)) return []
+  if (data === undefined || !claim(pkg, data.target, seen, probed)) return []
   const maxChars = pkg.ctx.limits.maxOutputChars
   const model = new DataModelReader(data.target, maxChars)
   if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
@@ -65,7 +66,7 @@ export async function readSmartArt(
   const drawingRelId = model.drawingRelId
   const drawing = drawingRelId === undefined ? undefined : followed(rels.get(drawingRelId), 'diagramDrawing')
   // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
-  if (drawing !== undefined && pkg.has(drawing.target) && claim(drawing.target, seen, probed)) {
+  if (drawing !== undefined && pkg.has(drawing.target) && claim(pkg, drawing.target, seen, probed)) {
     const reader = new DrawingReader(drawing.target, maxChars)
     // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
     if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
@@ -77,17 +78,6 @@ export async function readSmartArt(
 /** `rel` when it is of `kind` (it is internal: Rels.get finds only the relationships followed); undefined otherwise. */
 function followed(rel: Relationship | undefined, kind: Relationship['kind']): Relationship | undefined {
   return rel?.kind === kind ? rel : undefined
-}
-
-/**
- * Whether the part `name` is still to be read: when it is, it is claimed (in `probed` for a probe, else in `seen`).
- * See readSmartArt.
- */
-function claim(name: string, seen: Set<string>, probed: Set<string> | undefined): boolean {
-  const key = partKey(name)
-  if (seen.has(key) || probed?.has(key) === true) return false
-  ;(probed ?? seen).add(key)
-  return true
 }
 
 /**

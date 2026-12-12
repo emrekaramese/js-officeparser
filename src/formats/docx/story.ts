@@ -10,6 +10,7 @@ import { lastSegment, unsupportedKind } from '../drawingml/graphic'
 import { OmmlLinearizer } from '../omml'
 import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
 import type { ChunkContent } from './altchunk'
+import type { Diagrams } from './diagrams'
 import { checkBoxText, FieldStack } from './fields'
 import type { ListKind, Numbering } from './numbering'
 import {
@@ -51,10 +52,10 @@ export interface StoryEnv {
    */
   readonly sectionKind: (id: string) => 'header' | 'footer' | undefined
   /**
-   * The texts of the part's SmartArt diagrams, read before the part (readSmartArt), by the Id of the part's
+   * The texts of the part's SmartArt diagrams, read before the part (readDiagrams), by the Id of the part's
    * `diagramData` relationship: what a `dgm:relIds@r:dm` naming it plays as a text box.
    */
-  readonly smartArt: ReadonlyMap<string, readonly string[]>
+  readonly smartArt: Diagrams
   /** Reports content of the part that is not extracted: one UNSUPPORTED_CONTENT per part and kind, counted. */
   readonly warn: (kind: WarningKind) => void
   /**

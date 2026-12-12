@@ -1,7 +1,7 @@
 import { DocError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import type { Converter, ExtractResult } from '../../../src/api/types.ts'
-import { readRelsOrSkip, readSecondary } from '../../../src/core/part-policy.ts'
+import { claim, readRelsOrSkip, readSecondary } from '../../../src/core/part-policy.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import {
   type FormatReader,
@@ -261,6 +261,29 @@ it('readRelsOrSkip turns an unreadable rels part into Rels.EMPTY and one PART_SK
     code: 'LIMIT_EXCEEDED',
     limit: 'maxXmlDepth',
   })
+})
+it('claim holds a part only when the archive has it or its rels part: a part with neither is attempted each time', async () => {
+  const c = ctx()
+  const bytes = buildPptx({ slides: [{ shapes: '' }], extra: { 'ppt/slides/_rels/slide7.xml.rels': '<x/>' } })
+  const pkg = await openPackage(await readZip(await toSource(bytes, 1e9), c), c)
+  const seen = new Set<string>()
+  // In the archive: held, whatever the spelling it is named by again.
+  expect([claim(pkg, 'ppt/slides/slide1.xml', seen), claim(pkg, '/PPT/Slides/Slide1.XML', seen)]).toEqual([true, false])
+  // Missing, but its rels part is in the archive (reading it may read them): held as well.
+  expect([claim(pkg, 'ppt/slides/slide7.xml', seen), claim(pkg, 'ppt/slides/slide7.xml', seen)]).toEqual([true, false])
+  // Neither: no attempt can read it, so none is held, and each attempt fails alike.
+  expect([claim(pkg, 'ppt/slides/slide9.xml', seen), claim(pkg, 'ppt/slides/slide9.xml', seen)]).toEqual([true, true])
+  expect([...seen]).toEqual(['ppt/slides/slide1.xml', 'ppt/slides/slide7.xml'])
+  // A probe holds what it reads in `probed`: later probes skip it, a read into the output does not.
+  const probed = new Set<string>()
+  expect([
+    claim(pkg, 'ppt/slides/slide1.xml', seen, probed),
+    claim(pkg, 'ppt/presentation.xml', seen, probed),
+    claim(pkg, 'ppt/presentation.xml', seen, probed),
+    claim(pkg, 'ppt/slides/slide9.xml', seen, probed),
+    claim(pkg, 'ppt/presentation.xml', seen),
+  ]).toEqual([false, true, false, true, true])
+  expect([[...probed], seen.has('ppt/presentation.xml')]).toEqual([['ppt/presentation.xml'], true])
 })
 it('maps pdf, encrypted and unknown inputs', async () => {
   expect(asFailure(await runExtract(enc('%PDF-1.4'), {}, R, 'js-officeparser')).error).toMatchObject({

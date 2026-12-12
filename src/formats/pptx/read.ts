@@ -3,11 +3,11 @@ import type { Limits, Source } from '../../api/types'
 import { ByteBudget } from '../../core/budget'
 import type { Ctx } from '../../core/context'
 import { Int32List } from '../../core/int32-list'
-import { readRelsOrSkip, readSecondary } from '../../core/part-policy'
+import { claim, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { createProbe, type ResultBuilder } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
-import { partKey, relsPartFor } from '../../opc/part-name'
+import { relsPartFor } from '../../opc/part-name'
 import { Rels } from '../../opc/rels'
 import { NS } from '../../xml/namespaces'
 import { parseXml, unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
@@ -26,7 +26,9 @@ import { type FooterSink, type HiddenScope, readNotes, readSlide, type SlideCtx,
  * A `p:sldId` is followed only through an internal relationship of kind `slide`; any other is skipped with a
  * PART_SKIPPED warning on the presentation's rels part. A slide part referenced again is not read again (spec §9).
  * Either way the slide keeps its number. Only the references that act are held (see readSlideRefs), so a long list
- * that leads nowhere holds no more than a short one (spec §5.2).
+ * that leads nowhere holds no more than a short one (spec §5.2); and only the parts the archive has (or whose rels part
+ * it has) are held as read (see claim), so many slide relationships to missing parts, which warn once each at most,
+ * hold no more than their relationships.
  *
  * Each slide's notes (include.notes) come right after its blocks, even when the slide part was skipped, and share
  * its path (see readSlideNotes). A slide whose blocks or notes add a block is a unit (`stats.slides`). The footers
@@ -53,9 +55,7 @@ export const readPptx: FormatReader = async (pkg, mainPart, out) => {
       out.skipPart(relsPart, ref.reason)
       continue
     }
-    const key = partKey(part)
-    if (seen.has(key)) continue
-    seen.add(key)
+    if (!claim(pkg, part, seen)) continue
 
     const ctx: SlideCtx = { slide: ref.slide, include, seen, probed }
     const m = out.mark()
@@ -107,15 +107,10 @@ async function readSlideNotes(
   const rel = (await readRelsOrSkip(pkg, out, slidePart)).first('notesSlide')
   if (rel === undefined) return false
   const part = rel.target
-  const key = partKey(part)
-  if (ctx.seen.has(key)) return false
   const excluded = hidden && !ctx.include.hidden
   // Only a read into the output claims the part (spec §9: processed once); a probe adds nothing, so it only keeps
   // later probes from reading the part again (and the slide counts of spec §8.6 from depending on include.hidden).
-  if (excluded) {
-    if (ctx.probed.has(key)) return false
-    ctx.probed.add(key)
-  } else ctx.seen.add(key)
+  if (!claim(pkg, part, ctx.seen, excluded ? ctx.probed : undefined)) return false
   const probe = excluded ? createProbe() : undefined
   await readSecondary(out, part, () => readNotes(pkg, part, ctx, hidden, probe ?? out))
   return probe?.found === true

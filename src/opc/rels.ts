@@ -58,7 +58,7 @@ export function relKind(type: string): string {
  * held follows what the readers use, not the length of the rels part (spec §5.2), each relationship keeps its Id and,
  * when it is followed (see FOLLOWED), its kind and its target as written. The texts are one string, about one byte
  * per character (two for all of them once one is not Latin-1), and the rest two Int32Arrays: 12 bytes per relationship
- * and 4 for the index by Id (see indexOf). A target is resolved against the source part when it is asked for, the same
+ * and 4 for the index by Id (see idKey). A target is resolved against the source part when it is asked for, the same
  * way each time (see targetAt). The Id of a relationship that is not followed is kept because it still hides a later
  * relationship with that Id from a lookup (see indexOf).
  */
@@ -89,12 +89,21 @@ export class Rels {
 
   /**
    * The index of the first relationship whose Id is `id`, when it is followed; -1 when there is none, or when that
-   * first one is not followed (it is external or of another kind: a later one with the Id is never found). A binary
-   * search, about log2(length) comparisons: each starts after the characters `id` shares with both Ids around the
-   * range left, as every Id between them shares those too (they are sorted), so a prefix the Ids share is not read
-   * again at every step.
+   * first one is not followed (it is external or of another kind: a later one with the Id is never found).
    */
   indexOf(id: string): number {
+    const i = this.#order[this.idKey(id)] ?? -1
+    return this.kindAt(i) === undefined ? -1 : i
+  }
+
+  /**
+   * A number that names the Id `id`, the same for every relationship with that Id, followed or not: the position of
+   * the first of them in the Id order, below `length`; -1 when no relationship has the Id. A binary search, about
+   * log2(length) comparisons: each starts after the characters `id` shares with both Ids around the range left, as
+   * every Id between them shares those too (they are sorted), so a prefix the Ids share is not read again at every
+   * step.
+   */
+  idKey(id: string): number {
     const text = this.#text
     const e = this.#entries
     const order = this.#order
@@ -121,8 +130,7 @@ export class Rels {
     }
     // The Id at hi (= lo) shares hiShared characters with `id`: all of them, and as many as it has, when it is `id`.
     const i = order[hi]
-    const found = i !== undefined && hiShared === id.length && (e[3 * i] as number) - idStart(e, i) === id.length
-    return found && this.kindAt(i) !== undefined ? i : -1
+    return i !== undefined && hiShared === id.length && (e[3 * i] as number) - idStart(e, i) === id.length ? hi : -1
   }
 
   /** The kind of the relationship at `index`; undefined when it is not followed, or there is none. */

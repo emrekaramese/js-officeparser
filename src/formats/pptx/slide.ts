@@ -27,12 +27,15 @@ export interface SlideCtx {
   /** The slide's 1-based position in `p:sldIdLst` (spec §7.2). */
   readonly slide: number
   readonly include: ResolvedOptions['include']
-  /** Per extraction: the keys (see partKey) of the parts read so far: slides, notes, SmartArt data and drawings. */
+  /**
+   * Per extraction: the keys (see partKey) of the parts read so far: slides, notes, SmartArt data and drawings. A part
+   * the archive lacks, along with its rels part, is not held: no attempt reads it (see claim).
+   */
   readonly seen: Set<string>
   /**
    * Per extraction: the keys (see partKey) of the parts read only to learn whether they have text: the notes slides
    * and SmartArt parts read into a probe for an excluded hidden slide, and the SmartArt parts of hidden frames that
-   * are left out.
+   * are left out. Held as `seen` is (see claim).
    */
   readonly probed: Set<string>
 }

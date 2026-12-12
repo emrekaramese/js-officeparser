@@ -319,9 +319,17 @@ it('finds each Id as a Map of first relationships would, when the Ids share long
       const read = await pkg.rels('ppt/slides/slide1.xml')
       const first = new Map<string, number>()
       for (const [k, [i]] of rels.entries()) if (!first.has(i)) first.set(i, k)
+      // idKey names each Id that a relationship has, followed or not, by a number of its own below length.
+      const named = new Map<number, string>()
       for (const i of [...rels.map(([i]) => i), ...others]) {
         const k = first.get(i)
         expect([i, read.indexOf(i)]).toEqual([i, k !== undefined && rels[k]?.[1] ? k : -1])
+        const key = read.idKey(i)
+        expect([i, key === -1]).toEqual([i, k === undefined])
+        if (key === -1) continue
+        expect(key).toBeLessThan(read.length)
+        expect(named.get(key) ?? i).toBe(i)
+        named.set(key, i)
       }
     }),
     { numRuns: 200 },

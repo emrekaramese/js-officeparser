@@ -1,6 +1,6 @@
 import { DocError } from '../api/errors'
 import type { OpcPackage } from '../opc/package'
-import { relsPartFor } from '../opc/part-name'
+import { partKey, relsPartFor } from '../opc/part-name'
 import { Rels } from '../opc/rels'
 import { type ResultBuilder, StopReading } from './result'
 
@@ -51,6 +51,26 @@ export async function readSecondary(
     out.skipPart(part, err.message)
     return false
   }
+}
+
+/**
+ * Whether the part `name` of `pkg` is still to be read, as a part is read once whatever names it again (spec §9): its
+ * key (partKey) is in neither `seen` nor `probed`. Then it is claimed, in `probed` when that is given (a read whose
+ * text is not output, which only keeps later probes from reading the part again), else in `seen`; but only when the
+ * archive has the part or its rels part.
+ *
+ * A part with neither is never read, so it need not be claimed: every attempt fails at once with 'Part not found'
+ * (OpcPackage.parse), finds no relationships of it (there are none to read), and so adds nothing; its PART_SKIPPED
+ * warning, given at the first attempt, is not given again (ResultBuilder.skipPart keeps one per part key, or says once
+ * that it names no more). Attempting it again thus changes nothing, and what the sets hold is bounded by the archive's
+ * entries, not by the relationships that name missing parts (spec §5.2). A part whose rels part is in the archive is
+ * claimed even when it is missing, as reading it may read those relationships (a slide's notes, a story's diagrams).
+ */
+export function claim(pkg: OpcPackage, name: string, seen: Set<string>, probed?: Set<string>): boolean {
+  const key = partKey(name)
+  if (seen.has(key) || probed?.has(key)) return false
+  if (pkg.has(name) || pkg.has(relsPartFor(name))) (probed ?? seen).add(key)
+  return true
 }
 
 /**
