@@ -81,6 +81,25 @@ it('joins a paragraph to the next with no separator, keeping the first kind (dro
   ])
   expect(r.hidden.paragraphs).toBe(1)
 })
+it('a join takes the kind of its first paragraph with text: ones deleted or hidden whole leave the next its own', () => {
+  const L = { kind: 'list-item', level: 0, ordered: false } as const
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.paragraph('Bölüm', H(1))
+    wb.paragraph('', L, { joinNext: true })
+    wb.paragraph(' \t\n', H(2), { joinNext: true })
+    wb.paragraph('metin', P)
+    wb.paragraph('', H(2), { joinNext: true })
+    wb.paragraph('B', P, { joinNext: true })
+    wb.paragraph('ugün', H(3))
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.kind, b.text, b.path])).toEqual([
+    ['heading', 'Bölüm', []],
+    ['paragraph', 'metin', ['Bölüm']],
+    ['paragraph', 'Bugün', ['Bölüm']],
+  ])
+})
 it('counts a hidden paragraph once per call, even with no text (spec §8.6)', () => {
   const r = build((wb) => {
     wb.beginStory('body')

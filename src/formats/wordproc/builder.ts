@@ -41,9 +41,12 @@ const REPEAT_BATCH = 1024
 /** The length of the '\n\n' between two blocks in the text of the output (ResultBuilder). */
 const BLOCK_SEPARATOR = 2
 
-/** The paragraphs held to be joined (ParaFlags.joinNext): the kind of the first one, and their text so far. */
+/**
+ * The paragraphs held to be joined (ParaFlags.joinNext): the kind of the first one with text (while none has, of the
+ * last one so far), and their text so far.
+ */
 interface Join {
-  readonly kind: ParaKind
+  kind: ParaKind
   /** Bounded by the room its flow has left (see the class): a join no output can show is not held whole. */
   readonly text: TextBuffer
 }
@@ -210,8 +213,10 @@ interface Heading {
  *   whose normalized text is empty adds no block and leaves the stack alone. In the other stories a heading stays a
  *   heading.
  * - Paragraphs go to the innermost open story level, cell or text box (a flow). A paragraph with `joinNext` is held,
- *   and the next paragraph of its flow is appended to it with no separator; the joined paragraph has the first one's
- *   kind. A pending join is added as it is when its story, cell or text box ends, and when a table starts in its flow.
+ *   and the next paragraph of its flow is appended to it with no separator; the joined paragraph has the kind of the
+ *   first of them with text (any character normalizeText keeps). One deleted or hidden whole, its mark too, so leaves
+ *   no trace: the next one keeps its own kind, as in Word's accepted view. A pending join is added as it is when its
+ *   story, cell or text box ends, and when a table starts in its flow.
  * - `hidden` counts one hidden paragraph for each paragraph() call, empty or joined (spec §8.6: one per Word paragraph).
  * - A table at the story level is a table block (TableGrid, ResultBuilder.addTable); one without text adds nothing. A
  *   cell's text is its paragraphs joined with '\n' (headings and list items as plain text). A table in a cell or a
@@ -336,6 +341,8 @@ export class WordprocBuilder {
     if (flow.type !== 'cell') flow.anchored = flow.waiting.length
     const join = flow.join
     if (join !== undefined) {
+      // No text yet: the paragraphs held so far were deleted or hidden whole, and their kind with them.
+      if (join.text.length === 0) join.kind = kind
       join.text.append(text)
       if (flags?.joinNext !== true) this.#flush(flow)
     } else if (flags?.joinNext === true) {

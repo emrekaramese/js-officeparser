@@ -89,6 +89,30 @@ it('a hidden paragraph mark joins the paragraph to the next; a deleted mark alwa
     'Birleşti',
   ])
 })
+it('a paragraph deleted or hidden whole, its mark too, leaves the next paragraph its own kind (accepted view)', async () => {
+  const H1 = '<w:outlineLvl w:val="0"/>'
+  const body =
+    w.p(
+      '<w:del w:id="2" w:author="a"><w:r><w:delText>Silinen başlık</w:delText></w:r></w:del>',
+      `${H1}<w:rPr><w:del w:id="1" w:author="a"/></w:rPr>`,
+    ) +
+    w.para('ilk') +
+    w.p(w.r('Gizli başlık', '<w:vanish/>'), `${H1}<w:rPr><w:vanish/></w:rPr>`) +
+    w.para('ikinci')
+  const r = await read({ body })
+  expect([r.blocks.map((b) => [b.kind, b.text, b.path]), r.hidden.paragraphs]).toEqual([
+    [
+      ['paragraph', 'ilk', []],
+      ['paragraph', 'ikinci', []],
+    ],
+    1,
+  ])
+  expect((await read({ body }, { include: { hidden: true } })).blocks.map((b) => [b.kind, b.text, b.path])).toEqual([
+    ['paragraph', 'ilk', []],
+    ['heading', 'Gizli başlık', []],
+    ['paragraph', 'ikinci', ['Gizli başlık']],
+  ])
+})
 it('a specVanish paragraph mark (style separator) joins the paragraphs even with include.hidden (ECMA-376 §17.3.2.36)', async () => {
   const body = w.p(w.r('Başlık'), '<w:rPr><w:vanish/><w:specVanish/></w:rPr>') + w.para(' ve metni')
   for (const include of [{ hidden: false }, { hidden: true }]) {
