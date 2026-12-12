@@ -1,13 +1,14 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { Numbering } from '../../../src/formats/docx/numbering.ts'
+import { readDocx } from '../../../src/formats/docx/read.ts'
 import { StoryReader } from '../../../src/formats/docx/story.ts'
 import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
 import { parseXml } from '../../../src/xml/parse.ts'
 import { asFailure, asSuccess, ctx, enc } from '../../helpers/common.ts'
-import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
+import { buildDocx, DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
 import { SMARTART_REL_ID } from '../../helpers/pptx.ts'
-import { readDocument } from '../../helpers/read.ts'
+import { extractWith, readDocument } from '../../helpers/read.ts'
 
 const read = async (spec: DocxSpec, opts?: ExtractOptions) => asSuccess(await readDocument(spec, opts))
 const texts = async (spec: DocxSpec, opts?: ExtractOptions) => (await read(spec, opts)).blocks.map((b) => b.text)
@@ -452,4 +453,49 @@ describe('choices the rules leave open', () => {
     expect(deep).toEqual([...Array<string>(12).fill('a'), 'abcdefghij'])
     expect(deep.join('').length).toBeLessThanOrEqual(10 + 13)
   })
+})
+
+it('yields for each diagram relationship, so a timer-based abort fires while 20k of them name one missing part', async () => {
+  const controller = new AbortController()
+  const reason = new Error('timeout')
+  const rels = Array.from({ length: 20_000 }, (_, k) => ({
+    id: `rId${k + 1}`,
+    type: DOCX_REL.diagramData,
+    target: 'diagrams/missing.xml',
+  }))
+  let timer = false
+  let lookups = 0 // the main part's relationships looked up once the timer is set: one per diagram read after it
+  const result = extractWith(
+    {
+      docx: (pkg, mainPart, out) => {
+        const parse = pkg.parse.bind(pkg)
+        vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
+          // A timer that fires at the next macrotask, set at the first attempt at the missing part.
+          if (part === 'word/diagrams/missing.xml' && !timer) {
+            timer = true
+            setTimeout(() => controller.abort(reason), 0)
+          }
+          return parse(part, handler)
+        })
+        const read = pkg.rels.bind(pkg)
+        vi.spyOn(pkg, 'rels').mockImplementation((part) => {
+          if (timer) lookups++
+          return read(part)
+        })
+        // A scheduler whose slice is always over: every tick yields to a macrotask, then checks the signal.
+        const { scheduler } = pkg.ctx
+        vi.spyOn(scheduler, 'tick').mockImplementation(async () => {
+          scheduler.check()
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          scheduler.check()
+        })
+        return readDocx(pkg, mainPart, out)
+      },
+    },
+    buildDocx({ body: w.para('x'), rels }),
+    { signal: controller.signal },
+  )
+  await expect(result).rejects.toBe(reason)
+  // Each relationship attempts the missing part again (see claim): the next one's read yields before it reads anything.
+  expect(lookups).toBe(0)
 })

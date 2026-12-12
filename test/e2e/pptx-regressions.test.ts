@@ -411,9 +411,9 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
       expect([r.status, r.text, r.warnings]).toEqual(['ok', 'A', []])
     })
     it('each listed once, their slide parts missing: the first 1,000 are named', async () => {
-      // Each missing slide part was also held as read (a key of the loop's `seen`): the reading held some 6.9 MiB, though
-      // each part gives one warning at most. Now a part the archive lacks is not held (see claim), and what is held is
-      // about what reading the relationships holds (the test above).
+      // Each missing slide part was also held as read (a key of the loop's `seen`): the reading held some 6.9 MiB
+      // (7.2M bytes), though each part gives one warning at most. Now a part the archive lacks is not held (see claim),
+      // and what is held is about what reading the relationships holds (the test above).
       await warmUp()
       const { held, kept, r } = await heldWhileReading(deck(N), { limits: EDGE_LIMITS })
       expect(Math.max(held, kept)).toBeLessThan(4 * MiB)

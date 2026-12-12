@@ -35,7 +35,7 @@ export async function readDiagrams(
     if (rels.kindAt(i) !== 'diagramData') continue
     const id = rels.idAt(i)
     const key = rels.idKey(id)
-    if (named[key] === 1) continue
+    if (named[key]) continue
     named[key] = 1
     const found = await readSmartArt(pkg, part, id, out, seen)
     if (found.length > 0) texts.set(key, found)
@@ -43,7 +43,8 @@ export async function readDiagrams(
   return {
     get(id) {
       const key = rels.idKey(id)
-      return named[key] === 1 ? (texts.get(key) ?? []) : undefined
+      // undefined at -1, an Id no relationship has.
+      return named[key] ? (texts.get(key) ?? []) : undefined
     },
   }
 }

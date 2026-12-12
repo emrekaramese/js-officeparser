@@ -264,7 +264,10 @@ it('readRelsOrSkip turns an unreadable rels part into Rels.EMPTY and one PART_SK
 })
 it('claim holds a part only when the archive has it or its rels part: a part with neither is attempted each time', async () => {
   const c = ctx()
-  const bytes = buildPptx({ slides: [{ shapes: '' }], extra: { 'ppt/slides/_rels/slide7.xml.rels': '<x/>' } })
+  const bytes = buildPptx({
+    slides: [{ shapes: '' }],
+    extra: { 'ppt/slides/_rels/slide7.xml.rels': '<x/>', 'ppt/slides/_rels/slideΣ.rels': '<x/>' },
+  })
   const pkg = await openPackage(await readZip(await toSource(bytes, 1e9), c), c)
   const seen = new Set<string>()
   // In the archive: held, whatever the spelling it is named by again.
@@ -284,6 +287,15 @@ it('claim holds a part only when the archive has it or its rels part: a part wit
     claim(pkg, 'ppt/presentation.xml', seen),
   ]).toEqual([false, true, false, true, true])
   expect([[...probed], seen.has('ppt/presentation.xml')]).toEqual([['ppt/presentation.xml'], true])
+  // Names that share a key may not share their rels part's key (toLowerCase maps a capital sigma by its context): the
+  // spelling without a rels part is not held, the one with it is.
+  const sigma = new Set<string>()
+  expect([
+    claim(pkg, 'ppt/slides/slideς', sigma),
+    claim(pkg, 'ppt/slides/slideΣ', sigma),
+    claim(pkg, 'ppt/slides/slideς', sigma),
+  ]).toEqual([true, true, false])
+  expect([...sigma]).toEqual(['ppt/slides/slideς'])
 })
 it('maps pdf, encrypted and unknown inputs', async () => {
   expect(asFailure(await runExtract(enc('%PDF-1.4'), {}, R, 'js-officeparser')).error).toMatchObject({

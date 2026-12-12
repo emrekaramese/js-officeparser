@@ -188,9 +188,9 @@ async function readSectionParts(
 async function readStoryPart(doc: Reading, part: string, story: StoryPart, root: StoryEnv['root']): Promise<void> {
   const { pkg, out, sink, seen } = doc
   if (out.stopped || !claim(pkg, part, seen)) return
-  // Neither the part nor its rels part: reading it would read nothing and end with this warning (see claim), after a
-  // story begun and abandoned, which leaves a range of voided marks in the builder for each attempt.
-  if (!pkg.has(part) && !pkg.has(relsPartFor(part))) return out.skipPart(part, 'Part not found')
+  // Not held by claim: neither the part nor its rels part is in the archive. Reading it would read nothing and end with
+  // this warning, after a story begun and abandoned, which leaves a range of voided marks in the builder each time.
+  if (!seen.has(partKey(part))) return out.skipPart(part, 'Part not found')
   const env = await storyEnv(doc, part, root, await readRelsOrSkip(pkg, out, part))
   await readSecondary(out, part, async () => {
     sink.beginStory(story)

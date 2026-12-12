@@ -4,9 +4,11 @@
 
 ### Fixed
 
-- PPTX and DOCX files with many relationships to missing parts (slides, SmartArt diagrams, footnotes, endnotes, comments,
-  headers or footers) no longer make the reader hold memory for each of them while it reads: each such part still gives
-  at most one warning, and the result is unchanged.
+- PPTX and DOCX files with many relationships to missing parts (slides, SmartArt diagrams, footnotes, endnotes,
+  comments, headers or footers) no longer make the reader hold memory for each of them while it reads: each such part
+  still gives at most one warning. The result is unchanged except in one rare case: a missing part named in two
+  spellings that differ only in a final Greek sigma (`Σ` and `ς`) now has its notes or diagrams read whichever spelling
+  comes first.
 
 ## 2.1.1
 

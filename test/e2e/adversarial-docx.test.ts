@@ -182,8 +182,8 @@ it('50k diagram relationships to missing parts are held compactly while the docu
 }, 120_000) // some 50k checks of the signal, each 64th with a full garbage collection
 it('50k footnotes relationships to missing parts are held compactly while the document is read, under EDGE_LIMITS', async () => {
   // Each missing part was held as seen, and its failed read left a range of voided marks in the builder, for the whole
-  // reading: some 7.7 MiB here, from a file of 0.25 MiB. Now a story part the archive lacks, along with its rels part,
-  // is skipped without being held or attempted (see readStoryPart).
+  // reading: some 7.7 MiB (8M bytes) here, from a file of 0.25 MiB. Now a story part the archive lacks, along with its
+  // rels part, is skipped without being held or attempted (see readStoryPart).
   const doc = buildDocx({
     body: w.para('x'),
     rels: Array.from({ length: 50_000 }, (_, k) => ({

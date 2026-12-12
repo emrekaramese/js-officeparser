@@ -443,6 +443,48 @@ it('yields to the event loop while it walks the data model, so a timer-based abo
   await expect(result).rejects.toBe(reason)
   expect(filled).toBe(false)
 })
+
+it('yields for each frame, so a timer-based abort fires while 20k frames name one missing data part', async () => {
+  const controller = new AbortController()
+  const reason = new Error('timeout')
+  const deck = smartArtDeck({ frames: 20_000 })
+  delete deck.extra?.['ppt/diagrams/data1.xml']
+  let timer = false
+  let lookups = 0 // the slide's relationships looked up once the timer is set: one per frame read after it
+  const result = extractWith(
+    {
+      pptx: (pkg, mainPart, out) => {
+        const parse = pkg.parse.bind(pkg)
+        vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
+          // A timer that fires at the next macrotask, set at the first attempt at the missing part.
+          if (part === 'ppt/diagrams/data1.xml' && !timer) {
+            timer = true
+            setTimeout(() => controller.abort(reason), 0)
+          }
+          return parse(part, handler)
+        })
+        const rels = pkg.rels.bind(pkg)
+        vi.spyOn(pkg, 'rels').mockImplementation((part) => {
+          if (timer) lookups++
+          return rels(part)
+        })
+        // A scheduler whose slice is always over: every tick yields to a macrotask, then checks the signal.
+        const { scheduler } = pkg.ctx
+        vi.spyOn(scheduler, 'tick').mockImplementation(async () => {
+          scheduler.check()
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          scheduler.check()
+        })
+        return readPptx(pkg, mainPart, out)
+      },
+    },
+    buildPptx(deck),
+    { signal: controller.signal },
+  )
+  await expect(result).rejects.toBe(reason)
+  // Each frame attempts the missing part again (see claim): the next frame's read yields before it reads anything.
+  expect(lookups).toBe(0)
+})
 it('a diagramData relationship whose part is missing is PART_SKIPPED; the rest of the slide stays', async () => {
   const deck = smartArtDeck({ ...tree(['X']), before: shape.title('Kalır'), after: shape.textBox(['Son']) })
   const { 'ppt/diagrams/data1.xml': _data, ...rest } = deck.extra ?? {}

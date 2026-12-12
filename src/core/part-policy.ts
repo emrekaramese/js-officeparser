@@ -65,6 +65,12 @@ export async function readSecondary(
  * that it names no more). Attempting it again thus changes nothing, and what the sets hold is bounded by the archive's
  * entries, not by the relationships that name missing parts (spec §5.2). A part whose rels part is in the archive is
  * claimed even when it is missing, as reading it may read those relationships (a slide's notes, a story's diagrams).
+ *
+ * The test is made on `name`, not on its key, and the two differ in one case: names that share a key may have rels
+ * parts that do not, as toLowerCase maps a capital sigma by its context. `…/slideΣ` and `…/slideς` share a key, while
+ * `…/_rels/slideΣ.rels` (key `…σ.rels`) and `…/_rels/slideς.rels` do not. A missing part named both ways, whose rels
+ * part is in the archive under the Σ spelling only, is thus not claimed by the ς spelling, and is read when the Σ
+ * spelling comes: its relationships are read whichever spelling comes first, where before the first one decided.
  */
 export function claim(pkg: OpcPackage, name: string, seen: Set<string>, probed?: Set<string>): boolean {
   const key = partKey(name)

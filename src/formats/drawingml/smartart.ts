@@ -46,6 +46,7 @@ const AFTER_STOP = true
  *   text will not be output, it only tells whether there is any (spec §8.6). A probe treats the parts in `seen` or in
  *   `probed` as read and adds the parts it reads to `probed` only, so a later read whose text is output still reads
  *   them.
+ * - It yields and checks the signal first (Scheduler.tick), whatever it then reads.
  */
 export async function readSmartArt(
   pkg: OpcPackage,
@@ -55,6 +56,9 @@ export async function readSmartArt(
   seen: Set<string>,
   probed?: Set<string>,
 ): Promise<string[]> {
+  // Callers read one diagram per frame or relationship, and many may name one part: one the archive lacks is attempted
+  // each time (see claim), and nothing else in their loops yields or checks the signal.
+  await pkg.ctx.scheduler.tick()
   // Rels.EMPTY, where no Id is found, when the host part has no rels part or it cannot be read.
   const rels = await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)
   const data = followed(rels.get(dataRelId), 'diagramData')
