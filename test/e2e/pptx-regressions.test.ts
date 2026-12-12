@@ -21,7 +21,8 @@ it('js-officeparser/pptx offers extract and extractText only (spec §6)', async 
 })
 
 describe('A1: the format comes from the content alone', () => {
-  it('a DOCX or XLSX (whatever its name was) is named as such, with the release that reads it', async () => {
+  it('a DOCX is read; an XLSX is named with the release that reads it', async () => {
+    expect(await extract(minimalDocx())).toMatchObject({ status: 'ok', format: 'docx', text: 'Hello' })
     expect(await extract(minimalXlsx())).toMatchObject({
       status: 'error',
       format: 'xlsx',

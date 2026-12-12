@@ -27,7 +27,7 @@ export type FormatReader = (pkg: OpcPackage, mainPart: string, out: ResultBuilde
 export type Readers = Readonly<Partial<Record<OfficeFormat, FormatReader>>>
 
 /** The package entry point a call came through; it words the UNSUPPORTED_FORMAT messages. */
-export type EntryName = 'js-officeparser' | 'js-officeparser/pptx'
+export type EntryName = 'js-officeparser' | 'js-officeparser/docx' | 'js-officeparser/pptx'
 
 /** The format a converter turns each convertible format into (spec §6.1). */
 export const NATURAL_TARGET: Readonly<Record<ConvertibleFormat, OfficeFormat>> = Object.freeze({

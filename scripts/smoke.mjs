@@ -1,6 +1,6 @@
 // Tests the packed tarball the way consumers install it (spec §10 and §11). Run `pnpm build` first.
 //
-//   node scripts/smoke.mjs --pack   packs dist/ into .tmp/smoke/js-officeparser.tgz, writes the test decks there,
+//   node scripts/smoke.mjs --pack   packs dist/ into .tmp/smoke/js-officeparser.tgz, writes the test files there,
 //                                   copies each smoke project (test/smoke/*) beside them and installs it with npm:
 //                                   its tools from its committed package-lock.json, then the tarball
 //   node scripts/smoke.mjs --run    runs the installed projects and the installed bin; it never installs, so it
@@ -51,6 +51,8 @@ const DECK = join(SMOKE, 'deck.pptx')
 const BIG_DECK = join(SMOKE, 'big.pptx')
 /** The deck cut in half: a ZIP without its central directory. */
 const CORRUPT_DECK = join(SMOKE, 'corrupt.pptx')
+/** A document with one paragraph: "Merhaba". */
+const DOC = join(SMOKE, 'doc.docx')
 /** npm, npx, pnpm and the installed bin are .cmd shims on Windows, which only a shell runs. */
 const SHELL = process.platform === 'win32'
 
@@ -68,6 +70,7 @@ function pack() {
   const lines = Array.from({ length: 5000 }, (_, i) => `Line ${i + 1} of a text longer than a pipe buffer holds.`)
   writeFileSync(BIG_DECK, pptx(lines))
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
+  writeFileSync(DOC, docx(['Merhaba']))
   for (const name of PROJECTS) {
     const dir = project(name)
     cpSync(join(ROOT, 'test', 'smoke', name), dir, { recursive: true })
@@ -107,18 +110,22 @@ function unlockedPackages(dir) {
 
 const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+const NS_W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const NS_RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const NS_CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
 const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
+const WML = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+
+const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
 /** A one-slide PPTX whose only shape is a text box with one paragraph per string. */
 function pptx(paragraphs) {
-  const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   const text = paragraphs.map((p) => `<a:p><a:r><a:t>${escapeXml(p)}</a:t></a:r></a:p>`).join('')
   const files = {
     '[Content_Types].xml':
-      `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `${XML_DECL}<Types xmlns="${NS_CT}">` +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
       '<Default Extension="xml" ContentType="application/xml"/>' +
       `<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/>` +
@@ -139,6 +146,27 @@ function pptx(paragraphs) {
       '<p:sp><p:nvSpPr><p:cNvPr id="2" name="TextBox 1"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>' +
       `<p:txBody><a:bodyPr/><a:lstStyle/>${text}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
   }
+  return zipFiles(files)
+}
+
+/** A DOCX whose body holds one paragraph per string. */
+function docx(paragraphs) {
+  const text = paragraphs.map((p) => `<w:p><w:r><w:t>${escapeXml(p)}</w:t></w:r></w:p>`).join('')
+  return zipFiles({
+    '[Content_Types].xml':
+      `${XML_DECL}<Types xmlns="${NS_CT}">` +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      `<Override PartName="/word/document.xml" ContentType="${WML}.document.main+xml"/></Types>`,
+    '_rels/.rels':
+      `${XML_DECL}<Relationships xmlns="${NS_RELS}">` +
+      `<Relationship Id="rId1" Type="${NS_R}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/document.xml': `${XML_DECL}<w:document xmlns:w="${NS_W}"><w:body>${text}</w:body></w:document>`,
+  })
+}
+
+/** A ZIP archive of `files` (name → XML text), with a fixed modification time. */
+function zipFiles(files) {
   const entries = Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])
   return zipSync(Object.fromEntries(entries), { mtime: new Date(2000, 0, 1) })
 }
@@ -149,8 +177,8 @@ let failures = 0
 
 /** The other runtimes the ESM project runs on, with their arguments. */
 const RUNTIMES = {
-  bun: ['smoke.mjs', DECK],
-  deno: ['run', '-A', 'smoke.mjs', DECK],
+  bun: ['smoke.mjs', DECK, DOC],
+  deno: ['run', '-A', 'smoke.mjs', DECK, DOC],
 }
 
 async function runAll() {
@@ -158,8 +186,8 @@ async function runAll() {
   const required = requiredRuntimes()
   console.log(`smoke checks with Node ${process.version}`)
 
-  check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK], project('esm'))))
-  check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK], project('cjs'))))
+  check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK, DOC], project('esm'))))
+  check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK, DOC], project('cjs'))))
   check('jest CJS require', jestPassed())
 
   const types = project('types')
@@ -210,7 +238,7 @@ function jestPassed() {
   const report = join(dir, 'jest-report.json')
   rmSync(report, { force: true })
   const args = ['--no', '--', 'jest', '--ci', '--no-watchman', '--json', `--outputFile=${report}`]
-  const r = exec('npx', args, dir, { SMOKE_DECK: DECK })
+  const r = exec('npx', args, dir, { SMOKE_DECK: DECK, SMOKE_DOC: DOC })
   if (r.status !== 0 || !existsSync(report)) return failure(r)
   const { success, numTotalTests, numPassedTests, testResults } = readJson(report)
   const passed = success === true && numTotalTests > 0 && numPassedTests === numTotalTests

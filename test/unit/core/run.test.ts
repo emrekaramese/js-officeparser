@@ -17,6 +17,7 @@ import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
 import { asFailure, ctx, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
+import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx } from '../../helpers/pptx.ts'
 
 const fake: FormatReader = async (_p, main, out) => {
@@ -490,10 +491,19 @@ it('the root entry point exposes extract and extractText', async () => {
     format: 'pdf',
     error: {
       code: 'UNSUPPORTED_FORMAT',
-      message: 'PDF is not supported. js-officeparser reads PPTX files.',
+      message: 'PDF is not supported. js-officeparser reads DOCX and PPTX files.',
     },
   })
-  await expect(extractText(minimalDocx())).rejects.toMatchObject({ name: 'ExtractError', format: 'docx' })
+  await expect(extractText(minimalXlsx())).rejects.toMatchObject({ name: 'ExtractError', format: 'xlsx' })
+})
+it('a DOC converted to DOCX is read at the root (convert hook)', async () => {
+  const convert = vi.fn<Converter>(async () => buildDocx({ body: w.para('Çevrildi') }))
+  expect(await extract(cfb({ WordDocument: fib(false) }), { convert })).toMatchObject({
+    status: 'ok',
+    text: 'Çevrildi',
+    conversion: { from: 'doc', to: 'docx' },
+  })
+  expect(convert).toHaveBeenCalledWith(expect.objectContaining({ from: 'doc', to: 'docx' }))
 })
 it.each([
   [{ pptx: fake }, 'js-officeparser/pptx', 'PDF is not supported. js-officeparser/pptx reads PPTX files.'],

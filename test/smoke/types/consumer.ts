@@ -17,6 +17,7 @@ import {
   extractText,
   type Input,
 } from 'js-officeparser'
+import * as docx from 'js-officeparser/docx'
 import * as pptx from 'js-officeparser/pptx'
 
 declare const bytes: Uint8Array
@@ -24,7 +25,10 @@ declare const buffer: ArrayBuffer
 declare const blob: Blob
 declare const stream: ReadableStream<Uint8Array>
 
-/** Every Input type goes to extract, extractText and detectFormat, of the root entry and of js-officeparser/pptx. */
+/**
+ * Every Input type goes to extract, extractText and detectFormat, of the root entry, of js-officeparser/docx and of
+ * js-officeparser/pptx.
+ */
 export async function readEveryInput(): Promise<string[]> {
   const options: ExtractOptions = {
     signal: new AbortController().signal,
@@ -43,8 +47,11 @@ export async function readEveryInput(): Promise<string[]> {
     lines.push(describe(await extract(input, options)))
     const fromSubpath: ExtractResult = await pptx.extract(input, options)
     lines.push(describe(fromSubpath))
+    const fromDocx: ExtractResult = await docx.extract(input, options)
+    lines.push(describe(fromDocx))
     lines.push(await textOrCode(input))
     lines.push(await pptx.extractText(input))
+    lines.push(await docx.extractText(input))
     const format: DetectedFormat = await detectFormat(input, { limits: { maxInputBytes: 1024 } })
     lines.push(format)
   }

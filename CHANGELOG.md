@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- DOCX reading: Word documents, macro-enabled documents and templates (docx, docm, dotx, dotm) at the root entry point
+  and through the new `js-officeparser/docx` entry point. Paragraphs, headings, list items and tables become blocks;
+  footnotes, endnotes, comments, headers and footers follow the body; text boxes, SmartArt, equations, fields, content
+  controls and embedded Word or plain-text documents (altChunk) are read in place.
+
 ### Changed
 
 - `UNSUPPORTED_FORMAT` messages for legacy and OpenDocument files at the root entry point name the release planned to

@@ -6,7 +6,7 @@ const ROOT_ENTRY = fileURLToPath(new URL('src/index.ts', import.meta.url))
 
 export default defineConfig([
   {
-    entry: { index: 'src/index.ts', pptx: 'src/pptx.ts' },
+    entry: { index: 'src/index.ts', docx: 'src/docx.ts', pptx: 'src/pptx.ts' },
     format: ['esm', 'cjs'],
     platform: 'neutral',
     target: 'es2022',
