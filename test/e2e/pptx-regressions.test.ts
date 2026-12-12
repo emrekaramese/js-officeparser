@@ -5,13 +5,13 @@
 // (test/formats/pptx/notes-footers.test.ts, smartart.test.ts), P4 (notes-footers.test.ts), P6
 // (test/formats/pptx/slides.test.ts), O2 (test/policy, size-limit) and O3 (no-network.test.ts).
 import { inflateSync } from 'fflate'
-import type { ExtractOptions, ExtractSuccess, TableBlock } from '../../src/index.ts'
+import type { ExtractOptions, TableBlock } from '../../src/index.ts'
 import { EDGE_LIMITS, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
 import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
-import { MiB, peakBytesAsync, retainedBytes } from '../helpers/heap.ts'
+import { heldWhileReading, MiB, retainedBytes } from '../helpers/heap.ts'
 import { buildPptx, CORE, type PptxSpec, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
 const read = async (spec: PptxSpec) => asSuccess(await extract(buildPptx(spec)))
@@ -151,38 +151,6 @@ const places: Record<string, (t: string) => PptxSpec> = {
 const include = { notes: true, headersFooters: true }
 
 describe('A3: a text is held only as far as an output could show it', () => {
-  /**
-   * Extracts the deck `spec` with a signal that is never aborted but, at every 64th check of it (the parser checks it
-   * per chunk), measures the memory retained after a full garbage collection: the most the reading held at once
-   * (`held`). `peak` is the most heap in use after any garbage collection while it reads (peakBytesAsync), which also
-   * sees what is held only between two checks. `kept` is what is still retained once the result is returned: about
-   * what the result holds.
-   */
-  const heldWhileReading = async (
-    spec: PptxSpec,
-    options: ExtractOptions = {},
-  ): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> => {
-    const bytes = buildPptx(spec)
-    let checks = 0
-    let held = 0
-    const base = retainedBytes()
-    const signal = {
-      reason: undefined,
-      addEventListener() {},
-      removeEventListener() {},
-      get aborted() {
-        if (++checks % 64 === 0) held = Math.max(held, retainedBytes() - base)
-        return false
-      },
-    }
-    const { peak, value: r } = await peakBytesAsync(async () =>
-      asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal })),
-    )
-    const kept = retainedBytes() - base
-    // The deck's text stays reachable to the end, so that freeing it while reading does not hide what reading held.
-    expect(spec.slides.length).toBeGreaterThan(0)
-    return { held, peak, kept, checks, r }
-  }
   /** A deck of one slide with one text box whose only paragraph is `p`, written as given. */
   const deckWith = (p: string): PptxSpec => ({
     slides: [{ shapes: '' }],
@@ -191,7 +159,9 @@ describe('A3: a text is held only as far as an output could show it', () => {
 
   it('one run of 100M characters, under the default limits (maxOutputChars 20M)', async () => {
     // Joined whole, the run alone held about 100 MiB, and normalizing it made two more copies.
-    const { held, checks, r } = await heldWhileReading(deckWith(`<a:p><a:r><a:t>${'a'.repeat(1e8)}</a:t></a:r></a:p>`))
+    const { held, checks, r } = await heldWhileReading(
+      buildPptx(deckWith(`<a:p><a:r><a:t>${'a'.repeat(1e8)}</a:t></a:r></a:p>`)),
+    )
     expect(checks).toBeGreaterThan(64 * 50)
     expect(held).toBeLessThan(48 * MiB)
     expect(r).toMatchObject({
@@ -203,11 +173,11 @@ describe('A3: a text is held only as far as an output could show it', () => {
   it('a paragraph of 2M line breaks or of 1M runs', async () => {
     // Joined with `+=`, each break or run cost a 32-byte string node: about 60 and 50 MiB here.
     const breaks = await heldWhileReading(
-      deckWith(`<a:p><a:r><a:t>x</a:t></a:r>${'<a:br/>'.repeat(2e6)}<a:r><a:t>y</a:t></a:r></a:p>`),
+      buildPptx(deckWith(`<a:p><a:r><a:t>x</a:t></a:r>${'<a:br/>'.repeat(2e6)}<a:r><a:t>y</a:t></a:r></a:p>`)),
     )
     expect(breaks.held).toBeLessThan(16 * MiB)
     expect(breaks.r.text === `x${'\n'.repeat(2e6)}y`).toBe(true)
-    const runs = await heldWhileReading(deckWith(`<a:p>${'<a:r><a:t>xy</a:t></a:r>'.repeat(1e6)}</a:p>`))
+    const runs = await heldWhileReading(buildPptx(deckWith(`<a:p>${'<a:r><a:t>xy</a:t></a:r>'.repeat(1e6)}</a:p>`)))
     expect(runs.held).toBeLessThan(16 * MiB)
     expect(runs.r.text === 'xy'.repeat(1e6)).toBe(true)
   })
@@ -217,7 +187,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
     // Built whole before the paragraph got it, the equation's 5M characters held about 25 MiB.
     const leaf = `<m:r><m:t>${'q'.repeat(20)}</m:t></m:r>`
     for (const inner of [leaf.repeat(25e4), `<m:d>${`<m:e>${leaf}</m:e>`.repeat(25e4)}</m:d>`]) {
-      const { held, r } = await heldWhileReading(equation(inner), { limits: { maxOutputChars: 1e6 } })
+      const { held, r } = await heldWhileReading(buildPptx(equation(inner)), { limits: { maxOutputChars: 1e6 } })
       expect(held).toBeLessThan(8 * MiB)
       expect(r.warnings).toMatchObject([{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }])
     }
@@ -225,7 +195,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
   it('an equation nested 20 deep, with 1M characters at each depth and maxOutputChars 1M', async () => {
     // No single part of it is longer than the limit, but each depth held its own: 20 MiB.
     const depth = `<m:d><m:e><m:r><m:t>${'q'.repeat(1e6)}</m:t></m:r>`
-    const { held, r } = await heldWhileReading(equation(depth.repeat(20) + '</m:e></m:d>'.repeat(20)), {
+    const { held, r } = await heldWhileReading(buildPptx(equation(depth.repeat(20) + '</m:e></m:d>'.repeat(20))), {
       limits: { maxOutputChars: 1e6 },
     })
     expect(held).toBeLessThan(8 * MiB)
@@ -233,7 +203,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
   })
   it('an equation of 500k one-character m:t leaves, under EDGE_LIMITS', async () => {
     // Built with `+=`, each leaf cost a 32-byte string node: about 16 MiB here.
-    const { held, r } = await heldWhileReading(equation('<m:r><m:t>q</m:t></m:r>'.repeat(5e5)), {
+    const { held, r } = await heldWhileReading(buildPptx(equation('<m:r><m:t>q</m:t></m:r>'.repeat(5e5))), {
       limits: EDGE_LIMITS,
     })
     expect(held).toBeLessThan(8 * MiB)
@@ -246,7 +216,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
     // (about 2 MiB on macOS, 20 MiB on Linux with Node 24).
     const item = `<m:e><m:r><m:t>${'\n'.repeat(6e4)}</m:t></m:r></m:e>`
     const { held, r } = await heldWhileReading(
-      equation(`<m:d><m:e><m:r><m:t>q</m:t></m:r></m:e>${item.repeat(1500)}</m:d>`),
+      buildPptx(equation(`<m:d><m:e><m:r><m:t>q</m:t></m:r></m:e>${item.repeat(1500)}</m:d>`)),
     )
     expect(held).toBeLessThan(8 * MiB)
     expect([r.text, r.warnings]).toMatchObject(['', [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }]])
@@ -257,7 +227,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
       shape.ph('ftr', `${String.fromCharCode(97 + (i % 26)).repeat(1e5)}${i}`, { hidden: '1' }),
     )
     const { held, r } = await heldWhileReading(
-      { slides: [{ shapes: shape.textBox(['x']) + footers.join('') }] },
+      buildPptx({ slides: [{ shapes: shape.textBox(['x']) + footers.join('') }] }),
       { limits: { maxOutputChars: 1e6 } },
     )
     expect(held).toBeLessThan(8 * MiB)
@@ -267,15 +237,17 @@ describe('A3: a text is held only as far as an output could show it', () => {
     // Each text waiting for the end got the array Array#filter builds, with room for 17 owners (about 224 bytes with
     // its owner, against 96), while the slide's own copy was still held: 15.1 MiB held as the next slide was read.
     const footers = Array.from({ length: 5e4 }, (_, i) => shape.ph('ftr', `f${i}`, { hidden: '1' }))
-    const { held, r } = await heldWhileReading({
-      slides: [{ shapes: shape.textBox(['x']) + footers.join('') }, { shapes: shape.textBox(['y'.repeat(1e6)]) }],
-    })
+    const { held, r } = await heldWhileReading(
+      buildPptx({
+        slides: [{ shapes: shape.textBox(['x']) + footers.join('') }, { shapes: shape.textBox(['y'.repeat(1e6)]) }],
+      }),
+    )
     expect(held).toBeLessThan(12 * MiB)
     expect([r.blocks.length, r.hidden.shapes]).toEqual([2, 5e4])
   })
   it.each(Object.entries(places))('a text of 20M characters in a %s, with maxOutputChars 1M', async (_, deck) => {
     // Joined whole, the text alone held 20 MiB.
-    const { held, checks, r } = await heldWhileReading(deck('a'.repeat(2e7)), {
+    const { held, checks, r } = await heldWhileReading(buildPptx(deck('a'.repeat(2e7))), {
       include,
       limits: { maxOutputChars: 1e6 },
     })
@@ -285,10 +257,12 @@ describe('A3: a text is held only as far as an output could show it', () => {
   })
   it('a metadata title of 16M characters, which no output limit counts, keeps its first 65,536', async () => {
     // Kept whole, the title held 16 MiB while its part was read, and as much in the result.
-    const { held, kept, checks, r } = await heldWhileReading({
-      slides: [{ shapes: '' }],
-      core: CORE('a'.repeat(16 * MiB), 'b'),
-    })
+    const { held, kept, checks, r } = await heldWhileReading(
+      buildPptx({
+        slides: [{ shapes: '' }],
+        core: CORE('a'.repeat(16 * MiB), 'b'),
+      }),
+    )
     expect(checks).toBeGreaterThan(64 * 3)
     expect(held).toBeLessThan(4 * MiB)
     expect(kept).toBeLessThan(4 * MiB)

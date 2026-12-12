@@ -1,0 +1,207 @@
+// The adversarial set of Plan 2 (roadmap §8.2, DOCX row), through the public entry point.
+import { extract } from '../../src/index.ts'
+import { asFailure, asSuccess } from '../helpers/common.ts'
+import { buildDocx, DOCX_REL, type DocxSpec, w } from '../helpers/docx.ts'
+import { heldWhileReading, MiB } from '../helpers/heap.ts'
+
+const DOCX_PACKAGE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const run = (spec: DocxSpec, limits = {}) => extract(buildDocx(spec), { limits })
+const fld = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+
+it.each([
+  ['nested tables', `${'<w:tbl><w:tr><w:tc>'.repeat(200)}${'</w:tc></w:tr></w:tbl>'.repeat(200)}`],
+  ['nested content controls', `${'<w:sdt><w:sdtContent>'.repeat(300)}${'</w:sdtContent></w:sdt>'.repeat(300)}`],
+])('%s deeper than maxXmlDepth are LIMIT_EXCEEDED', async (_, body) => {
+  expect(asFailure(await run({ body })).error).toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxXmlDepth',
+    part: 'word/document.xml',
+  })
+})
+it('fields nested deeper than maxXmlDepth are LIMIT_EXCEEDED; one unclosed field hides only the rest of its story', async () => {
+  expect(asFailure(await run({ body: w.p(fld('begin').repeat(600)) })).error).toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxXmlDepth',
+  })
+  expect(await run({ body: w.para('önce') + w.p(fld('begin') + w.r('sonra')) })).toMatchObject({
+    status: 'ok',
+    text: 'önce',
+  })
+})
+it('a giant gridSpan is cut to the columns; a table over maxCells is cut', async () => {
+  const wide = asSuccess(await run({ body: w.tbl(w.tr(w.tc(w.para('a'), '<w:gridSpan w:val="2147483647"/>')), 3) }))
+  expect(wide.blocks[0]?.kind === 'table' && wide.blocks[0].rows).toEqual([['a', null, null]])
+  const rows = Array.from({ length: 10_000 }, (_, i) =>
+    w.tr(w.tc(w.para(`r${i}`)) + w.tc(w.para('x')) + w.tc(w.para('y'))),
+  ).join('')
+  const long = asSuccess(await run({ body: w.tbl(rows, 3) }, { maxCells: 1000 }))
+  expect(long).toMatchObject({ status: 'partial', warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' }] })
+  expect(long.blocks[0]?.kind === 'table' && long.blocks[0].rows.length).toBe(333)
+})
+it('basedOn and numStyleLink cycles end; ids such as __proto__ are only keys', async () => {
+  const styles =
+    w.style('paragraph', 'Kendi', '<w:name w:val="Kendi"/><w:basedOn w:val="Kendi"/>') +
+    w.style('numbering', '__proto__', '<w:pPr><w:numPr><w:numId w:val="__proto__"/></w:numPr></w:pPr>')
+  const numbering =
+    '<w:abstractNum w:abstractNumId="__proto__"><w:numStyleLink w:val="__proto__"/></w:abstractNum><w:num w:numId="__proto__"><w:abstractNumId w:val="__proto__"/></w:num>'
+  const body =
+    w.para('a', '<w:pStyle w:val="Kendi"/>') +
+    w.para('b', '<w:numPr><w:numId w:val="__proto__"/></w:numPr>') +
+    w.p(`<w:hyperlink r:id="__proto__">${w.r('c')}</w:hyperlink>`)
+  expect(asSuccess(await run({ styles, numbering, body })).blocks.map((b) => [b.kind, b.text])).toEqual([
+    ['paragraph', 'a'],
+    ['paragraph', 'b'],
+    ['paragraph', 'c'],
+  ])
+  expect(Object.prototype).not.toHaveProperty('numId')
+})
+const chunkSpec = (inner: Uint8Array | string, type = DOCX_PACKAGE): DocxSpec => ({
+  body: '<w:altChunk r:id="rIdC"/>',
+  rels: [{ id: 'rIdC', type: DOCX_REL.aFChunk, target: 'c.docx' }],
+  parts: { 'word/c.docx': inner },
+  overrides: { 'word/c.docx': type },
+})
+it('an altChunk bomb shares the outer maxTotalBytes: each document fits alone, together they do not; a second-level altChunk is UNSUPPORTED_CONTENT', async () => {
+  const limits = { maxTotalBytes: 8 << 20 }
+  const pad = ' '.repeat(5 << 20) // 5 MiB of whitespace between paragraphs deflates to a few KiB
+  const inner = buildDocx({ body: w.para('iç') + pad })
+  expect(asSuccess(await extract(inner, { limits })).text).toBe('iç')
+  expect(asSuccess(await run({ body: w.para('dış') + pad }, limits)).text).toBe('dış')
+  const both = { ...chunkSpec(inner), body: `${w.para('dış')}${pad}<w:altChunk r:id="rIdC"/>` }
+  expect(asFailure(await run(both, limits)).error).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxTotalBytes' })
+  const nested = buildDocx({
+    ...chunkSpec(buildDocx({ body: w.para('derin') })),
+    body: `${w.para('iç')}<w:altChunk r:id="rIdC"/>`,
+  })
+  expect(asSuccess(await run(chunkSpec(nested)))).toMatchObject({
+    text: 'iç',
+    warnings: [{ code: 'UNSUPPORTED_CONTENT', kind: 'altchunk', part: 'word/c.docx' }],
+  })
+})
+it('a plain-text altChunk of one 100M-character line is held only as far as the output could show it', async () => {
+  // Decoded whole, the line alone held about 100 MiB; the TextBuffer stops at maxOutputChars + 1 and decoding stops.
+  const spec = { ...chunkSpec('a'.repeat(1e8), 'text/plain'), body: `<w:altChunk r:id="rIdC"/>${w.para('sonra')}` }
+  const { held, checks, r } = await heldWhileReading(buildDocx(spec))
+  expect(checks).toBeGreaterThan(64 * 2) // about one check per inflated 64 KiB slice: 20 MB give some 300
+  expect(held).toBeLessThan(48 * MiB)
+  expect(r).toMatchObject({
+    status: 'partial',
+    text: '',
+    warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }],
+  })
+})
+it('a million rows without cells are not stored and give no table', async () => {
+  const { held, r } = await heldWhileReading(
+    buildDocx({ body: w.tbl('<w:tr></w:tr>'.repeat(1_000_000)) + w.para('son') }),
+  )
+  expect(held).toBeLessThan(16 * MiB)
+  expect([r.status, r.text]).toEqual(['ok', 'son'])
+})
+it('gridBefore=2147483647 in a table without a grid is cut at maxCells, never allocated', async () => {
+  const body = w.tbl(w.tr(w.tc(w.para('x')), '<w:gridBefore w:val="2147483647"/>')) + w.para('sonra')
+  expect(asSuccess(await run({ body }, { maxCells: 100 }))).toMatchObject({
+    status: 'partial',
+    warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' }],
+  })
+})
+it('a header referenced by hundreds of sections is read once', async () => {
+  const sect = '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'
+  const body = Array.from({ length: 500 }, (_, i) => w.p(w.r(`b${i}`), sect)).join('')
+  const r = asSuccess(await run({ body, headers: { rIdH: w.para('Üst bilgi') } }))
+  expect(r.blocks.filter((b) => b.source.part === 'header').map((b) => b.text)).toEqual(['Üst bilgi'])
+})
+it('relationships that point out of the package lead to a missing part', async () => {
+  const r = asSuccess(
+    await run({
+      body: `${w.para('x')}<w:altChunk r:id="rIdC"/><w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>`,
+      rels: [
+        { id: 'rIdH', type: DOCX_REL.header, target: '../../../../etc/passwd' },
+        { id: 'rIdC', type: DOCX_REL.aFChunk, target: '../../outside.docx' },
+      ],
+    }),
+  )
+  expect(r).toMatchObject({ status: 'partial', text: 'x' })
+  expect(r.warnings.map((x) => [x.code, x.part])).toEqual([
+    ['PART_SKIPPED', 'outside.docx'],
+    ['PART_SKIPPED', 'etc/passwd'],
+  ])
+})
+it('reads D05 and D07 characters in Word text', async () => {
+  expect(
+    asSuccess(
+      await run({ body: w.p('<w:r><w:t>a\u2028b\u0085c</w:t><w:t xml:space="preserve">d\r\ne\rf</w:t></w:r>') }),
+    ).text,
+  ).toBe('a\nb\ncd\ne\nf')
+})
+it('a body longer than maxOutputChars is cut at a block within the limit; in error mode it is LIMIT_EXCEEDED', async () => {
+  const doc = buildDocx({ body: Array.from({ length: 10 }, (_, i) => w.para(`paragraf${i}`)).join('') })
+  const limits = { maxOutputChars: 40 }
+  expect(await extract(doc, { limits })).toMatchObject({
+    status: 'partial',
+    text: 'paragraf0\n\nparagraf1\n\nparagraf2',
+    stats: { blocks: 3, chars: 31 },
+    warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxOutputChars' }],
+  })
+  expect(asFailure(await extract(doc, { limits, onOutputLimit: 'error' })).error).toEqual({
+    code: 'LIMIT_EXCEEDED',
+    message: 'The extracted output is larger than maxOutputChars (40 characters)',
+    limit: 'maxOutputChars',
+  })
+})
+it('styles and numbering relationships whose parts are missing are PART_SKIPPED; the body is read without them', async () => {
+  const r = await run({
+    body:
+      w.para('a', '<w:pStyle w:val="B1"/>') + w.para('b', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'),
+    rels: [
+      { id: 'rIdS', type: DOCX_REL.styles, target: 'styles.xml' },
+      { id: 'rIdN', type: DOCX_REL.numbering, target: 'numbering.xml' },
+    ],
+  })
+  const skipped = (part: string) => ({
+    code: 'PART_SKIPPED',
+    part,
+    message: 'The part could not be read and was skipped: Part not found',
+  })
+  expect(asSuccess(r)).toMatchObject({
+    status: 'partial',
+    blocks: [
+      { kind: 'paragraph', text: 'a' },
+      { kind: 'paragraph', text: 'b' },
+    ],
+    warnings: [skipped('word/styles.xml'), skipped('word/numbering.xml')],
+  })
+})
+it('style chains resolve in bounded time: 50k styles whose chains are maxXmlDepth long, in a line or a cycle', async () => {
+  const style = (id: string, name: string, basedOn?: string) =>
+    w.style(
+      'paragraph',
+      id,
+      `<w:name w:val="${name}"/>${basedOn === undefined ? '' : `<w:basedOn w:val="${basedOn}"/>`}`,
+    )
+  // S0 'heading 2' … S<n-1>, each based on the one before; S0 is based on the last one in a cycle.
+  const chain = (n: number, cyclic: boolean) =>
+    Array.from({ length: n }, (_, i) =>
+      style(`S${i}`, i === 0 ? 'heading 2' : `s${i}`, i > 0 ? `S${i - 1}` : cyclic ? `S${n - 1}` : undefined),
+    ).join('')
+  // Each leaf is based on S510: its chain is 512 styles long (the default maxXmlDepth) in the line of 512, and in the
+  // cycle of 511 (the leaf, then the whole cycle). Walked whole for each leaf, that is 26M steps.
+  const leaves = Array.from({ length: 50_000 }, (_, i) => style(`L${i}`, `l${i}`, 'S510')).join('')
+  for (const [n, cyclic] of [
+    [512, false],
+    [511, true],
+  ] as const) {
+    const body =
+      w.para('zincir', `<w:pStyle w:val="S${n - 1}"/>`) +
+      Array.from({ length: 1000 }, (_, i) => w.para(`yaprak${i}`, `<w:pStyle w:val="L${i * 49}"/>`)).join('')
+    const doc = buildDocx({ styles: chain(n, cyclic) + leaves, body })
+    const started = performance.now()
+    const r = asSuccess(await extract(doc))
+    const ms = performance.now() - started
+    expect([r.status, r.blocks.length, r.blocks.every((b) => b.kind === 'heading' && b.level === 2)]).toEqual([
+      'ok',
+      1001,
+      true,
+    ])
+    expect(ms).toBeLessThan(2000)
+  }
+})

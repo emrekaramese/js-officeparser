@@ -154,7 +154,7 @@ describe('Recorder', () => {
 })
 
 describe('Recorder: the blocks budget and shared events (decisions 153, 154)', () => {
-  it('only a paragraph with text spends a block; the one that spends the last cuts at maxBlocks', () => {
+  it('only a paragraph with text spends a block; the one past the last block is recorded and cuts at maxBlocks', () => {
     const budget = { chars: 100, events: 100, blocks: 1, entries: 0 }
     const r = new Recorder(budget)
     r.paragraph('', P)
@@ -225,7 +225,6 @@ describe('Recorder: the blocks budget and shared events (decisions 153, 154)', (
     const [ea, eb] = [a.events[0], b.events[0]]
     expect(ea).toStrictEqual(['paragraph', 'x', kind, flags])
     expect(eb).not.toBe(ea)
-    expect([eb?.[2], eb?.[3]]).toEqual([ea?.[2], ea?.[3]])
     expect(eb?.[2]).toBe(ea?.[2])
     expect(eb?.[3]).toBe(ea?.[3])
     expect([ea?.[2] === kind, ea?.[3] === flags, Object.isFrozen(ea?.[2]), Object.isFrozen(ea?.[3])]).toEqual([

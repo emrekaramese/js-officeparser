@@ -1,5 +1,7 @@
 import { GCProfiler, setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
+import { type ExtractOptions, type ExtractSuccess, extract } from '../../src/index.ts'
+import { asSuccess } from './common.ts'
 
 // Node only: makes the garbage collector callable in-process (a new context gets `gc` once the flag is set).
 setFlagsFromString('--expose-gc')
@@ -35,6 +37,38 @@ export async function peakBytesAsync<T>(fn: () => Promise<T>): Promise<{ peak: n
   const stop = startPeak()
   const value = await fn()
   return { peak: stop(), value }
+}
+
+/**
+ * Extracts `bytes` with a signal that is never aborted but, at every 64th check of it (the parser checks it per
+ * chunk), measures the memory retained after a full garbage collection: the most the reading held at once (`held`).
+ * `peak` is the most heap in use after any garbage collection while it reads (peakBytesAsync), which also sees what is
+ * held only between two checks. `kept` is what is still retained once the result is returned: about what the result
+ * holds.
+ */
+export async function heldWhileReading(
+  bytes: Uint8Array,
+  options: ExtractOptions = {},
+): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> {
+  let checks = 0
+  let held = 0
+  const base = retainedBytes()
+  const signal = {
+    reason: undefined,
+    addEventListener() {},
+    removeEventListener() {},
+    get aborted() {
+      if (++checks % 64 === 0) held = Math.max(held, retainedBytes() - base)
+      return false
+    },
+  }
+  const { peak, value: r } = await peakBytesAsync(async () =>
+    asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal })),
+  )
+  const kept = retainedBytes() - base
+  // The input bytes stay reachable to the end, so that freeing them while reading does not hide what reading held.
+  expect(bytes.length).toBeGreaterThan(0)
+  return { held, peak, kept, checks, r }
 }
 
 /** Starts the measure of peakBytes; the function it returns ends it and gives it. */

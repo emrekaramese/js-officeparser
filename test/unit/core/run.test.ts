@@ -19,6 +19,7 @@ import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
 import { asFailure, ctx, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx } from '../../helpers/pptx.ts'
+import { zip } from '../../helpers/zip.ts'
 
 const fake: FormatReader = async (_p, main, out) => {
   out.add({
@@ -504,6 +505,20 @@ it('a DOC converted to DOCX is read at the root (convert hook)', async () => {
     conversion: { from: 'doc', to: 'docx' },
   })
   expect(convert).toHaveBeenCalledWith(expect.objectContaining({ from: 'doc', to: 'docx' }))
+})
+it.each([
+  ['DOC', () => cfb({ WordDocument: fib(false) }), '2.6.0'],
+  ['RTF', () => enc('{\\rtf1 x}'), '2.10.0'],
+  [
+    'ODT',
+    () => zip({ mimetype: 'application/vnd.oasis.opendocument.text', 'content.xml': '<x/>' }, { level: 0 }),
+    '2.9.0',
+  ],
+] as const)('a %s without convert gets the 2.1.0 a1 message and its native hint at the root', async (f, input, v) => {
+  expect(asFailure(await extract(input())).error).toEqual({
+    code: 'UNSUPPORTED_FORMAT',
+    message: `This is a legacy or OpenDocument file (${f}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0). Native ${f} support is planned for ${v}.`,
+  })
 })
 it.each([
   [{ pptx: fake }, 'js-officeparser/pptx', 'PDF is not supported. js-officeparser/pptx reads PPTX files.'],

@@ -4,7 +4,7 @@ import { readDocx } from '../../../src/formats/docx/read.ts'
 import { cfb } from '../../helpers/cfb.ts'
 import { asFailure, asSuccess, concat, enc, utf16le } from '../../helpers/common.ts'
 import { buildDocx, DOCX_REL, type DocxRel, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
-import { MiB, retainedBytes } from '../../helpers/heap.ts'
+import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import { SMARTART_REL_ID } from '../../helpers/pptx.ts'
 import { extractWith, readDocument } from '../../helpers/read.ts'
 import { zip } from '../../helpers/zip.ts'
@@ -642,8 +642,10 @@ describe('a cut chunk keeps what precedes it', () => {
       { limits: fitting },
     )
     expect([last.text, last.warnings]).toEqual(['önce\n\niçerik', truncated])
-    // The text boxes waiting for their anchor at the cut (in the paragraph of the cut chunk, before it) are placed
-    // there too, as at the end of a note (decision 127).
+    // A text box that ended before the cut chunk in that chunk's paragraph is placed at the cut as well, as at the end
+    // of a note (decision 127), though it does not precede the cut: it waits for that paragraph, its anchor, which the
+    // output places after the chunk. A side effect tolerated for malformed input, an altChunk inside a w:p (decision
+    // 160).
     const boxed = w.p(`${box(w.para('kutu'))}${w.r('a')}<w:altChunk r:id="rIdC"/>${w.r('b')}`)
     const placed = await read(allSpent(w.para('önce') + boxed + w.para('sonra')), { limits: fitting })
     expect([placed.blocks.map((b) => b.text), placed.warnings]).toEqual([['önce', 'kutu'], truncated])
@@ -652,31 +654,14 @@ describe('a cut chunk keeps what precedes it', () => {
 
 describe('what the recordings hold, under EDGE_LIMITS (spec §5.2)', () => {
   /**
-   * The most memory retained after a full garbage collection while the document `bytes` is read (sampled at every
-   * fourth check of the signal, which the reader makes per chunk, and once the result is returned), as
-   * test/e2e/pptx-regressions.test.ts measures it: what the reading held at once, without the garbage a collection
-   * frees (the peak in use after any collection also sees that, and varies from run to run by more than it measures).
+   * The most memory retained after a full garbage collection while the document `bytes` is read, under EDGE_LIMITS
+   * (heldWhileReading: sampled at every 64th check of the signal, which the reader makes per chunk, and once the result
+   * is returned): what the reading held at once, without the garbage a collection frees (the peak in use after any
+   * collection also sees that, and varies from run to run by more than it measures).
    */
   const held = async (bytes: Uint8Array): Promise<number> => {
-    let checks = 0
-    let most = 0
-    const base = retainedBytes()
-    const signal = {
-      reason: undefined,
-      addEventListener() {},
-      removeEventListener() {},
-      get aborted() {
-        if (++checks % 4 === 0) most = Math.max(most, retainedBytes() - base)
-        return false
-      },
-    }
-    const r = asSuccess(
-      await extractWith({ docx: readDocx }, bytes, { limits: EDGE_LIMITS, signal: signal as unknown as AbortSignal }),
-    )
-    most = Math.max(most, retainedBytes() - base)
-    // The result stays reachable to here, so that freeing it does not hide what the reading held.
-    expect(r.status).not.toBe('error')
-    return most
+    const { held, kept } = await heldWhileReading(bytes, { limits: EDGE_LIMITS })
+    return Math.max(held, kept)
   }
   /**
    * What reading `direct` holds through an altChunk, and placed directly in the body: the first is at most twice the
