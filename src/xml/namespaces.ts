@@ -21,6 +21,11 @@ export const NS = {
   manifest: 'manifest',
   m: 'm',
   xml: 'xml',
+  w14: 'w14',
+  wps: 'wps',
+  wpg: 'wpg',
+  v: 'v',
+  o: 'o',
 } as const
 
 /** The namespace the `xml` prefix is always bound to (Namespaces in XML 1.0 §3). */
@@ -59,6 +64,12 @@ const URIS: Readonly<Record<NsKey, readonly string[]>> = {
   manifest: ['urn:oasis:names:tc:opendocument:xmlns:manifest:1.0'],
   m: ['http://schemas.openxmlformats.org/officeDocument/2006/math', 'http://purl.oclc.org/ooxml/officeDocument/math'],
   xml: [XML_NAMESPACE],
+  // Word 2010 (checkboxes, text boxes and groups of shapes) and VML: known, so that mc:Ignorable never skips them.
+  w14: ['http://schemas.microsoft.com/office/word/2010/wordml'],
+  wps: ['http://schemas.microsoft.com/office/word/2010/wordprocessingShape'],
+  wpg: ['http://schemas.microsoft.com/office/word/2010/wordprocessingGroup'],
+  v: ['urn:schemas-microsoft-com:vml'],
+  o: ['urn:schemas-microsoft-com:office:office'],
 }
 
 const KEY_BY_URI: ReadonlyMap<string, string> = new Map(

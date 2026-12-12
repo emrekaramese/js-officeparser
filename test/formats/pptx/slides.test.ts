@@ -398,6 +398,41 @@ describe('root elements', () => {
     expect([r.status, r.text, r.warnings]).toEqual(['ok', 'S\n\nx', []])
   })
 })
+it('reads text in an element of the Word 2010 or VML namespaces that mc:Ignorable names; an unknown one stays skipped', async () => {
+  // Known namespaces are never ignorable (DOCX reads w14:checkbox, which Word marks ignorable); PowerPoint writes none
+  // of these in a text body, so only a crafted slide shows the difference.
+  const prefixes = ['w14', 'wps', 'wpg', 'v', 'o', 'z']
+  const decls =
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"' +
+    ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"' +
+    ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"' +
+    ' xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"' +
+    ' xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"' +
+    ` xmlns:z="urn:example:z" mc:Ignorable="${prefixes.join(' ')}"`
+  const runs = prefixes.map((p) => `<${p}:x><a:r><a:t> ${p}</a:t></a:r></${p}:x>`).join('')
+  const sp =
+    '<p:sp><p:nvSpPr><p:cNvPr id="0" name="T"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>' +
+    `<p:txBody><a:bodyPr/><a:p><a:r><a:t>a</a:t></a:r>${runs}</a:p></p:txBody></p:sp>`
+  const slide = slideXml(sp).replace('<p:sld ', `<p:sld ${decls} `)
+  const r = await read({ slides: [{ shapes: '' }], extra: { 'ppt/slides/slide1.xml': slide } })
+  expect([r.text, r.warnings]).toEqual(['a w14 wps wpg v o', []])
+})
+it('names a root element of the Word 2010 or VML namespaces by its namespace key', async () => {
+  const r = await read({
+    slides: [{ shapes: shape.textBox(['x']) }],
+    extra: { 'ppt/slides/slide1.xml': '<v:shape xmlns:v="urn:schemas-microsoft-com:vml"/>' },
+  })
+  expect(r).toMatchObject({
+    status: 'partial',
+    warnings: [
+      {
+        code: 'PART_SKIPPED',
+        part: 'ppt/slides/slide1.xml',
+        message: 'The part could not be read and was skipped: Unexpected root element <v:shape>',
+      },
+    ],
+  })
+})
 it('a corrupt presentation rels part is CORRUPT: it belongs to the main part', async () => {
   const r = await read({
     slides: [{ shapes: shape.title('A') }],

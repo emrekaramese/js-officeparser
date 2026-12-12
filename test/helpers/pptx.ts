@@ -276,7 +276,7 @@ const NS_DSP = 'http://schemas.microsoft.com/office/drawing/2008/diagram'
  * The Ids of the slide's relationships to the parts of the SmartArt diagram smartArtDeck writes: its data, layout,
  * quick style and colors (named by the frame's `dgm:relIds`), and its cached drawing (named by the data part).
  */
-const SMARTART_REL_ID = { dm: 'rId2', lo: 'rId3', qs: 'rId4', cs: 'rId5', drawing: 'rId6' } as const
+export const SMARTART_REL_ID = { dm: 'rId2', lo: 'rId3', qs: 'rId4', cs: 'rId5', drawing: 'rId6' } as const
 
 /** A `p:graphicFrame` whose `a:graphicData` has `uri` and holds `inner`. Its `cNvPr@id` is 0 (see spXml). */
 function graphicFrameXml(uri: string, inner: string, hidden: '1' | 'true' | undefined): string {
@@ -675,7 +675,7 @@ function diagramStub(root: string): string {
 }
 
 /** The data part of `spec`: its points, its connections and, with a drawing, the `dsp:dataModelExt` naming it. */
-function dataModelXml(spec: SmartArtSpec): string {
+export function dataModelXml(spec: SmartArtSpec): string {
   const pts = (spec.data ?? []).map((pt, i) => {
     const type = pt.type === undefined ? '' : ` type="${esc(pt.type)}"`
     const paras = pt.text === undefined ? '<a:p><a:endParaRPr lang="tr-TR" dirty="0"/></a:p>' : paraXml(pt.text)
@@ -700,7 +700,7 @@ function dataModelXml(spec: SmartArtSpec): string {
 }
 
 /** A cached drawing: a shape without text (as layouts draw backgrounds and arrows), then a text shape per text. */
-function drawingXml(texts: readonly string[]): string {
+export function drawingXml(texts: readonly string[]): string {
   const sp = (i: number, body: string): string =>
     `<dsp:sp modelId="{d${i}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr>` +
     `<dsp:spPr>${XFRM}<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom></dsp:spPr>${body}</dsp:sp>`

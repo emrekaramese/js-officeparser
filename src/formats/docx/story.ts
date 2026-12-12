@@ -1,0 +1,163 @@
+import { TextBuffer } from '../../text/normalize'
+import { NS } from '../../xml/namespaces'
+import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import type { ParaKind, WordprocSink } from '../wordproc/builder'
+import { symbolChar } from './sym'
+
+/** What a StoryReader needs to know about the story part it reads. */
+export interface StoryEnv {
+  /** The part's name, for its errors. */
+  readonly part: string
+  /** The local name of the part's root element, in the `w` namespace. */
+  readonly root: 'document' | 'hdr' | 'ftr' | 'footnotes' | 'endnotes' | 'comments'
+  /** limits.maxOutputChars: what a paragraph's text holds is bounded by it (TextBuffer). */
+  readonly maxChars: number
+}
+
+const PARAGRAPH: ParaKind = { kind: 'paragraph' }
+
+/**
+ * Subtrees whose content is never read, their properties included: deleted and moved-from content, field
+ * instructions, ruby readings and the old properties of tracked changes (spec §8.3).
+ */
+const EXCLUDED: ReadonlySet<string> = new Set([
+  'del',
+  'moveFrom',
+  'instrText',
+  'delInstrText',
+  'rt',
+  'pPrChange',
+  'rPrChange',
+  'tblPrChange',
+  'trPrChange',
+  'tcPrChange',
+  'sectPrChange',
+  'tblGridChange',
+  'numberingChange',
+])
+
+/** Property containers: they give no text; only the properties named for them are read inside. */
+const PROPERTIES: ReadonlySet<string> = new Set([
+  'pPr',
+  'rPr',
+  'tblPr',
+  'tblPrEx',
+  'trPr',
+  'tcPr',
+  'sectPr',
+  'tblGrid',
+  'rubyPr',
+  'sdtPr',
+  'sdtEndPr',
+])
+
+/** The text of the run content elements that stand for a character (spec §8.1, §8.3); `w:sym` is read apart. */
+const CHARACTERS: ReadonlyMap<string, string> = new Map([
+  ['tab', '\t'],
+  ['ptab', '\t'],
+  ['br', '\n'],
+  ['cr', '\n'],
+  ['noBreakHyphen', '-'],
+])
+
+/**
+ * Reads one story part of a Word document (spec §8.3) and writes its paragraphs to `sink`, in a single pass over the
+ * part's events: it knows the XML of a story, not blocks, paths or tables (WordprocBuilder's).
+ *
+ * - The root element must be `w:<env.root>`; any other throws CORRUPT (unexpectedRoot). Of a `w:document`, only the
+ *   content of `w:body` is read; the content of the other roots is not read yet (headers, notes and comments come
+ *   with Task 15).
+ * - Each `w:p` is a paragraph, written when it ends (`sink.paragraph`). Its text comes only from `w:t` (whatever its
+ *   `xml:space`), and from the run content that stands for a character: `w:tab` and `w:ptab` give a tab, `w:br` (of
+ *   any type) and `w:cr` a line break, `w:noBreakHyphen` a hyphen, `w:sym` its character (symbolChar);
+ *   `w:softHyphen`, `w:lastRenderedPageBreak` and the white space between elements give nothing. Nothing outside a
+ *   paragraph gives text.
+ * - Property containers (see PROPERTIES) give no text. The subtrees of EXCLUDED are skipped whole, inside property
+ *   containers too. Every other element, of any namespace (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`,
+ *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02); the parser has already skipped the
+ *   ignorable ones.
+ *
+ * The open paragraph's text is held in a TextBuffer, so what is held is bounded by the output limit (spec §5.2, §9).
+ * A `w:p` inside an open one (in a text box) ends a paragraph of its own; the text of the outer one so far goes with
+ * it. Errors of `sink` (StopReading once the output has stopped) pass through.
+ */
+export class StoryReader implements XmlHandler {
+  readonly #sink: WordprocSink
+  readonly #env: StoryEnv
+  /** The number of open elements. */
+  #depth = 0
+  /** The depth of the open element whose content is read (`w:body`); 0 when there is none. */
+  #storyDepth = 0
+  /** The depth of the outermost open element whose subtree is skipped; 0 when there is none. */
+  #skipDepth = 0
+  /** The depth of the outermost open property container; 0 when there is none. */
+  #propDepth = 0
+  /** The number of open `w:p`. */
+  #paragraphs = 0
+  /** The depth of the open `w:t`; 0 when there is none. */
+  #tDepth = 0
+  /** The open paragraph's text. */
+  readonly #text: TextBuffer
+
+  constructor(sink: WordprocSink, env: StoryEnv) {
+    this.#sink = sink
+    this.#env = env
+    this.#text = new TextBuffer(env.maxChars, 'block')
+  }
+
+  start(name: XmlName, attrs: XmlAttrs): void {
+    const depth = ++this.#depth
+    if (this.#skipDepth !== 0) return
+    const w = name.ns === NS.w
+    if (depth === 1) {
+      if (!w || name.local !== this.#env.root) throw unexpectedRoot(name, this.#env.part)
+      return
+    }
+    if (this.#storyDepth === 0) {
+      if (depth === 2 && w && this.#env.root === 'document' && name.local === 'body') this.#storyDepth = depth
+      else this.#skipDepth = depth
+      return
+    }
+    if (!w) return
+    if (EXCLUDED.has(name.local)) {
+      this.#skipDepth = depth
+      return
+    }
+    if (this.#propDepth !== 0) return
+    if (PROPERTIES.has(name.local)) {
+      this.#propDepth = depth
+      return
+    }
+    if (name.local === 'p') {
+      this.#paragraphs++
+      return
+    }
+    if (this.#paragraphs === 0) return
+    if (name.local === 't') {
+      this.#tDepth = depth
+      return
+    }
+    const char = CHARACTERS.get(name.local)
+    if (char !== undefined) this.#text.append(char)
+    else if (name.local === 'sym') this.#text.append(symbolChar(attrs.get('font', NS.w), attrs.get('char', NS.w)))
+  }
+
+  end(name: XmlName): void {
+    const depth = this.#depth--
+    if (this.#skipDepth !== 0) {
+      if (depth === this.#skipDepth) this.#skipDepth = 0
+      return
+    }
+    if (depth === this.#propDepth) this.#propDepth = 0
+    else if (depth === this.#tDepth) this.#tDepth = 0
+    else if (depth === this.#storyDepth) this.#storyDepth = 0
+    else if (this.#propDepth === 0 && this.#paragraphs > 0 && name.ns === NS.w && name.local === 'p') {
+      this.#paragraphs--
+      this.#sink.paragraph(this.#text.take(), PARAGRAPH)
+    }
+  }
+
+  text(text: string): void {
+    if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#text.append(text)
+  }
+}

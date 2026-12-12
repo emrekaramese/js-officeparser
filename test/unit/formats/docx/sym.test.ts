@@ -1,0 +1,105 @@
+import { symbolChar } from '../../../../src/formats/docx/sym.ts'
+
+it.each([
+  ['Symbol', 'F061', 'α'],
+  ['symbol', '0061', 'α'],
+  ['Symbol', 'F062', 'β'],
+  ['Symbol', 'F044', 'Δ'],
+  ['Symbol', 'F070', 'π'],
+  ['Symbol', 'F0B3', '≥'],
+  ['Symbol', 'F0D6', '√'],
+  ['Symbol', 'F0A5', '∞'],
+  ['Symbol', 'F0E5', '∑'],
+  ['Symbol', 'F0B4', '×'],
+  ['Symbol', 'F0B8', '÷'],
+  ['Symbol', 'F0AE', '→'],
+  ['Symbol', 'F0B0', '°'],
+  ['Symbol', 'F057', 'Ω'],
+  ['Symbol', 'F06D', 'μ'], // Greek, not the Ohm and micro signs
+  ['Symbol', 'F020', ' '],
+  ['Wingdings', 'F0A8', '☐'],
+  ['Wingdings', 'F0FD', '☒'],
+  ['Wingdings', 'F0FE', '☑'],
+  ['Wingdings', 'F0FB', '✗'],
+  ['Wingdings', 'F0FC', '✓'],
+  ['Arial', '20AC', '€'],
+  ['Arial', 'F041', 'A'],
+  [undefined, '0041', 'A'],
+  ['Arial', '1F600', '😀'],
+] as const)('%s %s → %s', (font, char, out) => expect(symbolChar(font, char)).toBe(out))
+it.each([
+  ['Arial', 'xyz'],
+  ['Arial', undefined],
+  ['Arial', ''],
+  ['Arial', 'D800'],
+  ['Arial', '0000'],
+  ['Arial', '001F'],
+  ['Arial', '110000'],
+  ['Wingdings', 'F021'],
+  ['Wingdings 2', 'F0A3'],
+  ['Webdings', 'F061'],
+] as const)('%s %s → nothing', (font, char) => expect(symbolChar(font, char)).toBe(''))
+
+it('maps the 160 Adobe Symbol codes whose Unicode value is outside the Private Use Area, one character each', () => {
+  const chars = Array.from({ length: 0xe0 }, (_, i) => symbolChar('Symbol', (0xf020 + i).toString(16)))
+  const mapped = chars.filter((c) => c !== '')
+  expect(mapped).toHaveLength(160)
+  expect(mapped.every((c) => c.length === 1 && !(c >= '' && c <= ''))).toBe(true)
+})
+it('keeps the angle brackets U+2329 and U+232A, which Unicode normalization would turn into U+3008 and U+3009', () => {
+  expect([symbolChar('Symbol', 'F0E1'), symbolChar('Symbol', 'F0F1')]).toEqual(['〈', '〉'])
+})
+
+describe('choices the rules leave open', () => {
+  it('a code that F000–F0FF lowers below 0x20 gives nothing', () => {
+    expect([symbolChar('Arial', 'F000'), symbolChar('Arial', 'F01F'), symbolChar('Symbol', 'F009')]).toEqual([
+      '',
+      '',
+      '',
+    ])
+  })
+  it('takes the code with the white space xsd:hexBinary collapses around it, and nothing else', () => {
+    expect([symbolChar('Symbol', ' F061\t'), symbolChar('Arial', '\r\n0041 ')]).toEqual(['α', 'A'])
+    expect([symbolChar('Arial', '00 41'), symbolChar('Arial', ' 0041'), symbolChar('Arial', '+41')]).toEqual([
+      '',
+      '',
+      '',
+    ])
+  })
+  it('compares the font name ignoring case only: surrounding white space makes it another font', () => {
+    expect([symbolChar('SYMBOL', 'F061'), symbolChar(' Symbol', 'F061'), symbolChar('WINGDINGS', 'F0FC')]).toEqual([
+      'α',
+      'a',
+      '✓',
+    ])
+  })
+  it('a Symbol code outside Adobe Symbol, or one that goes to the Private Use Area, gives nothing', () => {
+    // 0x7F–0x9F and 0xF0 are not in the mapping file; 0x60 (radical extender) and 0xE6 (paren top) go to the PUA.
+    const codes = ['F07F', 'F080', 'F09F', 'F0F0', 'F060', 'F0E6', 'F0FE', '03B1', '2022', '0100']
+    expect(codes.map((c) => symbolChar('Symbol', c))).toEqual(codes.map(() => ''))
+  })
+  it('a Symbol code the mapping file gives two values takes the smallest, except those the rules name', () => {
+    // 0xA4: U+2044 FRACTION SLASH and U+2215 DIVISION SLASH.
+    expect(symbolChar('Symbol', 'F0A4')).toBe('⁄')
+  })
+  it('the Wingdings checkboxes also come from their low-byte codes; other Wingdings codes give nothing', () => {
+    expect([symbolChar('Wingdings', '00FC'), symbolChar('Wingdings', '00A8'), symbolChar('Wingdings', '01FC')]).toEqual(
+      ['✓', '☐', ''],
+    )
+    expect([symbolChar('wingdings 3', '0041'), symbolChar('WEBDINGS', '0041'), symbolChar('Wingding', '0041')]).toEqual(
+      ['', '', 'A'],
+    )
+  })
+  it('another font gives the code itself: C1 controls, noncharacters and the highest code point included', () => {
+    expect([symbolChar('Arial', '007F'), symbolChar('Arial', 'FFFF'), symbolChar('Arial', '10FFFF')]).toEqual([
+      '\u007F',
+      '￿',
+      '\u{10FFFF}',
+    ])
+    expect([
+      symbolChar('Arial', 'DFFF'),
+      symbolChar('Arial', `${'0'.repeat(500)}41`),
+      symbolChar('Arial', 'F'.repeat(40)),
+    ]).toEqual(['', 'A', ''])
+  })
+})

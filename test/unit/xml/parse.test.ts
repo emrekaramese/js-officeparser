@@ -118,12 +118,48 @@ it('never skips the root element as ignorable (D06)', async () => {
   ).toBe('+urn:zz:root +p:c "kept" -c -root')
 })
 
+it('does not skip a known namespace that mc:Ignorable names (w14)', async () => {
+  const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+  expect(await run(`<p:a ${P} ${MC} ${W14} mc:Ignorable="w14"><w14:checkbox/></p:a>`)).toBe(
+    '+p:a +w14:checkbox -checkbox -a',
+  )
+})
+it('keeps the elements and attributes of the Word 2010 and VML namespaces that mc:Ignorable names', async () => {
+  const decls =
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"' +
+    ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"' +
+    ' xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"' +
+    ' xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"'
+  const ev: string[] = []
+  const h: XmlHandler = {
+    start: (n, a) =>
+      ev.push(`+${n.ns}:${n.local}[${['w14', 'wps', 'wpg', 'v', 'o'].map((k) => a.get('id', k)).join()}]`),
+    end: () => {},
+    text: (t) => ev.push(t),
+  }
+  async function* one() {
+    yield enc(
+      `<p:a ${P} ${MC} ${decls} mc:Ignorable="w14 wps wpg v o"><p:b w14:id="1" wps:id="2" wpg:id="3" v:id="4" o:id="5"/>` +
+        '<w14:c>a</w14:c><wps:c>b</wps:c><wpg:c>c</wpg:c><v:c>d</v:c><o:c>e</o:c></p:a>',
+    )
+  }
+  await parseXml(one(), h, createCtx(resolveOptions({})), 'x.xml')
+  expect(ev.join(' ')).toBe(
+    '+p:a[,,,,] +p:b[1,2,3,4,5] +w14:c[,,,,] a +wps:c[,,,,] b +wpg:c[,,,,] c +v:c[,,,,] d +o:c[,,,,] e',
+  )
+})
+
 describe('namespace table', () => {
   it('maps Transitional and Strict URIs to one key and leaves unknown URIs as they are', () => {
     expect(canonicalNs('http://schemas.openxmlformats.org/drawingml/2006/main')).toBe(NS.a)
     expect(canonicalNs('http://purl.oclc.org/ooxml/drawingml/main')).toBe(NS.a)
     expect(canonicalNs('http://purl.oclc.org/ooxml/officeDocument/extendedProperties')).toBe(NS.ep)
     expect(canonicalNs('http://www.w3.org/XML/1998/namespace')).toBe(NS.xml)
+    expect(canonicalNs('http://schemas.microsoft.com/office/word/2010/wordml')).toBe(NS.w14)
+    expect(canonicalNs('http://schemas.microsoft.com/office/word/2010/wordprocessingShape')).toBe(NS.wps)
+    expect(canonicalNs('http://schemas.microsoft.com/office/word/2010/wordprocessingGroup')).toBe(NS.wpg)
+    expect(canonicalNs('urn:schemas-microsoft-com:vml')).toBe(NS.v)
+    expect(canonicalNs('urn:schemas-microsoft-com:office:office')).toBe(NS.o)
     expect(canonicalNs('urn:zz')).toBe('urn:zz')
     expect(canonicalNs('')).toBe('')
   })
