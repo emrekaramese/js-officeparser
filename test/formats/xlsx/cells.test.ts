@@ -1,0 +1,510 @@
+import type { TableBlock } from '../../../src/api/types.ts'
+import { book, type XlsxSpec } from '../../helpers/xlsx.ts'
+
+const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const FORMULA_MESSAGE = 'Formulas without a cached result are left empty; formulas are not evaluated'
+const table = async (spec: XlsxSpec) => {
+  const r = await book(spec)
+  const t = r.blocks.find((b): b is TableBlock => b.kind === 'table')
+  return { r, t }
+}
+
+it('reads every cell type (XLSX-03, -22, -29)', async () => {
+  const { t } = await table({
+    sheets: [
+      {
+        name: 'T',
+        rows: [
+          [
+            { t: 'b', v: '1' },
+            { t: 'b', v: 'false' },
+            { t: 'b', v: 'evet' },
+            { t: 'e', v: '#N/A' },
+            { t: 'str', v: '  boşluklu  ' },
+            { t: 'inlineStr', is: '<t xml:space="preserve"> satır içi </t>' },
+            { t: 'd', v: '2024-01-15T00:00:00' },
+            { t: 'd', v: '2024-01-15T13:45:30.5Z' },
+            { t: 'd', v: 'dün' },
+            { t: 'n', v: ' 1.5E3 ' },
+            { v: 'INF' },
+            { t: 'zz', v: 'tuhaf' },
+            { v: '' },
+            { t: 's', v: '99' },
+          ],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.columnNumbers?.length, t?.text]).toEqual([
+    [
+      [
+        true,
+        false,
+        null,
+        '#N/A',
+        '  boşluklu  ',
+        ' satır içi ',
+        '2024-01-15',
+        '2024-01-15T13:45:30',
+        'dün',
+        1500,
+        'INF',
+        'tuhaf',
+      ],
+    ],
+    12,
+    'TRUE | FALSE |  | #N/A | boşluklu | satır içi | 2024-01-15 | 2024-01-15T13:45:30 | dün | 1500 | INF | tuhaf',
+  ])
+})
+
+it('writes dates, times, percents and other formats by the cell style (XLSX-04…06, -30…-32, X5)', async () => {
+  const { t } = await table({
+    styles: {
+      numFmts: [
+        [164, 'dd.mm.yyyy'],
+        [165, '[h]:mm'],
+        [166, '0.0%'],
+        [167, '#,##0.00 "₺"'],
+      ],
+      xfs: [0, 14, 22, 21, 164, 165, 166, 9, 167, 31],
+    },
+    sheets: [
+      {
+        name: 'F',
+        rows: [
+          [
+            { v: '45306', s: 1 },
+            { v: '45306.5', s: 2 },
+            { v: '0.75', s: 3 },
+            { v: '45306', s: 4 },
+            { v: '1.5', s: 5 },
+            { v: '0.1234', s: 6 },
+            { v: '0.19', s: 7 },
+            { v: '1234.5', s: 8 },
+            { v: '45306', s: 9 },
+            { v: '45306', s: 99 },
+            { v: '45306', s: 'x' },
+          ],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.text]).toEqual([
+    [
+      [
+        '2024-01-15',
+        '2024-01-15T12:00:00',
+        '18:00:00',
+        '2024-01-15',
+        1.5,
+        0.1234,
+        0.19,
+        1234.5,
+        '2024-01-15',
+        45306,
+        45306,
+      ],
+    ],
+    '2024-01-15 | 2024-01-15T12:00:00 | 18:00:00 | 2024-01-15 | 1.5 | 12.3% | 19% | 1234.5 | 2024-01-15 | 45306 | 45306',
+  ])
+})
+
+it('uses the 1904 date system of the workbook; serial 60 is 1900-02-29 (XLSX-30)', async () => {
+  const cells = [
+    { v: '43830', s: 1 },
+    { v: '60', s: 1 },
+  ]
+  const styles = { xfs: [0, 14] }
+  expect((await table({ styles, date1904: '1', sheets: [{ name: 'M', rows: [cells] }] })).t?.rows).toEqual([
+    ['2024-01-01', '1904-03-01'],
+  ])
+  // LibreOffice writes the boolean as "true".
+  expect((await table({ styles, date1904: 'true', sheets: [{ name: 'L', rows: [cells] }] })).t?.rows).toEqual([
+    ['2024-01-01', '1904-03-01'],
+  ])
+  expect((await table({ styles, sheets: [{ name: 'W', rows: [cells] }] })).t?.rows).toEqual([
+    ['2019-12-31', '1900-02-29'],
+  ])
+})
+
+it('shared strings are normalized; inline strings keep their spaces, CDATA and line breaks (XLSX-02, -15, -33)', async () => {
+  const { t } = await table({
+    sst: `<sst xmlns="${NS}"><si><t xml:space="preserve">  paylaşılan  </t></si><si><t>a_x000D_b</t></si></sst>`,
+    sheets: [
+      {
+        name: 'M',
+        rows: [
+          [
+            { t: 's', v: '0' },
+            { t: 's', v: '1' },
+            { t: 'inlineStr', is: '<t><![CDATA[<b>kalın</b>]]></t>' },
+            { t: 'inlineStr', is: '<t xml:space="preserve">x&#13;\ny</t>' },
+            {
+              t: 'inlineStr',
+              is: '<r><t>a</t></r><r><t xml:space="preserve"> b</t></r><rPh sb="0" eb="1"><t>fon</t></rPh>',
+            },
+            { t: 'str', v: '_x0041_ ' },
+          ],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.text]).toEqual([
+    [['paylaşılan', 'a\nb', '<b>kalın</b>', 'x\ny', 'a b', 'A ']],
+    'paylaşılan | a b | <b>kalın</b> | x y | a b | A',
+  ])
+})
+
+it('leaves formulas without a cached result empty with one warning per sheet (XLSX-16, D11)', async () => {
+  const { r, t } = await table({
+    sheets: [
+      {
+        name: 'F',
+        rows: [
+          [{ f: 'SUM(B1:C1)' }, 2, 3, { f: 'B1*2', v: '4' }],
+          [
+            { f: '1/0', t: 'e', v: '#DIV/0!' },
+            { t: 'str', f: '""', v: '' },
+            { f: 'NOW()' },
+            { f: 'A1', t: 'str' },
+            { xml: '<c r="E2"><f t="shared" si="0"/></c>' },
+          ],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.text]).toEqual([
+    [
+      [null, 2, 3, 4],
+      ['#DIV/0!', null, null, null],
+    ],
+    ' | 2 | 3 | 4\n#DIV/0!',
+  ])
+  expect([r.status, r.warnings]).toEqual([
+    'ok',
+    [{ code: 'FORMULA_RESULT_MISSING', message: FORMULA_MESSAGE, part: 'xl/worksheets/sheet1.xml', count: 4 }],
+  ])
+})
+
+it('a shared formula gives the cached values of its master and its followers, with no warning (Appendix A, XLSX-16)', async () => {
+  const { r, t } = await table({
+    sheets: [
+      {
+        name: 'P',
+        rows: [
+          [1, { xml: '<c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>2</v></c>' }],
+          [2, { xml: '<c r="B2"><f t="shared" si="0"/><v>4</v></c>' }],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.columnNumbers, t?.text, r.warnings]).toEqual([
+    [
+      [1, 2],
+      [2, 4],
+    ],
+    [1, 2],
+    '1 | 2\n2 | 4',
+    [],
+  ])
+})
+
+it('reads a worksheet as Excel 365 writes it: only the cells', async () => {
+  // Ignorable revision attributes, a dynamic-array cell (cm, not vm), data validation, protection, a header and an
+  // extLst whose x14 data validation holds formula text: none of it is a cell, none of it warns.
+  const xml =
+    `<worksheet xmlns="${NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"` +
+    ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac xr xr2 xr3"' +
+    ' xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"' +
+    ' xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision"' +
+    ' xmlns:xr2="http://schemas.microsoft.com/office/spreadsheetml/2015/revision2"' +
+    ' xmlns:xr3="http://schemas.microsoft.com/office/spreadsheetml/2016/revision3" xr:uid="{00000000-0001-0000-0000-000000000000}">' +
+    '<dimension ref="A1:B3"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>' +
+    '<sheetFormatPr defaultRowHeight="15" x14ac:dyDescent="0.25"/><sheetData>' +
+    '<row r="1" spans="1:2" x14ac:dyDescent="0.25"><c r="A1" cm="1"><f t="array" ref="A1:A3">SEQUENCE(3)</f><v>1</v></c>' +
+    '<c r="B1" t="inlineStr"><is><t>evet</t></is></c></row>' +
+    '<row r="2" spans="1:2" x14ac:dyDescent="0.25"><c r="A2"><v>2</v></c></row>' +
+    '<row r="3" spans="1:2" x14ac:dyDescent="0.25"><c r="A3"><v>3</v></c></row></sheetData>' +
+    '<sheetProtection algorithmName="SHA-512" hashValue="aGFzaA==" saltValue="dHV6" spinCount="100000" sheet="1"/>' +
+    '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showInputMessage="1" sqref="B1">' +
+    '<formula1>"evet,hayır"</formula1></dataValidation></dataValidations>' +
+    '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>' +
+    '<headerFooter><oddHeader>&amp;C&amp;"Calibri"Gizli başlık</oddHeader><oddFooter>Sayfa &amp;P</oddFooter></headerFooter>' +
+    '<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">' +
+    '<x14:dataValidations count="1" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">' +
+    '<x14:dataValidation type="list" allowBlank="1"><x14:formula1><xm:f>Liste!$A$1:$A$3</xm:f></x14:formula1>' +
+    '<xm:sqref>B2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>'
+  const { r, t } = await table({ sheets: [{ name: 'E', xml }] })
+  expect([t?.rows, r.warnings]).toEqual([
+    [
+      [1, 'evet'],
+      [2, null],
+      [3, null],
+    ],
+    [],
+  ])
+})
+
+it('warns once per sheet on rich-value cells and still writes their cached value (XLSX-13)', async () => {
+  const { r, t } = await table({
+    sheets: [{ name: 'R', rows: [[{ t: 'e', vm: 1, v: '#VALUE!' }, { vm: 2, v: '5' }, 'x']] }],
+  })
+  expect([t?.rows, r.warnings]).toEqual([
+    [['#VALUE!', 5, 'x']],
+    [
+      {
+        code: 'UNSUPPORTED_CONTENT',
+        message: 'Rich-value cells are not extracted',
+        part: 'xl/worksheets/sheet1.xml',
+        kind: 'richvalue',
+        count: 2,
+      },
+    ],
+  ])
+})
+
+it('keeps emoji ZWJ sequences, ZWNJ, right-to-left and CJK text exactly (Review Focus 5)', async () => {
+  const ZWJ = String.fromCharCode(0x200d)
+  const ZWNJ = String.fromCharCode(0x200c)
+  const family = `👩${ZWJ}👩${ZWJ}👧`
+  const persian = `می${ZWNJ}خواهم`
+  const { t } = await table({
+    sheets: [{ name: 'U', rows: [[family, { t: 'inlineStr', is: `<t>${persian}</t>` }, 'مرحبا بالعالم', '東京都']] }],
+  })
+  expect([t?.rows, t?.text]).toEqual([
+    [[family, persian, 'مرحبا بالعالم', '東京都']],
+    `${family} | ${persian} | مرحبا بالعالم | 東京都`,
+  ])
+})
+
+it('never reads comments, threaded comments or notes, even with include.comments (XLSX-14)', async () => {
+  // Linked as Excel links them: from the sheet rels, the note's VML named by <legacyDrawing>.
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+  const comments =
+    `<comments xmlns="${NS}"><authors><author>Yazar</author></authors><commentList>` +
+    '<comment ref="A1" authorId="0"><text><r><t>yorum metni</t></r></text></comment></commentList></comments>'
+  const threaded =
+    '<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">' +
+    '<threadedComment ref="A1" dT="2024-01-15T10:00:00.00" personId="{00000000-0000-0000-0000-000000000001}" id="{00000000-0000-0000-0000-000000000002}">' +
+    '<text>zincir yorumu</text></threadedComment></ThreadedComments>'
+  const vml =
+    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+    '<v:shape id="_x0000_s1025" type="#_x0000_t202"><v:textbox><div>not metni</div></v:textbox>' +
+    '<x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>'
+  const r = await book(
+    {
+      sheets: [
+        {
+          name: 'C',
+          rows: [['a']],
+          after: '<legacyDrawing r:id="rIdVml"/>',
+          rels: [
+            { id: 'rIdCm', type: `${REL}comments`, target: '../comments1.xml' },
+            {
+              id: 'rIdTc',
+              type: 'http://schemas.microsoft.com/office/2017/10/relationships/threadedComment',
+              target: '../threadedComments/threadedComment1.xml',
+            },
+            { id: 'rIdVml', type: `${REL}vmlDrawing`, target: '../drawings/vmlDrawing1.vml' },
+          ],
+        },
+      ],
+      extra: {
+        'xl/comments1.xml': comments,
+        'xl/threadedComments/threadedComment1.xml': threaded,
+        'xl/drawings/vmlDrawing1.vml': vml,
+      },
+    },
+    { include: { comments: true } },
+  )
+  expect([r.text, r.warnings]).toEqual(['C\n\na', []])
+})
+
+it('reads prefixed SpreadsheetML with single-quoted attributes (XLSX-40)', async () => {
+  const xml =
+    `<x:worksheet xmlns:x='${NS}'><x:sheetData><x:row r='1'><x:c r='A1' t='inlineStr'><x:is><x:t>önekli</x:t></x:is></x:c>` +
+    "<x:c r='B1'><x:v>7</x:v></x:c></x:row></x:sheetData></x:worksheet>"
+  expect((await table({ sheets: [{ name: 'P', xml }] })).t?.rows).toEqual([['önekli', 7]])
+})
+
+it('reads a workbook as openpyxl writes it: inline strings, formulas without values, no styles part', async () => {
+  const { r, t } = await table({
+    styles: null,
+    sheets: [
+      {
+        name: 'O',
+        rows: [
+          [
+            { t: 'inlineStr', is: '<t>Ad</t>' },
+            { t: 'inlineStr', is: '<t>Toplam</t>' },
+          ],
+          [{ t: 'inlineStr', is: '<t>A</t>' }, { f: 'SUM(1,2)' }],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, r.status, r.warnings.map((w) => [w.code, w.count])]).toEqual([
+    [
+      ['Ad', 'Toplam'],
+      ['A', null],
+    ],
+    'ok',
+    [['FORMULA_RESULT_MISSING', 1]],
+  ])
+})
+
+describe('cell values and warnings: the rules the brief leaves open', () => {
+  const sheet = (cells: string) =>
+    `<worksheet xmlns="${NS}"><sheetData><row r="1">${cells}</row></sheetData></worksheet>`
+  const one = async (cells: string, opts?: Parameters<typeof book>[1]) => {
+    const r = await book({ sheets: [{ name: 'S', xml: sheet(cells) }] }, opts)
+    return { r, t: r.blocks.find((b): b is TableBlock => b.kind === 'table') }
+  }
+  const formulaCount = (r: { warnings: readonly { code: string; count?: number }[] }) =>
+    r.warnings.find((w) => w.code === 'FORMULA_RESULT_MISSING')?.count ?? 0
+
+  it('a date cell: midnight and a missing time give the date, the seconds default to 00; anything else stays as written', async () => {
+    const values = [
+      ' 2024-01-15 ',
+      '2024-01-15T13:45',
+      '2024-01-15T00:00:00.9',
+      '2024-01-15+03:00',
+      '2024-01-15T13:45:30-05:00',
+      '2024-13-45',
+      '2024-1-5',
+      '2024-01-15T13',
+      '2024-01-15 13:45:30',
+      `2024-01-15T13:45:30.${'5'.repeat(45)}`,
+      `2024-01-15T13:45:30.${'5'.repeat(44)}`,
+    ]
+    const { t } = await one(values.map((v) => `<c t="d" s="1"><v>${v}</v></c>`).join(''))
+    expect(t?.rows).toEqual([
+      [
+        '2024-01-15',
+        '2024-01-15T13:45:00',
+        '2024-01-15',
+        '2024-01-15',
+        '2024-01-15T13:45:30',
+        // The digits are not checked against the calendar.
+        '2024-13-45',
+        '2024-1-5',
+        '2024-01-15T13',
+        '2024-01-15 13:45:30',
+        // 65 characters: longer than a value read as a date.
+        `2024-01-15T13:45:30.${'5'.repeat(45)}`,
+        '2024-01-15T13:45:30',
+      ],
+    ])
+  })
+
+  it('a boolean is xsd:boolean, trimmed and case-sensitive; an error is trimmed; a type is trimmed and case-sensitive', async () => {
+    const cells = [
+      '<c t="b"><v> 1 </v></c>',
+      '<c t="b"><v> true </v></c>',
+      '<c t="b"><v>TRUE</v></c>',
+      '<c t="b"><v>2</v></c>',
+      '<c t=" b "><v>0</v></c>',
+      '<c t="B"><v>1</v></c>',
+      '<c t="e"><v> #REF! </v></c>',
+      '<c t="zz"><v> a </v></c>',
+      '<c t="d"><v> dün </v></c>',
+    ]
+    const { t } = await one(cells.join(''))
+    expect([t?.rows, t?.text]).toEqual([
+      [[true, true, null, null, false, '1', '#REF!', ' a ', ' dün ']],
+      'TRUE | TRUE |  |  | FALSE | 1 | #REF! | a | dün',
+    ])
+  })
+
+  it('an inline string is the text of its x:is, of its x:v without one; x:is gives no other type text', async () => {
+    const cells = [
+      // x:v before and after x:is: only x:is counts.
+      '<c t="inlineStr"><v>önce</v><is><t>iç</t></is><v>sonra</v></c>',
+      '<c t="inlineStr"><v>yalnız v</v></c>',
+      // Two x:is are joined, as two x:v are.
+      '<c t="inlineStr"><is><t>a</t></is><is><t>b</t></is></c>',
+      // Text in x:is of another type is not read; the x:is is still a cached value: no formula warning.
+      '<c t="str"><f>A1</f><is><t>yok</t></is></c>',
+      '<c><is><t>yok</t></is></c>',
+      // As in shared strings: an unknown wrapper is descended into; run and phonetic properties and nested x:t give
+      // no text; a t of another namespace is not x:t.
+      `<c t="inlineStr"><is><foo><t>x</t></foo><r><rPr><t>R</t></rPr><t>y</t></r><phoneticPr><t>P</t></phoneticPr><t>z<t>N</t></t><o:t xmlns:o="urn:o">O</o:t></is></c>`,
+      // Only x:v and x:is themselves: not another child of the cell after them.
+      '<c><v>1</v><foo>9</foo></c>',
+      '<c t="inlineStr"><is><t>a</t></is><foo><t>b</t></foo></c>',
+    ]
+    const { r, t } = await one(cells.join(''))
+    expect([t?.rows, t?.columnNumbers, r.warnings]).toEqual([
+      [['iç', 'yalnız v', 'ab', null, null, 'xyz', 1, 'a']],
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      [],
+    ])
+  })
+
+  it('a formula is an x:f child of the cell; an empty x:v or x:is is a cached value', async () => {
+    const cells = [
+      '<c><f>1</f><v></v></c>',
+      '<c t="inlineStr"><f>1</f><is/></c>',
+      '<c><f/></c>',
+      '<c><foo><f>1</f></foo></c>',
+      `<c><o:f xmlns:o="urn:o">1</o:f></c>`,
+      '<c t="e"><f>1/0</f><v>#DIV/0!</v></c>',
+    ]
+    const { r, t } = await one(cells.join(''))
+    expect([t?.rows, t?.columnNumbers, formulaCount(r)]).toEqual([[['#DIV/0!']], [6], 1])
+  })
+
+  it('warns once per sheet part: each sheet has its own count', async () => {
+    const r = await book({
+      sheets: [
+        { name: 'A', rows: [[{ f: 'X' }, { f: 'Y' }]] },
+        { name: 'B', rows: [[{ f: 'Z' }, { vm: 1 }]] },
+      ],
+    })
+    expect(r.warnings.map((w) => [w.code, w.part, w.count])).toEqual([
+      ['FORMULA_RESULT_MISSING', 'xl/worksheets/sheet1.xml', 2],
+      ['UNSUPPORTED_CONTENT', 'xl/worksheets/sheet2.xml', 1],
+      ['FORMULA_RESULT_MISSING', 'xl/worksheets/sheet2.xml', 1],
+    ])
+    // A rich-value cell without a cached value warns too, and gives no cell: no sheet has a filled cell.
+    expect([r.status, r.blocks]).toEqual(['empty', []])
+  })
+
+  it('an excluded hidden sheet gives no formula or rich-value warning; an included one does', async () => {
+    // Before its first filled cell, which counts it and ends its reading.
+    const rows = [[{ f: 'X' }, { vm: 1 }, { vm: 2, t: 'e', v: '#VALUE!' }, { vm: 3 }]]
+    const spec: XlsxSpec = { sheets: [{ name: 'G', state: 'hidden', rows }] }
+    const excluded = await book(spec)
+    expect([excluded.warnings, excluded.hidden.sheets]).toEqual([[], 1])
+    const included = await book(spec, { include: { hidden: true } })
+    expect(included.warnings.map((w) => [w.code, w.count])).toEqual([
+      ['UNSUPPORTED_CONTENT', 3],
+      ['FORMULA_RESULT_MISSING', 1],
+    ])
+  })
+
+  it('a cell outside the sheet gives no value and no warning', async () => {
+    const cells =
+      '<c r="XFE1"><f>1</f></c><c r="AAAA1" vm="1"><v>1</v></c><c><f>1</f></c><c r="XFD1" vm="1"><f>1</f></c>'
+    const far = '<row r="1048577"><c r="A1048577"><f>1</f></c><c r="B1048577" vm="1"><v>2</v></c></row>'
+    const r = await book({
+      sheets: [
+        {
+          name: 'S',
+          xml: `<worksheet xmlns="${NS}"><sheetData><row r="1">${cells}</row>${far}</sheetData></worksheet>`,
+        },
+      ],
+    })
+    expect(r.warnings.map((w) => [w.code, w.count])).toEqual([
+      ['UNSUPPORTED_CONTENT', 1],
+      ['FORMULA_RESULT_MISSING', 1],
+    ])
+  })
+
+  it('the cell that cuts the sheet and the cells after it give no warning', async () => {
+    // Row 4's first filled cell finds the three rows held too many for maxCells: it cuts the sheet.
+    const rows = [['a', 'b'], ['c', 'd'], ['e', 'f'], [{ vm: 1, v: 'g' }], [{ f: 'X' }, { vm: 1, v: '1' }]]
+    const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 4 } })
+    expect([r.text, r.warnings.map((w) => w.code)]).toEqual(['S\n\na | b\nc | d', ['OUTPUT_TRUNCATED']])
+  })
+})

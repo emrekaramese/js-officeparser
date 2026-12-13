@@ -48,7 +48,8 @@ export interface SheetSpec {
   after?: string
   /** Written as given: the whole worksheet part instead of the one built from rows, cols, merges and drawing. */
   xml?: string
-  /** The r:id written for this sheet in workbook.xml; default rIdS<n>. The rels part keeps relsId. */
+  /** The r:id written for this sheet in workbook.xml; default relsId (so rIdS<n> when neither is set). The rels part
+   *  keeps relsId. */
   relId?: string
   /** The Id of this sheet's relationship in the workbook rels part; default rIdS<n>. */
   relsId?: string

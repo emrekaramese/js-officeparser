@@ -514,21 +514,23 @@ describe('worksheet cells (XLSX-03)', () => {
     expect((await rowsOf(far))?.rowNumbers).toEqual([1_048_576])
   })
 
-  it('a column is that of the leading letters of r, else the cell before plus one', async () => {
+  it('a column is that of the leading letters of r, else the cell before plus one; past XFD the cell is dropped', async () => {
     const cells = [
       c('c1', '3'),
       c(null, '4'),
       c('1A', '5'),
-      c('AAAA1', '6'),
-      c('XFE1', '7'),
-      c('Ç1', '8'),
-      c('', '9'),
+      c('Ç1', '6'),
+      c('', '7'),
+      c('AAAA1', '8'),
+      c('XFE1', '9'),
+      // A cell without r after one past XFD is past it too, as the rows after a row past the last one are.
+      c(null, '10'),
       c('L', '12'),
       c('n$7', '14'),
     ].join('')
     expect(await rowsOf(worksheet(`<row r="1">${cells}</row>`))).toMatchObject({
       columnNumbers: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-      rows: [[3, 4, 5, 6, 7, 8, 9, null, null, 12, null, 14]],
+      rows: [[3, 4, 5, 6, 7, null, null, null, null, 12, null, 14]],
     })
     // Each row starts again at column 1; the last column is XFD.
     const rows = `<row r="1">${c('XFD1', '1')}</row><row r="2">${c(null, '2')}${c('XFD2', '3')}${c(null, '4')}</row>`
@@ -605,14 +607,14 @@ describe('worksheet cells (XLSX-03)', () => {
     expect(t?.text).toBe('50%')
   })
 
-  it('reads x:v only in a cell of a row of sheetData; other types are their text as it is', async () => {
+  it('reads x:v only in a cell of a row of sheetData, and only its own text', async () => {
     const xml = worksheet(
       `<row r="1"><c r="A1"><v>1<x:b xmlns:x="${NS_X}">9</x:b>2</v></c><c r="B1" t="b"><v>1</v></c>` +
         `<c r="C1" t="str"><v> a </v></c><x r="D1"><v>4</v></x><c r="E1"><foo><v>5</v></foo></c></row>` +
         `<c r="A2"><v>6</v></c><foo><c r="F1"><v>8</v></c></foo>`,
       `<foo><row r="3"><c r="A3"><v>7</v></c></row></foo>`,
     )
-    expect(await rowsOf(xml)).toMatchObject({ rows: [[12, '1', ' a ']], rowNumbers: [1] })
+    expect(await rowsOf(xml)).toMatchObject({ rows: [[12, true, ' a ']], rowNumbers: [1] })
   })
 
   it('reads the dates of the 1904 date system when workbookPr says so (XLSX-30)', async () => {

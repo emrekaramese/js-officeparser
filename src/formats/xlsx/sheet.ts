@@ -4,7 +4,7 @@ import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
 import { GENERAL, type NumFmt, numberCell } from '../sheet/numfmt'
-import { CellText } from './strings'
+import { CellText, TEXTLESS } from './strings'
 
 /** 1–3 ASCII letters, case-insensitive, A…XFD → 1…16384; anything else → undefined. */
 export function columnOf(letters: string): number | undefined {
@@ -19,12 +19,15 @@ export function columnOf(letters: string): number | undefined {
   return column <= MAX_COLUMNS ? column : undefined
 }
 
-/** The column of a cell ref (`B3`, `b3`): columnOf its leading ASCII letters; undefined when they are not a column. */
+/**
+ * The column of a cell ref (`B3`, `b3`): columnOf its leading ASCII letters; MAX_COLUMNS + 1 when they name a column
+ * past XFD (`XFE1`, `AAAA1`), which puts the cell outside the sheet; undefined when it has none (`1A`, `Ç1`, '').
+ */
 function refColumn(ref: string): number | undefined {
   let end = 0
-  // A fourth letter already makes it no column: the rest is not scanned.
+  // A fourth letter already makes it a column past XFD: the rest is not scanned.
   while (end < 4 && end < ref.length && isLetter(ref.charCodeAt(end))) end++
-  return columnOf(ref.slice(0, end))
+  return end === 0 ? undefined : (columnOf(ref.slice(0, end)) ?? MAX_COLUMNS + 1)
 }
 
 function isLetter(c: number): boolean {
@@ -52,8 +55,27 @@ function unsignedInt(value: string | undefined, max: number): number | undefined
 
 /** The XSD double lexical form of a number (no INF or NaN): what a numeric cell's value must be (XLSX-03). */
 const XSD_DOUBLE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/
-/** The longest trimmed value read as a number; longer ones stay text. */
-const MAX_NUMBER_CHARS = 64
+/**
+ * `[Plan kararı]` The text of a date cell (`t="d"`) that is read as a date: an xsd:date or xsd:dateTime, its seconds
+ * and their fraction optional, with or without a time zone.
+ */
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(T(\d{2}):(\d{2})(:(\d{2})(\.\d+)?)?)?(Z|[+-]\d{2}:\d{2})?$/
+/** The longest trimmed value read as a number or a date; longer ones stay text. */
+const MAX_PARSED_CHARS = 64
+const MIDNIGHT = '00:00:00'
+
+/**
+ * The ISO text of a date cell's trimmed text `text` (XLSX-03, `[Plan kararı]`): `YYYY-MM-DD` when it has no time or
+ * its time is midnight, else `YYYY-MM-DDTHH:mm:ss`; the fraction of a second and the time zone are dropped. Undefined
+ * when it is not an ISO_DATE of at most 64 characters. The digits are not checked against the calendar.
+ */
+function isoDate(text: string): string | undefined {
+  const m = text.length <= MAX_PARSED_CHARS ? ISO_DATE.exec(text) : null
+  if (m === null) return undefined
+  const date = `${m[1]}-${m[2]}-${m[3]}`
+  const time = m[4] === undefined ? MIDNIGHT : `${m[5]}:${m[6]}:${m[8] ?? '00'}`
+  return time === MIDNIGHT ? date : `${date}T${time}`
+}
 
 /** What every worksheet of a workbook reads its cells with. */
 export interface CellCtx {
@@ -69,19 +91,37 @@ export interface CellCtx {
 /**
  * Reads a worksheet part (`x:worksheet`) into `sb` (XLSX-03, -07): the cells of `x:sheetData/x:row/x:c`, in document
  * order, each with its value. A root element other than `x:worksheet` is CORRUPT (the sheet is skipped). Nothing is
- * read ahead or allocated by `<dimension>`: rows are streamed and an empty cell is never given.
+ * read ahead or allocated by `<dimension>`: rows are streamed and an empty cell is never given. Formulas are never
+ * evaluated or expanded; only the cells are read, nothing else of the part (data validations, headers, extLst).
  *
  * A row's number is its `@r` when that is a positive integer, else the row before plus one (the first row 1). A cell's
- * column is that of the leading letters of its `@r` (columnOf), else the cell before in the row plus one (the first
- * cell 1); the digits of `@r` are ignored, the row comes from the row. `[Plan kararı]`
+ * column is that of the leading letters of its `@r` (columnOf), else, when `@r` is missing or starts with no ASCII
+ * letter, the cell before in the row plus one (the first cell 1); the digits of `@r` are ignored, the row comes from
+ * the row. `[Plan kararı]` A cell past row 1,048,576 or column XFD (`XFE1`, `AAAA1`) is outside the sheet and is
+ * dropped (Global Constraints), warnings included; so are the cells without `@r` after it in its row, as the rows
+ * after a row past the last one are.
  *
- * A cell's value is the text of its `x:v` (CellText):
- * - no `t`, or `t="n"`: a number when the trimmed text is an XSD double of at most 64 characters that is finite,
- *   written by the format of the cell's style (numberCell); else the text as it is (`INF`, `NaN`) `[Plan kararı]`;
- * - `t="s"`: the shared string at the trimmed index, when it is an integer and there is one; else no cell;
- * - any other type: the text as it is (Görev 9 reads them).
+ * A cell has a cached value when it has an `x:v` or an `x:is`, even an empty one (Excel writes the `""` result of a
+ * formula as `<v></v>`). Its text is that of its `x:v` (CellText); for an inline string, that of its `x:is`, read as a
+ * shared string's entry is (its `x:t` elements, those of runs and of unknown elements included, none inside TEXTLESS
+ * ones: no phonetic run), or that of its `x:v` when it has no `x:is`. An empty text is no cell. Its value, by its `@t`
+ * (trimmed):
+ * - none, or `n`: a number when the trimmed text is an XSD double of at most 64 characters that is finite, written by
+ *   the format of the cell's style (numberCell); else the text as it is (`INF`, `NaN`) `[Plan kararı]`;
+ * - `s`: the shared string at the trimmed index, when it is an integer and there is one; else no cell;
+ * - `b`: true for `1` or `true`, false for `0` or `false` (trimmed), written `TRUE` and `FALSE` (XLSX-29); else no
+ *   cell;
+ * - `e`: the trimmed text (`#N/A`);
+ * - `d`: the ISO text of the trimmed text when it is an ISO date (isoDate), else the text as it is `[Plan kararı]`;
+ * - `str` and `inlineStr`, and a type not known: the text as it is, untrimmed (XLSX-15).
  * A cell's style is `@s` (default 0, as in the schema); a style that is not an index, or that names no style, is
  * General.
+ *
+ * XLSX-16: a cell with an `x:f` (a shared or array formula without text included) and no cached value is left empty,
+ * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
+ * (rich value: a picture in the cell, IMAGE(), a linked data type) gives an UNSUPPORTED_CONTENT warning of kind
+ * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. Neither is
+ * given for a cell that sb.excludes leaves out, nor for one that is cut.
  *
  * When `sb.cells` refuses a cell: once the output has stopped, reading stops (StopReading); in an excluded hidden
  * sheet (`excludedHidden`) that was its first filled cell, which counts the sheet, so reading stops too and probeFound
@@ -97,20 +137,39 @@ export class WorksheetReader implements XmlHandler {
   readonly #text: CellText
   #depth = 0
   /**
-   * Whether the open element at depth 2 is an `x:sheetData`, the one at depth 3 an `x:row` in it, the one at depth 4 an
-   * `x:c` in that, and the one at depth 5 an `x:v` in that. Each is set when an element of its depth starts: whatever
-   * opens at a depth is inside the one open at the depth above, which started after the last one there ended.
+   * Whether the open element at depth 2 is an `x:sheetData`, the one at depth 3 an `x:row` in it, and the one at depth
+   * 4 an `x:c` in that; whether the one at depth 5 is an `x:v` of that cell whose text is read, or an `x:is` of an
+   * inline string. Each is set when an element of its depth starts: whatever opens at a depth is inside the one open at
+   * the depth above, which started after the last one there ended.
    */
   #inData = false
   #inRow = false
   #inCell = false
   #inValue = false
+  #inInline = false
+  /**
+   * In an inline string's `x:is`: the depth of the open `x:t` whose text is read, and that of the outermost open element
+   * whose subtree gives no text (TEXTLESS); 0 when there is none.
+   */
+  #tDepth = 0
+  #skipDepth = 0
   /** The number of the row read last, and the column of the cell read last in it; 0 before the first. */
   #row = 0
   #column = 0
-  /** The open cell's `@t` (trimmed) and `@s`. */
+  /** The open cell is not read: the sheet was cut, or the cell is outside the sheet. Its text is not even joined. */
+  #skip = false
+  /** The open cell's `@t` (trimmed) and `@s`, and whether it has a `@vm`. */
   #type: string | undefined = undefined
   #style: string | undefined = undefined
+  #richValue = false
+  /** Whether the open cell has an `x:f`, and whether it has a cached value (an `x:v` or `x:is`). */
+  #formula = false
+  #cached = false
+  /** An inline string's `x:is` started: the cell's text is that of its `x:is`, no longer that of its `x:v`. */
+  #inlineText = false
+  /** The value of the cell just read and its text form (see #resolve). */
+  #value: Cell = null
+  #display = ''
   /** The sheet was cut: the later cells are skipped. */
   #cut = false
   #probeFound = false
@@ -132,66 +191,132 @@ export class WorksheetReader implements XmlHandler {
   start(name: XmlName, attrs: XmlAttrs): void {
     const depth = ++this.#depth
     const x = name.ns === NS.x
-    if (depth === 1) {
-      if (!x || name.local !== 'worksheet') throw unexpectedRoot(name, this.#part)
-    } else if (depth === 2) {
-      this.#inData = x && name.local === 'sheetData'
+    if (depth > 5) {
+      if (!this.#inInline || this.#tDepth !== 0 || this.#skipDepth !== 0 || !x) return
+      if (name.local === 't') this.#tDepth = depth
+      else if (TEXTLESS.has(name.local)) this.#skipDepth = depth
+    } else if (depth === 5) {
+      this.#inValue = this.#inInline = false
+      if (!this.#inCell || this.#skip || !x) return
+      const local = name.local
+      if (local === 'v') {
+        this.#cached = true
+        this.#inValue = !this.#inlineText
+      } else if (local === 'is') {
+        this.#cached = true
+        if (this.#type !== 'inlineStr') return
+        this.#inInline = true
+        if (this.#inlineText) return
+        this.#inlineText = true
+        // The text of an x:v before it is not the cell's.
+        if (!this.#text.empty) this.#text.take()
+      } else if (local === 'f') {
+        this.#formula = true
+      }
+    } else if (depth === 4) {
+      this.#inCell = this.#inRow && x && name.local === 'c'
+      if (!this.#inCell) return
+      const r = attrs.get('r')
+      const column = (r === undefined ? undefined : refColumn(r)) ?? this.#column + 1
+      this.#column = column
+      this.#skip = this.#cut || this.#row > MAX_ROWS || column > MAX_COLUMNS
+      if (this.#skip) return
+      this.#type = attrs.get('t')?.trim()
+      this.#style = attrs.get('s')
+      this.#richValue = attrs.get('vm') !== undefined
+      this.#formula = this.#cached = this.#inlineText = false
     } else if (depth === 3) {
       this.#inRow = this.#inData && x && name.local === 'row'
       if (!this.#inRow) return
       const r = unsignedInt(attrs.get('r'), MAX_ROWS)
       this.#row = r !== undefined && r > 0 ? r : this.#row + 1
       this.#column = 0
-    } else if (depth === 4) {
-      this.#inCell = this.#inRow && x && name.local === 'c'
-      if (!this.#inCell) return
-      const r = attrs.get('r')
-      this.#column = (r === undefined ? undefined : refColumn(r)) ?? this.#column + 1
-      this.#type = attrs.get('t')?.trim()
-      this.#style = attrs.get('s')
-    } else if (depth === 5) {
-      this.#inValue = this.#inCell && x && name.local === 'v'
+    } else if (depth === 2) {
+      this.#inData = x && name.local === 'sheetData'
+    } else if (!x || name.local !== 'worksheet') {
+      throw unexpectedRoot(name, this.#part)
     }
   }
 
   end(): void {
-    if (this.#depth-- === 4 && this.#inCell) {
+    const depth = this.#depth--
+    if (depth === this.#tDepth) this.#tDepth = 0
+    else if (depth === this.#skipDepth) this.#skipDepth = 0
+    else if (depth === 4 && this.#inCell) {
       this.#inCell = false
       this.#endCell()
     }
   }
 
   text(text: string): void {
-    if (this.#inValue && this.#depth === 5 && !this.#cut) this.#text.append(text)
+    const depth = this.#depth
+    // #tDepth is 0 while no x:t is open, and text comes only inside the root (depth 1 and deeper).
+    if (depth === 5 ? this.#inValue : depth === this.#tDepth) this.#text.append(text)
   }
 
-  /** Gives the cell just read to the sheet builder, unless it has no value or the sheet was cut. */
+  /** Gives the cell just read to the sheet builder and warns on what it does not extract, unless it is not read. */
   #endCell(): void {
+    if (this.#skip) return
     const text = this.#text
-    if (this.#cut || text.empty) return
-    const raw = text.take()
-    let value: Cell
-    let display: string
-    if (this.#type === undefined || this.#type === 'n') {
-      const trimmed = raw.trim()
-      const n = trimmed.length <= MAX_NUMBER_CHARS && XSD_DOUBLE.test(trimmed) ? Number(trimmed) : Number.NaN
-      if (Number.isFinite(n)) ({ value, display } = numberCell(n, this.#format(), this.#ctx.date1904))
-      else value = display = raw
-    } else if (this.#type === 's') {
-      const strings = this.#ctx.strings
-      const index = unsignedInt(raw, strings.length)
-      if (index === undefined || index >= strings.length) return
-      value = display = strings[index] as string
-    } else {
-      value = display = raw
+    const raw = text.empty ? '' : text.take()
+    const sb = this.#sb
+    const row = this.#row
+    const column = this.#column
+    if (raw !== '' && this.#resolve(raw) && !sb.cells(row, column, 1, this.#value, this.#display)) {
+      if (this.#out.stopped) throw new StopReading()
+      if (this.#excludedHidden) {
+        this.#probeFound = true
+        throw new StopReading()
+      }
+      this.#cut = true
+      return
     }
-    if (this.#sb.cells(this.#row, this.#column, 1, value, display)) return
-    if (this.#out.stopped) throw new StopReading()
-    if (this.#excludedHidden) {
-      this.#probeFound = true
-      throw new StopReading()
+    const missing = this.#formula && !this.#cached
+    if ((missing || this.#richValue) && !sb.excludes(row, column)) {
+      if (missing) sb.formulaResultMissing(this.#part)
+      if (this.#richValue) this.#out.warnUnsupported(this.#part, 'richvalue')
     }
-    this.#cut = true
+  }
+
+  /** Sets #value and #display from the open cell's text `raw` (not empty) by its type; false when it gives no cell. */
+  #resolve(raw: string): boolean {
+    switch (this.#type) {
+      case undefined:
+      case 'n': {
+        const trimmed = raw.trim()
+        const n = trimmed.length <= MAX_PARSED_CHARS && XSD_DOUBLE.test(trimmed) ? Number(trimmed) : Number.NaN
+        if (!Number.isFinite(n)) return this.#textValue(raw)
+        const cell = numberCell(n, this.#format(), this.#ctx.date1904)
+        this.#value = cell.value
+        this.#display = cell.display
+        return true
+      }
+      case 's': {
+        const strings = this.#ctx.strings
+        const index = unsignedInt(raw, strings.length)
+        return index !== undefined && index < strings.length && this.#textValue(strings[index] as string)
+      }
+      case 'b': {
+        const s = raw.trim()
+        const b = s === '1' || s === 'true' ? true : s === '0' || s === 'false' ? false : undefined
+        if (b === undefined) return false
+        this.#value = b
+        this.#display = b ? 'TRUE' : 'FALSE'
+        return true
+      }
+      case 'e':
+        return this.#textValue(raw.trim())
+      case 'd':
+        return this.#textValue(isoDate(raw.trim()) ?? raw)
+      default:
+        return this.#textValue(raw)
+    }
+  }
+
+  /** Sets #value and #display to `text`. */
+  #textValue(text: string): true {
+    this.#value = this.#display = text
+    return true
   }
 
   /** The number format of the open cell's style: `@s` (default 0) when it names one, else General. */

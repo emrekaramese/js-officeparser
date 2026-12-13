@@ -246,8 +246,11 @@ export class CellText {
   }
 }
 
-/** Children of an `x:si` whose subtree gives no text: phonetic runs and properties, and run properties. */
-const SKIPPED: ReadonlySet<string> = new Set(['rPh', 'phoneticPr', 'rPr'])
+/**
+ * Elements of a rich text (`x:si`, and an inline string's `x:is`: both CT_Rst) whose subtree gives no text: phonetic
+ * runs and properties, and run properties.
+ */
+export const TEXTLESS: ReadonlySet<string> = new Set(['rPh', 'phoneticPr', 'rPr'])
 
 /**
  * Reads a shared-string table (`x:sst`, XLSX-02). Each `x:si` child of the root is one entry, in order, an empty one
@@ -291,7 +294,7 @@ export class SharedStringsReader implements XmlHandler {
     }
     if (this.#skipDepth !== 0 || this.#tDepth !== 0 || name.ns !== NS.x) return
     if (name.local === 't') this.#tDepth = depth
-    else if (SKIPPED.has(name.local)) this.#skipDepth = depth
+    else if (TEXTLESS.has(name.local)) this.#skipDepth = depth
   }
 
   end(): void {
