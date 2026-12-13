@@ -141,9 +141,10 @@ What an import adds to a bundle, measured with size-limit (ESM, minified and gzi
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 43.98 kB |
-| `js-officeparser/docx` | 39.54 kB |
-| `js-officeparser/pptx` | 29.70 kB |
+| `js-officeparser`      | 53.14 kB |
+| `js-officeparser/docx` | 40.24 kB |
+| `js-officeparser/pptx` | 30.40 kB |
+| `js-officeparser/xlsx` | 34.99 kB |
 
 The command-line tool adds 2.15 kB on top of the root entry.
 

@@ -4,6 +4,7 @@ import type { HiddenKind, HiddenSummary, InflateRaw, Warning, WarningKind } from
 import type * as root from '../../src/index.ts'
 import type { Block, ExtractOptions, ExtractResult } from '../../src/index.ts'
 import type * as pptx from '../../src/pptx.ts'
+import type * as xlsx from '../../src/xlsx.ts'
 
 it('narrows on status', () => {
   const narrow = (r: ExtractResult): void => {
@@ -27,4 +28,12 @@ it('gives js-officeparser/pptx the signatures and types of the root entry point'
   expectTypeOf<pptx.ExtractResult>().toEqualTypeOf<root.ExtractResult>()
   expectTypeOf<pptx.ExtractOptions>().toEqualTypeOf<root.ExtractOptions>()
   expectTypeOf<pptx.Block>().toEqualTypeOf<root.Block>()
+})
+
+it('gives js-officeparser/xlsx the signatures and types of the root entry point', () => {
+  expectTypeOf<typeof xlsx.extract>().toEqualTypeOf<typeof root.extract>()
+  expectTypeOf<typeof xlsx.extractText>().toEqualTypeOf<typeof root.extractText>()
+  expectTypeOf<xlsx.ExtractResult>().toEqualTypeOf<root.ExtractResult>()
+  expectTypeOf<xlsx.ExtractOptions>().toEqualTypeOf<root.ExtractOptions>()
+  expectTypeOf<xlsx.Block>().toEqualTypeOf<root.Block>()
 })

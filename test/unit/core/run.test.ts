@@ -50,12 +50,12 @@ it('reads registered formats', async () => {
   const r = await runExtract(buildPptx({ slides: [{ shapes: '' }] }), {}, R, 'js-officeparser')
   expect([r.status, r.text]).toEqual(['ok', 'ppt/presentation.xml'])
 })
-it('maps unregistered office formats to UNSUPPORTED_FORMAT with a version hint', async () => {
+it('maps unregistered office formats to UNSUPPORTED_FORMAT; no format is planned any more', async () => {
   const r = await runExtract(minimalXlsx(), {}, R, 'js-officeparser')
   expect(r).toMatchObject({
     status: 'error',
     format: 'xlsx',
-    error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.2.0') },
+    error: { code: 'UNSUPPORTED_FORMAT', message: 'This entry point cannot read XLSX files.' },
   })
   expect(asFailure(await runExtract(minimalDocx(), {}, R, 'js-officeparser')).error.message).toBe(
     'This entry point cannot read DOCX files.',
@@ -529,10 +529,10 @@ it('the root entry point exposes extract and extractText', async () => {
     format: 'pdf',
     error: {
       code: 'UNSUPPORTED_FORMAT',
-      message: 'PDF is not supported. js-officeparser reads DOCX and PPTX files.',
+      message: 'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
     },
   })
-  await expect(extractText(minimalXlsx())).rejects.toMatchObject({ name: 'ExtractError', format: 'xlsx' })
+  await expect(extractText(enc('%PDF-1.4'))).rejects.toMatchObject({ name: 'ExtractError', format: 'pdf' })
 })
 it('a DOC converted to DOCX is read at the root (convert hook)', async () => {
   const convert = vi.fn<Converter>(async () => buildDocx({ body: w.para('Çevrildi') }))
@@ -595,12 +595,12 @@ describe('native support hints (roadmap §5.2)', () => {
     expect(nativeHint('ppt', 'js-officeparser/pptx')).toBe('')
     expect(nativeHint('ppt', 'js-officeparser', {})).toBe('')
   })
-  it('case b names the planned target at the root, and the root as native reader on a subpath', () => {
+  it('case b gives the native hint at the root, and names the root as native reader on a subpath', () => {
     expect(targetUnreadableMessage('xls', 'js-officeparser')).toBe(
-      'XLS files are converted to XLSX, which this entry point cannot read. XLSX support is planned for 2.2.0. Native XLS support is planned for 2.5.0.',
+      'XLS files are converted to XLSX, which this entry point cannot read. Native XLS support is planned for 2.5.0.',
     )
     expect(targetUnreadableMessage('xls', 'js-officeparser', {})).toBe(
-      'XLS files are converted to XLSX, which this entry point cannot read. XLSX support is planned for 2.2.0.',
+      'XLS files are converted to XLSX, which this entry point cannot read.',
     )
     expect(targetUnreadableMessage('xls', 'js-officeparser/pptx')).toBe(
       'XLS files are converted to XLSX, which this entry point cannot read.',

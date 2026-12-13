@@ -21,13 +21,9 @@ it('js-officeparser/pptx offers extract and extractText only (spec §6)', async 
 })
 
 describe('A1: the format comes from the content alone', () => {
-  it('a DOCX is read; an XLSX is named with the release that reads it', async () => {
+  it('a DOCX and an XLSX are read', async () => {
     expect(await extract(minimalDocx())).toMatchObject({ status: 'ok', format: 'docx', text: 'Hello' })
-    expect(await extract(minimalXlsx())).toMatchObject({
-      status: 'error',
-      format: 'xlsx',
-      error: { code: 'UNSUPPORTED_FORMAT', message: expect.stringContaining('2.2.0') },
-    })
+    expect(await extract(minimalXlsx())).toMatchObject({ status: 'empty', format: 'xlsx' })
   })
   it('a PPTX given as bare bytes is read by both entry points', async () => {
     const deck = buildPptx({ slides: [{ shapes: shape.title('A') + shape.body(['b']) }] })

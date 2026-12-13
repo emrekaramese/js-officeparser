@@ -27,7 +27,7 @@ export type FormatReader = (pkg: OpcPackage, mainPart: string, out: ResultBuilde
 export type Readers = Readonly<Partial<Record<OfficeFormat, FormatReader>>>
 
 /** The package entry point a call came through; it words the UNSUPPORTED_FORMAT messages. */
-export type EntryName = 'js-officeparser' | 'js-officeparser/docx' | 'js-officeparser/pptx'
+export type EntryName = 'js-officeparser' | 'js-officeparser/pptx' | 'js-officeparser/docx' | 'js-officeparser/xlsx'
 
 /** The format a converter turns each convertible format into (spec §6.1). */
 export const NATURAL_TARGET: Readonly<Record<ConvertibleFormat, OfficeFormat>> = Object.freeze({
@@ -43,10 +43,12 @@ export const NATURAL_TARGET: Readonly<Record<ConvertibleFormat, OfficeFormat>> =
 
 const ROOT: EntryName = 'js-officeparser'
 
-/** The minor release that brings each format still missing from the root entry point. */
-const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({
-  xlsx: '2.2.0',
-})
+/**
+ * The minor release that brings each OOXML format still missing from the root entry point. Empty: the root entry point
+ * reads DOCX, XLSX and PPTX, so no OOXML format is still to come. The formats planned later are legacy and OpenDocument
+ * formats, read natively in the releases NATIVE_PLANNED lists. The map stays for the messages that read it.
+ */
+const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({})
 
 /** The release planned to read each legacy and OpenDocument format natively (roadmap §5.2); each plan removes its own. */
 export type NativePlan = Readonly<Partial<Record<ConvertibleFormat, string>>>

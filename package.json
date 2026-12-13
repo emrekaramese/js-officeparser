@@ -35,6 +35,16 @@
         "default": "./dist/pptx.cjs"
       }
     },
+    "./xlsx": {
+      "import": {
+        "types": "./dist/xlsx.d.ts",
+        "default": "./dist/xlsx.js"
+      },
+      "require": {
+        "types": "./dist/xlsx.d.cts",
+        "default": "./dist/xlsx.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.cjs",
@@ -47,6 +57,9 @@
       ],
       "pptx": [
         "./dist/pptx.d.cts"
+      ],
+      "xlsx": [
+        "./dist/xlsx.d.cts"
       ]
     }
   },
@@ -105,17 +118,22 @@
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "44 kB",
+      "limit": "55 kB",
       "gzip": true
     },
     {
       "path": "dist/docx.js",
-      "limit": "40 kB",
+      "limit": "42 kB",
       "gzip": true
     },
     {
       "path": "dist/pptx.js",
-      "limit": "30 kB",
+      "limit": "32 kB",
+      "gzip": true
+    },
+    {
+      "path": "dist/xlsx.js",
+      "limit": "36 kB",
       "gzip": true
     },
     {

@@ -53,6 +53,8 @@ const BIG_DECK = join(SMOKE, 'big.pptx')
 const CORRUPT_DECK = join(SMOKE, 'corrupt.pptx')
 /** A document with one paragraph: "Merhaba". */
 const DOC = join(SMOKE, 'doc.docx')
+/** A workbook with one sheet, Sayfa1, and one row: "Merhaba" and 42. */
+const BOOK = join(SMOKE, 'book.xlsx')
 /** npm, npx, pnpm and the installed bin are .cmd shims on Windows, which only a shell runs. */
 const SHELL = process.platform === 'win32'
 
@@ -71,6 +73,7 @@ function pack() {
   writeFileSync(BIG_DECK, pptx(lines))
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
   writeFileSync(DOC, docx(['Merhaba']))
+  writeFileSync(BOOK, xlsx([['Merhaba', 42]]))
   for (const name of PROJECTS) {
     const dir = project(name)
     cpSync(join(ROOT, 'test', 'smoke', name), dir, { recursive: true })
@@ -111,11 +114,13 @@ function unlockedPackages(dir) {
 const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const NS_W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+const NS_X = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const NS_RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const NS_CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
 const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
 const WML = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
+const SML = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 
 const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -165,6 +170,39 @@ function docx(paragraphs) {
   })
 }
 
+/**
+ * An XLSX with one sheet, Sayfa1, holding `rows` (arrays of strings and numbers, in columns A to Z) from cell A1:
+ * strings as inline strings, so the workbook needs no shared strings part.
+ */
+function xlsx(rows) {
+  const column = (i) => String.fromCharCode(65 + i)
+  const cell = (value, ref) =>
+    typeof value === 'number'
+      ? `<c r="${ref}"><v>${value}</v></c>`
+      : `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(value)}</t></is></c>`
+  const data = rows
+    .map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, `${column(c)}${r + 1}`)).join('')}</row>`)
+    .join('')
+  return zipFiles({
+    '[Content_Types].xml':
+      `${XML_DECL}<Types xmlns="${NS_CT}">` +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      `<Override PartName="/xl/workbook.xml" ContentType="${SML}.sheet.main+xml"/>` +
+      `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SML}.worksheet+xml"/></Types>`,
+    '_rels/.rels':
+      `${XML_DECL}<Relationships xmlns="${NS_RELS}">` +
+      `<Relationship Id="rId1" Type="${NS_R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml':
+      `${XML_DECL}<workbook xmlns="${NS_X}" xmlns:r="${NS_R}">` +
+      '<sheets><sheet name="Sayfa1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':
+      `${XML_DECL}<Relationships xmlns="${NS_RELS}">` +
+      `<Relationship Id="rId1" Type="${NS_R}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    'xl/worksheets/sheet1.xml': `${XML_DECL}<worksheet xmlns="${NS_X}"><sheetData>${data}</sheetData></worksheet>`,
+  })
+}
+
 /** A ZIP archive of `files` (name → XML text), with a fixed modification time. */
 function zipFiles(files) {
   const entries = Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])
@@ -177,8 +215,8 @@ let failures = 0
 
 /** The other runtimes the ESM project runs on, with their arguments. */
 const RUNTIMES = {
-  bun: ['smoke.mjs', DECK, DOC],
-  deno: ['run', '-A', 'smoke.mjs', DECK, DOC],
+  bun: ['smoke.mjs', DECK, DOC, BOOK],
+  deno: ['run', '-A', 'smoke.mjs', DECK, DOC, BOOK],
 }
 
 async function runAll() {
@@ -186,8 +224,8 @@ async function runAll() {
   const required = requiredRuntimes()
   console.log(`smoke checks with Node ${process.version}`)
 
-  check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK, DOC], project('esm'))))
-  check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK, DOC], project('cjs'))))
+  check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK, DOC, BOOK], project('esm'))))
+  check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK, DOC, BOOK], project('cjs'))))
   check('jest CJS require', jestPassed())
 
   const types = project('types')
@@ -238,7 +276,7 @@ function jestPassed() {
   const report = join(dir, 'jest-report.json')
   rmSync(report, { force: true })
   const args = ['--no', '--', 'jest', '--ci', '--no-watchman', '--json', `--outputFile=${report}`]
-  const r = exec('npx', args, dir, { SMOKE_DECK: DECK, SMOKE_DOC: DOC })
+  const r = exec('npx', args, dir, { SMOKE_DECK: DECK, SMOKE_DOC: DOC, SMOKE_BOOK: BOOK })
   if (r.status !== 0 || !existsSync(report)) return failure(r)
   const { success, numTotalTests, numPassedTests, testResults } = readJson(report)
   const passed = success === true && numTotalTests > 0 && numPassedTests === numTotalTests
