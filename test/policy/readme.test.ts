@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
 import { runCli } from '../../src/cli/run.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
-import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
+import type { ExtractOptions, ExtractResult, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
 import { asSuccess, enc } from '../helpers/common.ts'
 import { buildFiles, shape } from '../helpers/pptx.ts'
@@ -202,6 +202,25 @@ describe('README and types: XLSX in 2.2.0', () => {
     for (const fact of ['FORMULA_RESULT_MISSING', '`IMAGE()`', "`kind: 'richvalue'`", 'pivot table', 'durations']) {
       expect(limits).toContain(fact)
     }
+  })
+
+  it('says a merged range with a hidden top-left cell shows no value, as extract behaves, and what merges hold', async () => {
+    expect(flat(section('Hidden content'))).toContain(
+      'A merged range whose top-left cell is in a hidden row or column shows no value: the value is in that cell, ' +
+        "which is left out, and the range's other cells are empty. `include: { hidden: true }` gives the value back, " +
+        'and as the cell is filled, `hidden.rows` or `hidden.columns` counts its row or column.',
+    )
+    // Rows a, b, c; A1:A2 merged, row 1 hidden.
+    const workbook = buildXlsx({
+      sheets: [{ name: 'S', rows: [{ hidden: '1', cells: ['a'] }, ['b'], ['c']], merges: ['A1:A2'] }],
+    })
+    const off = asSuccess(await extract(workbook))
+    const on = asSuccess(await extract(workbook, { include: { hidden: true } }))
+    const rows = (r: ExtractSuccess) => r.blocks.find((b): b is TableBlock => b.kind === 'table')?.rows
+    expect([rows(off), off.hidden.rows, rows(on)]).toEqual([[['c']], 1, [['a'], ['c']]])
+    expect(flat(section('Limits and untrusted input'))).toContain(
+      "An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` + 16,384 of them",
+    )
   })
 
   it('gives the result of the example workbook as extract returns it, and what include.hidden adds', async () => {

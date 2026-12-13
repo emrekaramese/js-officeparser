@@ -150,17 +150,17 @@ Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-of
 or later is required.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
-package takes 1,175.6 kB unpacked, in 31 files (a 345.7 kB download), as `npm pack` reports: both builds, unminified
+package takes 1,181.9 kB unpacked, in 31 files (a 348.0 kB download), as `npm pack` reports: both builds, unminified
 and with their types, the command-line tool, this README and the changelog.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                 | Size     |
 | ---------------------- | -------- |
-| `js-officeparser`      | 53.14 kB |
-| `js-officeparser/docx` | 40.24 kB |
-| `js-officeparser/pptx` | 30.40 kB |
-| `js-officeparser/xlsx` | 34.99 kB |
+| `js-officeparser`      | 53.22 kB |
+| `js-officeparser/docx` | 40.22 kB |
+| `js-officeparser/pptx` | 30.39 kB |
+| `js-officeparser/xlsx` | 35.09 kB |
 
 The command-line tool adds 2.13 kB on top of the root entry.
 
@@ -460,6 +460,9 @@ if (result.status !== 'error' && result.hidden.found) {
   in `hidden.rows`, hidden columns in `hidden.columns` and hidden shapes of a sheet's drawing in `hidden.shapes`. A
   hidden row or column counts only when it holds a filled cell, so a template that hides all its unused columns counts
   none. In a hidden sheet only the sheet counts, not its hidden rows, columns or shapes.
+- A merged range whose top-left cell is in a hidden row or column shows no value: the value is in that cell, which is
+  left out, and the range's other cells are empty. `include: { hidden: true }` gives the value back, and as the cell is
+  filled, `hidden.rows` or `hidden.columns` counts its row or column.
 - Excel marks the drawing shape that stands in for a form control (a check box, for example) as hidden, yet shows the
   control. Its label is read as visible drawing text and is not counted as hidden.
 - `hidden.complete: false` means the output was truncated before the end of the file. The counts then cover only the
@@ -495,6 +498,9 @@ to change in `options.limits`, and the rest keep their defaults. `Infinity` turn
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
   DOCX file (altChunk) is read ahead within these limits, and a cut made while it is read ahead names `maxOutputChars`,
   or `maxBlocks` for its blocks and its table cells alike.
+- **Merged ranges.** An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` +
+  16,384 of them (in a list that grows by doubling), so a sheet with millions of merged ranges takes tens of megabytes
+  even when it has little text.
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 

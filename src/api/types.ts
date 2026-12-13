@@ -222,7 +222,10 @@ export type Source =
   | { format: 'pptx'; slide: number; hidden: boolean; part: 'slide' | 'notes' | 'footer' }
   | {
       format: 'xlsx'
-      /** The sheet's name, as written in the workbook. */
+      /**
+       * The sheet's name as written in the workbook, capped at 200 characters (UTF-16 code units) like a path element:
+       * a longer name is cut and ends with '…'.
+       */
       sheet: string
       /** The sheet's place in the tab order, from 1; every listed sheet has one, hidden and chart sheets included. */
       sheetNumber: number
