@@ -259,6 +259,48 @@ it('keeps the followed relationships, targets resolved against their source part
   for (const index of [1, 3, -1, 8]) expect(() => rels.targetAt(index)).toThrow(RangeError)
   expect((await pkg.rels('ppt/slides/slide2.xml')).get('rId1')).toBeUndefined()
 })
+it('follows the relationships of a workbook and of a worksheet, in Transitional and Strict spellings', async () => {
+  const STRICT = 'http://purl.oclc.org/ooxml/officeDocument/relationships/'
+  const MS = 'http://schemas.microsoft.com/office/2006/relationships/'
+  for (const base of [T, STRICT]) {
+    const pkg = await openPackage(
+      ...(await zipOf({
+        'xl/_rels/workbook.xml.rels': RELS(
+          REL('rId1', `${base}worksheet`, 'worksheets/sheet1.xml'),
+          REL('rId2', `${base}chartsheet`, 'chartsheets/sheet2.xml'),
+          REL('rId3', `${base}dialogsheet`, '/xl/dialogsheets/sheet3.xml'),
+          REL('rId4', `${MS}xlMacrosheet`, 'macrosheets/sheet4.xml'),
+          REL('rId5', `${MS}xlIntlMacrosheet`, 'macrosheets/sheet5.xml'),
+          REL('rId6', `${base}sharedStrings`, 'sharedStrings.xml'),
+          REL('rId7', `${base}styles`, 'styles.xml'),
+          REL('rId8', `${base}theme`, 'theme/theme1.xml'),
+          REL('rId9', `${base}worksheet`, 'https://example.com/sheet.xml', ' TargetMode="External"'),
+        ),
+        'xl/worksheets/_rels/sheet1.xml.rels': RELS(
+          REL('rIdDr1', `${base}drawing`, '../drawings/drawing1.xml'),
+          REL('rIdVml', `${base}vmlDrawing`, '../drawings/vmlDrawing1.vml'),
+        ),
+      })),
+    )
+    const book = await pkg.rels('xl/workbook.xml')
+    expect([...book.of('worksheet', 'chartsheet', 'dialogsheet', 'xlMacrosheet', 'xlIntlMacrosheet')]).toEqual([
+      { id: 'rId1', kind: 'worksheet', target: 'xl/worksheets/sheet1.xml' },
+      { id: 'rId2', kind: 'chartsheet', target: 'xl/chartsheets/sheet2.xml' },
+      { id: 'rId3', kind: 'dialogsheet', target: 'xl/dialogsheets/sheet3.xml' },
+      { id: 'rId4', kind: 'xlMacrosheet', target: 'xl/macrosheets/sheet4.xml' },
+      { id: 'rId5', kind: 'xlIntlMacrosheet', target: 'xl/macrosheets/sheet5.xml' },
+    ])
+    expect([book.first('sharedStrings'), book.first('styles')]).toEqual([
+      { id: 'rId6', kind: 'sharedStrings', target: 'xl/sharedStrings.xml' },
+      { id: 'rId7', kind: 'styles', target: 'xl/styles.xml' },
+    ])
+    // A theme is not followed, nor is an external relationship of a followed kind.
+    expect([book.kindAt(7), book.get('rId8'), book.get('rId9')]).toEqual([undefined, undefined, undefined])
+    const sheet = await pkg.rels('xl/worksheets/sheet1.xml')
+    expect(sheet.get('rIdDr1')).toEqual({ id: 'rIdDr1', kind: 'drawing', target: 'xl/drawings/drawing1.xml' })
+    expect(sheet.get('rIdVml')).toBeUndefined()
+  }
+})
 it('sorts the relationships by Id with the signal checked: an abort while they are sorted rejects', async () => {
   // 3,000 Ids that share a prefix of 1,000 characters: sorting them compares some 35M characters.
   const prefix = 'x'.repeat(1000)

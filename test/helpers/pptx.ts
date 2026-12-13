@@ -193,7 +193,7 @@ export interface PptxSpec {
 }
 
 /** XML-escapes `s` for text and attribute values. */
-function esc(s: string): string {
+export function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
@@ -434,7 +434,7 @@ const MASTER_XML: string =
   '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>' +
   '</p:sldMaster>'
 
-function relsXml(rels: readonly RelSpec[]): string {
+export function relsXml(rels: readonly RelSpec[]): string {
   const items = rels.map(
     (r) =>
       `<Relationship Id="${esc(r.id)}" Type="${esc(r.type)}" Target="${esc(r.target)}"` +
@@ -481,7 +481,7 @@ const STRICT_URIS: ReadonlyArray<readonly [string, string]> = [
 ]
 
 /** `xml` with its Transitional URIs written as Strict OOXML writes them (see STRICT_URIS). */
-function toStrict(xml: string): string {
+export function toStrict(xml: string): string {
   return STRICT_URIS.reduce((s, [transitional, strict]) => s.replaceAll(transitional, strict), xml)
 }
 

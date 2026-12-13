@@ -1,0 +1,335 @@
+import type { ExtractOptions, ExtractResult, ExtractSuccess } from '../../src/api/types.ts'
+import { readXlsx } from '../../src/formats/xlsx/read.ts'
+import { relsPartFor } from '../../src/opc/part-name.ts'
+import { asSuccess } from './common.ts'
+import { esc, type RelSpec, relsXml, toStrict } from './pptx.ts'
+import { extractWith } from './read.ts'
+import { zip } from './zip.ts'
+
+/** A cell written as given. `r` default: the ref of the cell's 1-based place in the row's array, null entries keeping
+ *  their place (null: no r attribute). `is`: the inner XML of <is>. `xml`: the whole <c>, written instead. */
+export interface XlsxCell {
+  r?: string | null
+  t?: string
+  s?: number | string
+  v?: string
+  f?: string
+  is?: string
+  vm?: number
+  xml?: string
+}
+/** A bare string is a shared string (gathered into sharedStrings.xml in order of first use), a number a numeric <v>,
+ *  a boolean t="b", null no element. */
+export type CellInput = string | number | boolean | null | XlsxCell
+/** `r` default: the row's 1-based index in SheetSpec.rows (null: no r attribute). */
+export interface RowSpec {
+  r?: number | null
+  hidden?: '1' | 'true' | '0'
+  cells: CellInput[]
+}
+export interface ColSpec {
+  min: number
+  max: number
+  hidden?: '1' | 'true'
+}
+export interface SheetSpec {
+  name: string
+  state?: 'visible' | 'hidden' | 'veryHidden'
+  kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'xlMacrosheet'
+  rows?: Array<RowSpec | CellInput[]>
+  cols?: ColSpec[]
+  merges?: string[]
+  /** The inner XML of the sheet's xdr:wsDr (Görev 11); the drawing part and its relationship are written with it. */
+  drawing?: string
+  drawingRels?: RelSpec[]
+  /** More relationships of the sheet, written as given into xl/worksheets/_rels/sheet<n>.xml.rels (after rIdDr1). */
+  rels?: RelSpec[]
+  /** Raw XML written right before </worksheet>, after mergeCells and drawing, e.g. <legacyDrawing r:id="rIdVml"/>. */
+  after?: string
+  /** Written as given: the whole worksheet part instead of the one built from rows, cols, merges and drawing. */
+  xml?: string
+  /** The r:id written for this sheet in workbook.xml; default rIdS<n>. The rels part keeps relsId. */
+  relId?: string
+  /** The Id of this sheet's relationship in the workbook rels part; default rIdS<n>. */
+  relsId?: string
+}
+export interface XlsxSpec {
+  sheets: SheetSpec[]
+  /** Written as given instead of the gathered shared strings. */
+  sst?: string
+  /** numFmts and the numFmtId of each cellXfs xf; a string is written as given; null writes no styles part.
+   *  Default: one xf with numFmtId 0. */
+  styles?: { numFmts?: Array<[number, string]>; xfs: number[] } | string | null
+  date1904?: '1' | 'true' | '0'
+  contentType?: string
+  /** More relationships of the workbook, written as given into xl/_rels/workbook.xml.rels (after the helper's own). */
+  workbookRels?: RelSpec[]
+  /** Relationship targets written as absolute part names (/xl/worksheets/sheet1.xml). */
+  absoluteTargets?: boolean
+  /** Strict OOXML namespace and relationship URIs: toStrict(xml) on every XML part (rels parts included), then
+   *  replaceAll('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'http://purl.oclc.org/ooxml/spreadsheetml/main').
+   *  toStrict already maps DrawingML (spreadsheetDrawing included) and the officeDocument relationships. */
+  strict?: boolean
+  core?: string
+  app?: string
+  /** Parts added or replaced; null removes a part. */
+  extra?: Record<string, string | Uint8Array | null>
+}
+
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+const NS_X = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const NS_X_STRICT = 'http://purl.oclc.org/ooxml/spreadsheetml/main'
+const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const NS_XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing'
+const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+const NS_XM = 'http://schemas.microsoft.com/office/excel/2006/main'
+const NS_DECLS = `xmlns="${NS_X}" xmlns:r="${NS_R}"`
+
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+const REL_MS = 'http://schemas.microsoft.com/office/2006/relationships/'
+const REL_CORE = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties'
+
+const SML = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+const MAIN = `${SML}.sheet.main+xml`
+
+/** Per sheet kind: its folder, the relationship type from the workbook, its content type and its root element. */
+const KINDS: Readonly<
+  Record<NonNullable<SheetSpec['kind']>, { folder: string; rel: string; type: string; root: string }>
+> = {
+  worksheet: { folder: 'worksheets', rel: `${REL}worksheet`, type: `${SML}.worksheet+xml`, root: 'worksheet' },
+  chartsheet: { folder: 'chartsheets', rel: `${REL}chartsheet`, type: `${SML}.chartsheet+xml`, root: 'chartsheet' },
+  dialogsheet: {
+    folder: 'dialogsheets',
+    rel: `${REL}dialogsheet`,
+    type: `${SML}.dialogsheet+xml`,
+    root: 'dialogsheet',
+  },
+  xlMacrosheet: {
+    folder: 'macrosheets',
+    rel: `${REL_MS}xlMacrosheet`,
+    type: 'application/vnd.ms-excel.macrosheet+xml',
+    root: 'xm:macrosheet',
+  },
+}
+
+/** The column letters of a 1-based column number: 1 → 'A', 27 → 'AA', 16384 → 'XFD'. */
+export function colName(column: number): string {
+  let name = ''
+  for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name
+  return name
+}
+
+/** docProps/app.xml written by Excel, with only the application. */
+export function xlsxApp(application: string): string {
+  return (
+    `${XML_DECL}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"` +
+    ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
+    `<Application>${esc(application)}</Application><DocSecurity>0</DocSecurity></Properties>`
+  )
+}
+
+/** The shared strings of a workbook in order of first use, each with its index. */
+class SharedStrings {
+  readonly #index = new Map<string, number>()
+
+  get size(): number {
+    return this.#index.size
+  }
+
+  indexOf(s: string): number {
+    let i = this.#index.get(s)
+    if (i === undefined) {
+      i = this.#index.size
+      this.#index.set(s, i)
+    }
+    return i
+  }
+
+  xml(): string {
+    const items = [...this.#index.keys()].map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')
+    return `${XML_DECL}<sst xmlns="${NS_X}" count="${this.size}" uniqueCount="${this.size}">${items}</sst>`
+  }
+}
+
+function cellXml(cell: CellInput, ref: string, sst: SharedStrings): string {
+  if (cell === null) return ''
+  const r = (value: string | null | undefined): string => {
+    const written = value === undefined ? ref : value
+    return written === null ? '' : ` r="${written}"`
+  }
+  if (typeof cell === 'string') return `<c${r(undefined)} t="s"><v>${sst.indexOf(cell)}</v></c>`
+  if (typeof cell === 'number') return `<c${r(undefined)}><v>${cell}</v></c>`
+  if (typeof cell === 'boolean') return `<c${r(undefined)} t="b"><v>${cell ? 1 : 0}</v></c>`
+  if (cell.xml !== undefined) return cell.xml
+  const attrs =
+    r(cell.r) +
+    (cell.s === undefined ? '' : ` s="${cell.s}"`) +
+    (cell.t === undefined ? '' : ` t="${cell.t}"`) +
+    (cell.vm === undefined ? '' : ` vm="${cell.vm}"`)
+  const children =
+    (cell.f === undefined ? '' : `<f>${cell.f}</f>`) +
+    (cell.v === undefined ? '' : `<v>${cell.v}</v>`) +
+    (cell.is === undefined ? '' : `<is>${cell.is}</is>`)
+  return `<c${attrs}>${children}</c>`
+}
+
+function rowXml(row: RowSpec | CellInput[], index: number, sst: SharedStrings): string {
+  const spec: RowSpec = Array.isArray(row) ? { cells: row } : row
+  const r = spec.r === undefined ? index + 1 : spec.r
+  // A cell's default ref: its place in the array, on the row's number (its index when it is written without one).
+  const refRow = r === null ? index + 1 : r
+  const cells = spec.cells.map((cell, i) => cellXml(cell, `${colName(i + 1)}${refRow}`, sst)).join('')
+  const attrs = (r === null ? '' : ` r="${r}"`) + (spec.hidden === undefined ? '' : ` hidden="${spec.hidden}"`)
+  return `<row${attrs}>${cells}</row>`
+}
+
+/** The sheet part of `sheet`, its root element by its kind (see KINDS). */
+function sheetXml(sheet: SheetSpec, sst: SharedStrings): string {
+  const root = KINDS[sheet.kind ?? 'worksheet'].root
+  const xm = root.startsWith('xm:') ? ` xmlns:xm="${NS_XM}"` : ''
+  const cols =
+    sheet.cols === undefined || sheet.cols.length === 0
+      ? ''
+      : `<cols>${sheet.cols.map((c) => `<col min="${c.min}" max="${c.max}"${c.hidden === undefined ? '' : ` hidden="${c.hidden}"`}/>`).join('')}</cols>`
+  const rows = (sheet.rows ?? []).map((row, i) => rowXml(row, i, sst)).join('')
+  const merges =
+    sheet.merges === undefined || sheet.merges.length === 0
+      ? ''
+      : `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>`
+  const drawing = sheet.drawing === undefined ? '' : '<drawing r:id="rIdDr1"/>'
+  return (
+    `${XML_DECL}<${root} ${NS_DECLS}${xm}>${cols}<sheetData>${rows}</sheetData>${merges}${drawing}` +
+    `${sheet.after ?? ''}</${root}>`
+  )
+}
+
+function stylesXml(styles: { numFmts?: Array<[number, string]>; xfs: number[] }): string {
+  const numFmts = styles.numFmts ?? []
+  const fmts =
+    numFmts.length === 0
+      ? ''
+      : `<numFmts count="${numFmts.length}">${numFmts.map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${esc(code)}"/>`).join('')}</numFmts>`
+  const xfs = styles.xfs.map((id) => `<xf numFmtId="${id}" fontId="0" fillId="0" borderId="0" xfId="0"/>`).join('')
+  return `${XML_DECL}<styleSheet xmlns="${NS_X}">${fmts}<cellXfs count="${styles.xfs.length}">${xfs}</cellXfs></styleSheet>`
+}
+
+/** The relative target from the part `from` to the part `to` (`xl/worksheets/a.xml` → `xl/drawings/b.xml`: `../drawings/b.xml`). */
+function relativeTarget(from: string, to: string): string {
+  const base = from.split('/').slice(0, -1)
+  const segments = to.split('/')
+  let common = 0
+  while (common < base.length && common < segments.length - 1 && base[common] === segments[common]) common++
+  return '../'.repeat(base.length - common) + segments.slice(common).join('/')
+}
+
+/**
+ * The parts of the workbook buildXlsx builds, before they are zipped: a record without a prototype, so that a part
+ * named `__proto__` is an entry like any other.
+ */
+export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
+  const WORKBOOK = 'xl/workbook.xml'
+  const target = (from: string, to: string): string => (spec.absoluteTargets ? `/${to}` : relativeTarget(from, to))
+  const sst = new SharedStrings()
+  const overrides: Array<[string, string]> = [[WORKBOOK, spec.contentType ?? MAIN]]
+  const parts: Array<[string, string]> = []
+  const workbookRels: RelSpec[] = []
+  const sheetEntries: string[] = []
+
+  spec.sheets.forEach((sheet, i) => {
+    const n = i + 1
+    const kind = KINDS[sheet.kind ?? 'worksheet']
+    const part = `xl/${kind.folder}/sheet${n}.xml`
+    overrides.push([part, kind.type])
+    parts.push([part, sheet.xml ?? sheetXml(sheet, sst)])
+    const relsId = sheet.relsId ?? `rIdS${n}`
+    workbookRels.push({ id: relsId, type: kind.rel, target: target(WORKBOOK, part) })
+    const state = sheet.state === undefined ? '' : ` state="${sheet.state}"`
+    sheetEntries.push(`<sheet name="${esc(sheet.name)}" sheetId="${n}"${state} r:id="${esc(sheet.relId ?? relsId)}"/>`)
+
+    const sheetRels: RelSpec[] = []
+    if (sheet.drawing !== undefined) {
+      const drawing = `xl/drawings/drawing${n}.xml`
+      overrides.push([drawing, 'application/vnd.openxmlformats-officedocument.drawing+xml'])
+      parts.push([
+        drawing,
+        `${XML_DECL}<xdr:wsDr xmlns:xdr="${NS_XDR}" xmlns:a="${NS_A}" xmlns:r="${NS_R}">${sheet.drawing}</xdr:wsDr>`,
+      ])
+      if (sheet.drawingRels !== undefined) parts.push([relsPartFor(drawing), relsXml(sheet.drawingRels)])
+      sheetRels.push({ id: 'rIdDr1', type: `${REL}drawing`, target: target(part, drawing) })
+    }
+    sheetRels.push(...(sheet.rels ?? []))
+    if (sheetRels.length > 0) parts.push([relsPartFor(part), relsXml(sheetRels)])
+  })
+
+  // After the sheets: their cells gather the shared strings.
+  const sstXml = spec.sst ?? (sst.size > 0 ? sst.xml() : undefined)
+  if (sstXml !== undefined) {
+    overrides.push(['xl/sharedStrings.xml', `${SML}.sharedStrings+xml`])
+    workbookRels.push({ id: 'rIdSst', type: `${REL}sharedStrings`, target: target(WORKBOOK, 'xl/sharedStrings.xml') })
+  }
+  const styles = spec.styles === undefined ? { xfs: [0] } : spec.styles
+  const stylesPart = styles === null ? undefined : typeof styles === 'string' ? styles : stylesXml(styles)
+  if (stylesPart !== undefined) {
+    overrides.push(['xl/styles.xml', `${SML}.styles+xml`])
+    workbookRels.push({ id: 'rIdStyles', type: `${REL}styles`, target: target(WORKBOOK, 'xl/styles.xml') })
+  }
+  workbookRels.push(...(spec.workbookRels ?? []))
+
+  const pkgRels: RelSpec[] = [{ id: 'rId1', type: `${REL}officeDocument`, target: target('', WORKBOOK) }]
+  if (spec.core !== undefined) {
+    overrides.push(['docProps/core.xml', 'application/vnd.openxmlformats-package.core-properties+xml'])
+    pkgRels.push({ id: 'rId2', type: REL_CORE, target: target('', 'docProps/core.xml') })
+  }
+  if (spec.app !== undefined) {
+    overrides.push(['docProps/app.xml', 'application/vnd.openxmlformats-officedocument.extended-properties+xml'])
+    pkgRels.push({ id: 'rId3', type: `${REL}extended-properties`, target: target('', 'docProps/app.xml') })
+  }
+
+  const files: Record<string, string | Uint8Array> = Object.create(null)
+  files['[Content_Types].xml'] =
+    `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    overrides.map(([part, type]) => `<Override PartName="/${part}" ContentType="${type}"/>`).join('') +
+    '</Types>'
+  files['_rels/.rels'] = relsXml(pkgRels)
+  if (spec.core !== undefined) files['docProps/core.xml'] = spec.core
+  if (spec.app !== undefined) files['docProps/app.xml'] = spec.app
+  const date1904 = spec.date1904 === undefined ? '' : ` date1904="${spec.date1904}"`
+  files[WORKBOOK] =
+    `${XML_DECL}<workbook ${NS_DECLS}><workbookPr${date1904}/>` +
+    `<bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="12300"/></bookViews>` +
+    `<sheets>${sheetEntries.join('')}</sheets><calcPr calcId="191029"/></workbook>`
+  files['xl/_rels/workbook.xml.rels'] = relsXml(workbookRels)
+  for (const [name, xml] of parts) files[name] = xml
+  if (sstXml !== undefined) files['xl/sharedStrings.xml'] = sstXml
+  if (stylesPart !== undefined) files['xl/styles.xml'] = stylesPart
+
+  const extra = spec.extra ?? {}
+  for (const name of Object.keys(extra)) {
+    const part = extra[name]
+    if (part === null || part === undefined) delete files[name]
+    else files[name] = part
+  }
+  if (spec.strict)
+    for (const name of Object.keys(files)) {
+      const part = files[name]
+      if (typeof part === 'string') files[name] = toStrict(part).replaceAll(NS_X, NS_X_STRICT)
+    }
+  return files
+}
+
+/** Builds the workbook `spec` as a ZIP archive: 0 stores, 6 (default) deflates. */
+export function buildXlsx(spec: XlsxSpec, opts: { level?: 0 | 6 } = {}): Uint8Array {
+  return zip(xlsxFiles(spec), { level: opts.level ?? 6 })
+}
+
+/** Extracts `bytes` with only the XLSX reader registered. */
+export function readBook(bytes: Uint8Array, opts?: ExtractOptions): Promise<ExtractResult> {
+  return extractWith({ xlsx: readXlsx }, bytes, opts)
+}
+
+/** Builds the workbook `spec` and extracts it with the XLSX reader; fails the test when the result is not a success. */
+export async function book(spec: XlsxSpec, opts?: ExtractOptions): Promise<ExtractSuccess> {
+  return asSuccess(await readBook(buildXlsx(spec), opts))
+}

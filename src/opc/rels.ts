@@ -7,8 +7,9 @@ import { resolveTarget, resolveTargetUndecoded } from './part-name'
 /**
  * The relationship kinds the readers follow (the last path segment of the type URI, see relKind), in both spellings
  * where Transitional and Strict differ: from the package (main part, core and extended properties), a presentation
- * (slides), a slide (notes), a Word main part (styles, numbering, notes, comments, headers and footers) and any story
- * part, slide or notes slide (SmartArt, altChunks). A relationship of another kind, or an external one, is never
+ * (slides), a slide (notes), a Word main part (styles, numbering, notes, comments, headers and footers), a workbook
+ * (worksheets, chart, dialog and macro sheets, shared strings, styles), a worksheet (its drawing) and any story part,
+ * slide, notes slide or drawing (SmartArt, altChunks). A relationship of another kind, or an external one, is never
  * followed: only its Id is kept (see Rels).
  */
 const FOLLOWED = [
@@ -29,6 +30,13 @@ const FOLLOWED = [
   'aFChunk',
   'diagramData',
   'diagramDrawing',
+  'worksheet',
+  'chartsheet',
+  'dialogsheet',
+  'xlMacrosheet',
+  'xlIntlMacrosheet',
+  'sharedStrings',
+  'drawing',
 ] as const
 
 /** A kind of relationship that is followed (see FOLLOWED). */
