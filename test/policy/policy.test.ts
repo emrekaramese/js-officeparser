@@ -117,9 +117,13 @@ const LIBREOFFICE_FORBIDDEN =
 
 /** From node:child_process only `spawn` (and types) may be imported: a namespace, a default or any other name could reach exec or fork. */
 function childProcessClauseViolations(statementText: string): string[] {
-  const clause = /^\s*(?:import|export)\s+(type\s+)?([^'"]*?)\s*from\s*['"]/.exec(statementText)?.[2]
-  if (clause === undefined || (clause === '' && /^\s*import\s+['"]/.test(statementText))) return []
-  if (/^\s*type\s/.test(statementText.replace(/^\s*(?:import|export)/, ''))) return []
+  // The statement regex starts at a `;`, a `}` or a newline: drop that delimiter before reading the clause.
+  const text = statementText.replace(/^[;}\s]+/, '')
+  if (/^import\s*['"]/.test(text)) return []
+  const parsed = /^(?:import|export)\s+(type\s+)?([^'"]*?)\s*from\s*['"]/.exec(text)
+  if (parsed === null) return ['child_process import not understood']
+  if (parsed[1] !== undefined) return []
+  const clause = parsed[2] ?? ''
   const problems: string[] = []
   if (/\*\s*as\b/.test(clause)) problems.push('child_process namespace import')
   const named = /\{([^}]*)\}/.exec(clause)?.[1]
@@ -180,6 +184,14 @@ it('the LibreOffice converter imports a few Node built-ins, its own modules and 
   expect(v("import cp from 'node:child_process'")).toEqual(['child_process default import'])
   expect(v("import { spawn, type ChildProcess } from 'node:child_process'")).toEqual([])
   expect(v("import type { ChildProcess } from 'node:child_process'")).toEqual([])
+  expect(v("import {spawn} from 'node:child_process';\nimport * as cp from 'node:child_process'")).toEqual([
+    'child_process namespace import',
+  ])
+  expect(v("const a=1;import * as cp from 'node:child_process'")).toEqual(['child_process namespace import'])
+  expect(v("import { spawn } from 'node:child_process';\nimport { exec } from 'node:child_process';")).toEqual([
+    'child_process import of exec',
+  ])
+  expect(v("const a = 1;import type { ChildProcess } from 'node:child_process'")).toEqual([])
   expect(v("import { request } from 'node:https'")).toEqual(['import of node:https'])
   expect(v("import { DEFAULT_LIMITS } from '../api/limits'")).toEqual(['import of ../api/limits'])
   expect(v("import { type Limits } from '../api/types'")).toEqual(['import of ../api/types'])
