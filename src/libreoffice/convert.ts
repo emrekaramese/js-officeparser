@@ -12,6 +12,9 @@ import {
   checkExtension,
   checkMaxBytes,
   DEFAULT_MAX_BYTES,
+  isOfficeFormat,
+  isRecord,
+  isSignal,
   type LibreOfficeOptions,
   resolveLibreOfficeOptions,
   resolveSofficePath,
@@ -165,16 +168,6 @@ export async function convertFile(bytes: Uint8Array, job: ConvertJob): Promise<U
     await (failed ? removed.catch(() => {}) : removed)
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const isOfficeFormat = (value: unknown): value is OfficeFormat =>
-  typeof value === 'string' && Object.hasOwn(OUTPUT_FILTERS, value)
-
-// The core's test for a signal (toSignal in src/api/options.ts).
-const isSignal = (value: unknown): value is AbortSignal =>
-  isRecord(value) && typeof value.aborted === 'boolean' && typeof value.addEventListener === 'function'
 
 /** One conversion outside the hook, for files the hook never sees (Works, WordPerfect, Word 2.0, damaged files):
  *  rejects on failure. maxBytes default DEFAULT_LIMITS.maxInputBytes; extension: input file name hint. */

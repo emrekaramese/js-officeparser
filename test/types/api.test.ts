@@ -1,8 +1,17 @@
 // Type-level checks: tsc verifies them (pnpm typecheck); at runtime vitest only sees no-op assertions.
 import { expectTypeOf } from 'vitest'
-import type { Converter, HiddenKind, HiddenSummary, InflateRaw, Warning, WarningKind } from '../../src/api/types.ts'
+import type {
+  Converter,
+  HiddenKind,
+  HiddenSummary,
+  InflateRaw,
+  OfficeFormat,
+  Warning,
+  WarningKind,
+} from '../../src/api/types.ts'
 import type * as root from '../../src/index.ts'
 import type { Block, ExtractOptions, ExtractResult } from '../../src/index.ts'
+import type { convertWithLibreOffice, findLibreOffice, LibreOfficeOptions, libreOffice } from '../../src/libreoffice.ts'
 import type * as pptx from '../../src/pptx.ts'
 import type * as xlsx from '../../src/xlsx.ts'
 
@@ -37,4 +46,12 @@ it('gives js-officeparser/xlsx the signatures and types of the root entry point'
   expectTypeOf<xlsx.ExtractResult>().toEqualTypeOf<root.ExtractResult>()
   expectTypeOf<xlsx.ExtractOptions>().toEqualTypeOf<root.ExtractOptions>()
   expectTypeOf<xlsx.Block>().toEqualTypeOf<root.Block>()
+})
+
+it('gives js-officeparser/libreoffice its public signatures', () => {
+  expectTypeOf<typeof libreOffice>().returns.toEqualTypeOf<Converter>()
+  expectTypeOf<typeof findLibreOffice>().returns.toEqualTypeOf<Promise<string | undefined>>()
+  expectTypeOf<typeof convertWithLibreOffice>().returns.toEqualTypeOf<Promise<Uint8Array>>()
+  expectTypeOf<LibreOfficeOptions['mode']>().toEqualTypeOf<'always' | 'fallback' | undefined>()
+  expectTypeOf<Parameters<typeof convertWithLibreOffice>[1]['to']>().toEqualTypeOf<OfficeFormat>()
 })

@@ -1,4 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
+import type { ConvertibleFormat, OfficeFormat } from '../api/types'
+import { INPUT_FILTERS, OUTPUT_FILTERS } from './profile'
 
 export interface LibreOfficeOptions {
   /** soffice path; default: findLibreOffice() at the first conversion. */
@@ -36,8 +38,25 @@ const MAX_TIMER_MS = 2_147_483_647
 const describe = (value: unknown): string =>
   value === null ? 'null' : Array.isArray(value) ? 'an array' : typeof value
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
+/** A plain object (not null, not an array): the shape of options and of the hook's argument. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The core's test for a signal (toSignal in src/api/options.ts): a boolean `aborted` and an addEventListener. */
+export function isSignal(value: unknown): value is AbortSignal {
+  return isRecord(value) && typeof value.aborted === 'boolean' && typeof value.addEventListener === 'function'
+}
+
+/** One of the formats LibreOffice converts from; own keys only, so 'toString' or '__proto__' is none. */
+export function isConvertibleFormat(value: unknown): value is ConvertibleFormat {
+  return typeof value === 'string' && Object.hasOwn(INPUT_FILTERS, value)
+}
+
+/** One of the formats LibreOffice converts to; own keys only. */
+export function isOfficeFormat(value: unknown): value is OfficeFormat {
+  return typeof value === 'string' && Object.hasOwn(OUTPUT_FILTERS, value)
+}
 
 function readString(value: unknown, name: string): string {
   if (typeof value !== 'string') throw new TypeError(`options.${name} must be a string, got ${describe(value)}`)
@@ -106,10 +125,13 @@ export function checkExtension(extension: unknown): string | undefined {
   return extension
 }
 
-/** The core's rule for limits (readLimits in src/api/options.ts): a non-negative number or Infinity, which means no limit. */
-export function checkMaxBytes(maxBytes: unknown): number {
-  if (typeof maxBytes !== 'number') throw new TypeError(`options.maxBytes must be a number, got ${describe(maxBytes)}`)
+/**
+ * The core's rule for limits (readLimits in src/api/options.ts): a non-negative number or Infinity, which means no
+ * limit. `name` is the field the messages name: options.maxBytes for convertWithLibreOffice, file.maxBytes for the hook.
+ */
+export function checkMaxBytes(maxBytes: unknown, name = 'options.maxBytes'): number {
+  if (typeof maxBytes !== 'number') throw new TypeError(`${name} must be a number, got ${describe(maxBytes)}`)
   if (Number.isNaN(maxBytes) || maxBytes < 0)
-    throw new RangeError(`options.maxBytes must be a non-negative number or Infinity, got ${maxBytes}`)
+    throw new RangeError(`${name} must be a non-negative number or Infinity, got ${maxBytes}`)
   return maxBytes
 }

@@ -4,6 +4,10 @@ import {
   checkExtension,
   checkMaxBytes,
   DEFAULT_MAX_BYTES,
+  isConvertibleFormat,
+  isOfficeFormat,
+  isRecord,
+  isSignal,
   resolveLibreOfficeOptions,
   resolveSofficePath,
 } from '../../../src/libreoffice/options.ts'
@@ -71,4 +75,21 @@ it('accepts short alphanumeric extensions, and maxBytes under the core rule for 
   ])
   for (const bad of [-1, Number.NaN]) expect(() => checkMaxBytes(bad)).toThrow(RangeError)
   expect(() => checkMaxBytes('1')).toThrow(TypeError)
+  // The messages name the field: options.maxBytes by default, file.maxBytes for the hook's argument.
+  expect(() => checkMaxBytes(-1)).toThrow('options.maxBytes must be a non-negative number or Infinity, got -1')
+  expect(() => checkMaxBytes('1', 'file.maxBytes')).toThrow('file.maxBytes must be a number, got string')
+})
+
+it('tells plain objects, signals and the formats apart, reading own keys only', () => {
+  expect([isRecord({}), isRecord(null), isRecord([]), isRecord('x')]).toEqual([true, false, false, false])
+  expect([
+    isSignal(new AbortController().signal),
+    isSignal({}),
+    isSignal({ aborted: 'no', addEventListener() {} }),
+  ]).toEqual([true, false, false])
+  expect(['doc', 'xls', 'ppt', 'xlsb', 'odt', 'ods', 'odp', 'rtf'].every(isConvertibleFormat)).toBe(true)
+  expect(['docx', 'xlsx', 'pptx'].every(isOfficeFormat)).toBe(true)
+  for (const bad of ['docx', 'pdf', 'toString', '__proto__', 'constructor', 1, undefined])
+    expect(isConvertibleFormat(bad)).toBe(false)
+  for (const bad of ['doc', 'toString', '__proto__', 'hasOwnProperty', null]) expect(isOfficeFormat(bad)).toBe(false)
 })
