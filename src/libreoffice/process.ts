@@ -38,6 +38,8 @@ const ignore = (): void => {}
 export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
   const { signal } = o
   if (signal?.aborted) return Promise.reject(signal.reason)
+  // Read once: the spawn options, killTree and the exit handler all follow this one value.
+  const platform = process.platform
   return new Promise<SofficeRun>((resolve, reject) => {
     let child: ChildProcess
     try {
@@ -46,7 +48,7 @@ export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
         env: o.env,
         shell: false,
         // A new process group on POSIX, so that killTree reaches everything soffice starts.
-        detached: process.platform !== 'win32',
+        detached: platform !== 'win32',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       })
@@ -75,7 +77,7 @@ export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
       else resolve({ code, signal: exitSignal, timedOut, stderrTail })
     }
     const killChildTree = (): void => {
-      if (child.pid !== undefined) killTree(child.pid, process.platform)
+      if (child.pid !== undefined) killTree(child.pid, platform)
     }
     // Gives up on the pipes: a process outside the group may hold them open for as long as it lives.
     const abandonPipes = (): void => {
@@ -87,10 +89,12 @@ export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
       clearTimeout(wait)
       wait = setTimeout(abandonPipes, CLOSE_WAIT_MS)
     }
-    // Timeout or abort: kill the tree, then wait (bounded) for 'exit'; its handler waits for 'close'.
+    // Timeout or abort: kill the tree, then wait (bounded) for 'exit'; its handler waits for 'close'. After 'exit' there
+    // is nothing more to kill: the exit handler already did what is safe, and the pid may no longer be the child's.
     const stop = (): void => {
+      if (exited) return
       killChildTree()
-      if (!exited) waitThenAbandon()
+      waitThenAbandon()
     }
     const onTimeout = (): void => {
       timedOut = true
@@ -111,7 +115,7 @@ export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
     })
 
     child.once('error', (cause) => {
-      killChildTree()
+      if (!exited) killChildTree()
       child.stdout?.destroy()
       child.stderr?.destroy()
       finish(new Error(startFailed(o.path), { cause }))
@@ -121,9 +125,13 @@ export function runSoffice(o: RunSofficeOptions): Promise<SofficeRun> {
       code = exitCode
       exitSignal = sig
       clearTimeout(timer)
-      // Whatever soffice left running in its group dies now, including a process that holds the pipes: 'close'
+      // POSIX: whatever soffice left running in its group dies now, including a process that holds the pipes: 'close'
       // waits for every holder, so waiting for it alone could time out a conversion whose output is already written.
-      killChildTree()
+      // The group id stays reserved while any member lives, so the signal cannot reach an unrelated process.
+      // Windows: Node closes the process handle before 'exit', so the pid is no longer ours and may already belong to
+      // another process, whose whole tree taskkill /T would kill. Leftovers after a clean exit are a known gap there
+      // (Node exposes no Job Objects); the bounded wait for 'close' below still keeps them from holding the result.
+      if (platform !== 'win32') killChildTree()
       waitThenAbandon()
     })
     child.once('close', () => finish())

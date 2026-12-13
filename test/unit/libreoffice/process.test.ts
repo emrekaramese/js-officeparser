@@ -2,10 +2,11 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { killTree, type RunSofficeOptions, runSoffice } from '../../../src/libreoffice/process.ts'
 import { alive, FAKE_SOFFICE, fakeLine, readPids, scratchDir, waitUntil } from '../../helpers/libreoffice.ts'
 
-// Passes through to the real spawn; the killTree tests replace single calls to check the taskkill command line.
+// Passes through to the real spawn; the killTree and stand-in tests replace single calls.
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   return { ...actual, spawn: vi.fn(actual.spawn) }
@@ -119,6 +120,81 @@ describe.skipIf(process.platform === 'win32')('runSoffice', () => {
     expect(clear).toHaveBeenCalledWith(set.mock.results[index]?.value)
     expect(add).toHaveBeenCalledTimes(1)
     expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]?.[1])
+  })
+})
+
+// No real process: spawn returns a stand-in child whose events the test emits, and process.kill is a spy, so these
+// run on every platform. runSoffice reads process.platform once, when it is called; the stub covers only that call.
+describe('runSoffice with a stand-in child process', () => {
+  const PID = 4242
+  const start = (platform: string, signal?: AbortSignal) => {
+    const child = Object.assign(new EventEmitter(), { pid: PID, stdout: new PassThrough(), stderr: new PassThrough() })
+    const mock = vi.mocked(spawn)
+    const passThrough = mock.getMockImplementation() as typeof spawn
+    onTestFinished(() => {
+      mock.mockImplementation(passThrough)
+    })
+    mock.mockClear()
+    // The first spawn is the program; a later one (taskkill) gets an inert stand-in.
+    let spawned = 0
+    mock.mockImplementation((() => (spawned++ === 0 ? child : new EventEmitter())) as unknown as typeof spawn)
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    onTestFinished(() => kill.mockRestore())
+    const real = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+    Object.defineProperty(process, 'platform', { ...real, value: platform })
+    try {
+      const pending = runSoffice({ path: 'soffice', args: [], env: {}, cwd: '.', timeoutMs: 10_000, signal })
+      return { child, kill, pending }
+    } finally {
+      Object.defineProperty(process, 'platform', real)
+    }
+  }
+  const commands = () => vi.mocked(spawn).mock.calls.map((call) => call[0])
+
+  it('POSIX: kills the process group once the program exits (Review Focus 2)', async () => {
+    const { child, kill, pending } = start('linux')
+    expect(vi.mocked(spawn).mock.calls[0]?.[2]).toMatchObject({ detached: true, shell: false })
+    child.emit('exit', 0, null)
+    expect(kill.mock.calls).toEqual([[-PID, 'SIGKILL']])
+    child.emit('close', 0, null)
+    expect(await pending).toEqual({ code: 0, signal: null, timedOut: false, stderrTail: '' })
+  })
+  it('win32: runs no taskkill after the program exits, since its pid may already belong to another process', async () => {
+    const { child, kill, pending } = start('win32')
+    expect(vi.mocked(spawn).mock.calls[0]?.[2]).toMatchObject({ detached: false, shell: false })
+    child.emit('exit', 0, null)
+    child.emit('close', 0, null)
+    expect(await pending).toEqual({ code: 0, signal: null, timedOut: false, stderrTail: '' })
+    expect(commands()).toEqual(['soffice'])
+    expect(kill).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['linux', [[-PID, 'SIGKILL']], ['soffice']],
+    ['win32', [], ['soffice']],
+  ])('%s: an abort while it waits for the pipes after exit kills nothing more', async (platform, kills, spawned) => {
+    const c = new AbortController()
+    const reason = new Error('stop')
+    const { child, kill, pending } = start(platform, c.signal)
+    child.emit('exit', 0, null)
+    c.abort(reason)
+    expect(kill.mock.calls).toEqual(kills)
+    expect(commands()).toEqual(spawned)
+    child.emit('close', 0, null)
+    await expect(pending).rejects.toBe(reason)
+  })
+  it.each([
+    ['linux', [[-PID, 'SIGKILL']], ['soffice']],
+    ['win32', [], ['soffice', 'taskkill']],
+  ])('%s: an abort before exit kills the tree while the pid is still the child', async (platform, kills, spawned) => {
+    const c = new AbortController()
+    const reason = new Error('stop')
+    const { child, kill, pending } = start(platform, c.signal)
+    c.abort(reason)
+    expect(kill.mock.calls).toEqual(kills)
+    expect(commands()).toEqual(spawned)
+    child.emit('exit', null, 'SIGKILL')
+    child.emit('close', null, 'SIGKILL')
+    await expect(pending).rejects.toBe(reason)
   })
 })
 
