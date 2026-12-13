@@ -31,6 +31,12 @@ export interface DrawingCtx {
 
 const PARAGRAPH: ParaKind = { kind: 'paragraph' }
 
+/**
+ * The DrawingML 2010 namespace of `a14:compatExt`. Not a known namespace (see readDrawing): the parser gives an element
+ * of it this URI as its `ns`. It has no Strict OOXML URI.
+ */
+const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
+
 /** The anchors of a shape, group or frame: the children of `xdr:wsDr` that are read. */
 const ANCHORS: ReadonlySet<string> = new Set(['twoCellAnchor', 'oneCellAnchor', 'absoluteAnchor'])
 
@@ -70,7 +76,9 @@ type Item =
  * Hidden content (XLSX-36): a shape, frame or group is hidden by its `xdr:cNvPr@hidden` (isTrue), and so is all it
  * holds, except an `xdr:sp` whose `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: it stands in for a legacy (VML)
  * form control, which Office shows, so its own `hidden` is ignored (spec §8.6) and its label is read as any text; a
- * hidden group around it still hides it. Text is left out when the sheet or the shape is hidden and include.hidden is
+ * hidden group around it still hides it. DrawingML 2010 (`a14`) is not a namespace the parser knows (an `mc:Ignorable`
+ * that names it skips the `a14:compatExt`, as it skips an `a14:m` in every format), so the element is matched by its
+ * namespace URI (A14). Text is left out when the sheet or the shape is hidden and include.hidden is
  * off; then only whether a hidden scope has text is kept, and a left-out chart is not reported. The outermost hidden
  * scope is counted once, as its first item that gives text is added (a SmartArt frame's once its text is read), never
  * on a hidden sheet, where the sheet is what is counted. An excluded hidden sheet's parse stops at its first text,
@@ -291,7 +299,7 @@ class DrawingReader implements XmlHandler {
   #startInCNvPr(name: XmlName, depth: number): void {
     const level = depth - this.#cNvPrDepth
     if (name.ns === NS.a && ((level === 1 && name.local === 'extLst') || (level === 2 && name.local === 'ext'))) return
-    if (level === 3 && name.ns === NS.a14 && name.local === 'compatExt') this.#standIn = true
+    if (level === 3 && name.ns === A14 && name.local === 'compatExt') this.#standIn = true
     this.#skipDepth = depth
   }
 

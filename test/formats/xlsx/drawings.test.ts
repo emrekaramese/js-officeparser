@@ -487,8 +487,9 @@ describe('how a drawing part is read (decisions)', () => {
     const frame = inCNvPr(xdr.smartArt({ hidden: '1' }), extLst(compatExt()))
     const r = await book({ sheets: [{ name: 'S', drawing: frame, drawingRels: sa.rels }], extra: sa.files })
     expect([texts(r), r.hidden.shapes]).toEqual([[], 1])
-    // a14 is a known namespace: an mc:Ignorable that names it does not skip the a14:compatExt.
-    const ignorable = await book({
+    // a14 is not a known namespace (as in 2.1.2, for every format): an mc:Ignorable that names it skips the
+    // a14:compatExt, so the shape is an ordinary hidden text box. Excel declares a14 on the mc:Choice instead.
+    const ignorable: XlsxSpec = {
       sheets: [{ name: 'S', drawing: '' }],
       extra: {
         [D]:
@@ -496,8 +497,10 @@ describe('how a drawing part is read (decisions)', () => {
           ` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="${A14}"` +
           ` xmlns:mc="${MC}" mc:Ignorable="a14">${inCNvPr(box, extLst('<a14:compatExt spid="_x0000_s1025"/>'))}</xdr:wsDr>`,
       },
-    })
-    expect([texts(ignorable), ignorable.hidden.found]).toEqual([['x'], false])
+    }
+    const off = await book(ignorable)
+    const on = await book(ignorable, { include: { hidden: true } })
+    expect([texts(off), off.hidden.found, off.hidden.shapes, texts(on)]).toEqual([[], true, 1, ['x']])
   })
 
   it('counts no shape on a hidden sheet, included or not', async () => {

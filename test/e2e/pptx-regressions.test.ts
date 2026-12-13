@@ -482,6 +482,28 @@ describe('A7: namespaces are resolved by URI', () => {
     const other = await read({ ...deck(), strict: true, prefixes: { p: 'pml', a: 'dml', r: 'rel' } })
     expect(other).toEqual(transitional)
   })
+  it('a14 is not a known namespace: a slide that names it in mc:Ignorable skips its a14:m equations, as 2.1.2 did', async () => {
+    // An equation in a paragraph, and one alone in an mc:Choice whose mc:Fallback is a picture's text. With a14 in
+    // mc:Ignorable the a14:m subtrees are skipped, so the mc:Choice produces nothing and yields to its mc:Fallback.
+    const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
+    const eq = '<a14:m><m:oMathPara><m:oMath><m:r><m:t>πr</m:t></m:r></m:oMath></m:oMathPara></a14:m>'
+    const inline = shape.textBox(['Alan:']).replace('<a:endParaRPr', `${eq}<a:endParaRPr`)
+    const alone = shape.textBox(['x'], { y: 3_000_000 }).replace(/<a:r>.*?<\/a:r>/, eq)
+    const fallback = shape.textBox(['[resim]'], { y: 3_000_000 })
+    const alt = `<mc:AlternateContent><mc:Choice Requires="a14">${alone}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`
+    const slide = (ignorable: string) => {
+      const decls = `xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="${A14}"`
+      const root = `<p:sld ${decls} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"${ignorable} `
+      return {
+        slides: [{ shapes: '' }],
+        extra: { 'ppt/slides/slide1.xml': slideXml(inline + alt).replace('<p:sld ', root) },
+      }
+    }
+    expect([(await read(slide(' mc:Ignorable="a14"'))).text, (await read(slide(''))).text]).toEqual([
+      'Alan:\n\n[resim]',
+      'Alan:πr\n\nπr',
+    ])
+  })
 })
 
 it('A10: UTF-16LE parts with a byte order mark are read as UTF-16', async () => {
