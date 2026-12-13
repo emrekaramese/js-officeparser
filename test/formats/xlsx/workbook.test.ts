@@ -9,7 +9,7 @@ import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asFailure, asSuccess, ctx, minimalXlsx } from '../../helpers/common.ts'
-import { heldWhileExtracting, MiB } from '../../helpers/heap.ts'
+import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import { CORE } from '../../helpers/pptx.ts'
 import {
   book,
@@ -466,10 +466,7 @@ describe('the sheet list: held while it is short, else parsed again and read as 
       '[Content_Types].xml',
     ])
       files[part] = real[part] as string
-    const bytes = zip(files)
-    const { held, kept, checks, r } = await heldWhileExtracting(async (signal) =>
-      asSuccess(await readBook(bytes, { limits: EDGE_LIMITS, signal })),
-    )
+    const { held, kept, checks, r } = await heldWhileReading(zip(files), { limits: EDGE_LIMITS })
     expect(checks).toBeGreaterThan(64 * 4)
     expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
     expect([r.status, r.text, r.blocks[0]?.source, r.warnings]).toEqual([
@@ -484,7 +481,6 @@ describe('the sheet list: held while it is short, else parsed again and read as 
         },
       ],
     ])
-    expect(bytes.length).toBeGreaterThan(0)
   })
 })
 

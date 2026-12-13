@@ -88,6 +88,13 @@ export interface XlsxSpec {
   app?: string
   /** Parts added or replaced; null removes a part. */
   extra?: Record<string, string | Uint8Array | null>
+  /**
+   * Part names written instead of xl/workbook.xml, xl/<folder>/sheet<n>.xml (`sheets[i]` names the part of sheets[i];
+   * a sheet past the list keeps its default), xl/sharedStrings.xml and xl/styles.xml. The workbook is named by its
+   * content type Override and by the package relationship, the other parts by the relationship targets from it; the
+   * rels part of each moves with it.
+   */
+  paths?: { workbook?: string; sheets?: string[]; sst?: string; styles?: string }
 }
 
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -241,7 +248,9 @@ function relativeTarget(from: string, to: string): string {
  * named `__proto__` is an entry like any other.
  */
 export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
-  const WORKBOOK = 'xl/workbook.xml'
+  const WORKBOOK = spec.paths?.workbook ?? 'xl/workbook.xml'
+  const SST = spec.paths?.sst ?? 'xl/sharedStrings.xml'
+  const STYLES = spec.paths?.styles ?? 'xl/styles.xml'
   const target = (from: string, to: string): string => (spec.absoluteTargets ? `/${to}` : relativeTarget(from, to))
   const sst = new SharedStrings()
   const overrides: Array<[string, string]> = [[WORKBOOK, spec.contentType ?? MAIN]]
@@ -252,7 +261,7 @@ export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
   spec.sheets.forEach((sheet, i) => {
     const n = i + 1
     const kind = KINDS[sheet.kind ?? 'worksheet']
-    const part = `xl/${kind.folder}/sheet${n}.xml`
+    const part = spec.paths?.sheets?.[i] ?? `xl/${kind.folder}/sheet${n}.xml`
     overrides.push([part, kind.type])
     parts.push([part, sheet.xml ?? sheetXml(sheet, sst)])
     const relsId = sheet.relsId ?? `rIdS${n}`
@@ -278,14 +287,14 @@ export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
   // After the sheets: their cells gather the shared strings.
   const sstXml = spec.sst ?? (sst.size > 0 ? sst.xml() : undefined)
   if (sstXml !== undefined) {
-    overrides.push(['xl/sharedStrings.xml', `${SML}.sharedStrings+xml`])
-    workbookRels.push({ id: 'rIdSst', type: `${REL}sharedStrings`, target: target(WORKBOOK, 'xl/sharedStrings.xml') })
+    overrides.push([SST, `${SML}.sharedStrings+xml`])
+    workbookRels.push({ id: 'rIdSst', type: `${REL}sharedStrings`, target: target(WORKBOOK, SST) })
   }
   const styles = spec.styles === undefined ? { xfs: [0] } : spec.styles
   const stylesPart = styles === null ? undefined : typeof styles === 'string' ? styles : stylesXml(styles)
   if (stylesPart !== undefined) {
-    overrides.push(['xl/styles.xml', `${SML}.styles+xml`])
-    workbookRels.push({ id: 'rIdStyles', type: `${REL}styles`, target: target(WORKBOOK, 'xl/styles.xml') })
+    overrides.push([STYLES, `${SML}.styles+xml`])
+    workbookRels.push({ id: 'rIdStyles', type: `${REL}styles`, target: target(WORKBOOK, STYLES) })
   }
   workbookRels.push(...(spec.workbookRels ?? []))
 
@@ -314,10 +323,10 @@ export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
     `${XML_DECL}<workbook ${NS_DECLS}><workbookPr${date1904}/>` +
     `<bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="12300"/></bookViews>` +
     `<sheets>${sheetEntries.join('')}</sheets><calcPr calcId="191029"/></workbook>`
-  files['xl/_rels/workbook.xml.rels'] = relsXml(workbookRels)
+  files[relsPartFor(WORKBOOK)] = relsXml(workbookRels)
   for (const [name, xml] of parts) files[name] = xml
-  if (sstXml !== undefined) files['xl/sharedStrings.xml'] = sstXml
-  if (stylesPart !== undefined) files['xl/styles.xml'] = stylesPart
+  if (sstXml !== undefined) files[SST] = sstXml
+  if (stylesPart !== undefined) files[STYLES] = stylesPart
 
   const extra = spec.extra ?? {}
   for (const name of Object.keys(extra)) {

@@ -50,26 +50,6 @@ export async function heldWhileReading(
   bytes: Uint8Array,
   options: ExtractOptions = {},
 ): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> {
-  const measured = await measureHeld(async (signal) => asSuccess(await extract(bytes, { ...options, signal })))
-  // The input bytes stay reachable to the end, so that freeing them while reading does not hide what reading held.
-  expect(bytes.length).toBeGreaterThan(0)
-  return measured
-}
-
-/**
- * As heldWhileReading, for an extraction `run` makes itself with the signal it is given: another entry point, or
- * only some readers registered (extractWith). `run` keeps its input reachable to the end.
- */
-export function heldWhileExtracting(
-  run: (signal: AbortSignal) => Promise<ExtractSuccess>,
-): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> {
-  return measureHeld(run)
-}
-
-/** The measure of heldWhileReading and heldWhileExtracting, of the extraction `run` makes with the signal given. */
-async function measureHeld(
-  run: (signal: AbortSignal) => Promise<ExtractSuccess>,
-): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> {
   let checks = 0
   let held = 0
   const base = retainedBytes()
@@ -82,8 +62,12 @@ async function measureHeld(
       return false
     },
   }
-  const { peak, value: r } = await peakBytesAsync(() => run(signal as unknown as AbortSignal))
+  const { peak, value: r } = await peakBytesAsync(async () =>
+    asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal })),
+  )
   const kept = retainedBytes() - base
+  // The input bytes stay reachable to the end, so that freeing them while reading does not hide what reading held.
+  expect(bytes.length).toBeGreaterThan(0)
   return { held, peak, kept, checks, r }
 }
 
