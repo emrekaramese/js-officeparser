@@ -54,8 +54,7 @@ describe('findSoffice', () => {
 })
 
 describe('findLibreOffice', () => {
-  // Until the fake soffice exists (it arrives with the process tests), the real file system has no such file.
-  it.skip('reads process.env and the real file system', async () => {
+  it('reads process.env and the real file system', async () => {
     vi.stubEnv('JS_OFFICEPARSER_SOFFICE', FAKE_SOFFICE)
     expect(await findLibreOffice()).toBe(FAKE_SOFFICE)
   })
