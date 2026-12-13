@@ -40,10 +40,10 @@ export async function findSoffice(
   const p = win ? win32 : posix
   const candidates: string[] = []
 
-  const fromEnv = env['JS_OFFICEPARSER_SOFFICE']
+  const fromEnv = env.JS_OFFICEPARSER_SOFFICE
   if (fromEnv !== undefined && fromEnv !== '') candidates.push(fromEnv)
 
-  const pathValue = win ? (env['PATH'] ?? env['Path']) : env['PATH']
+  const pathValue = win ? (env.PATH ?? env.Path) : env.PATH
   const dirs = (pathValue ?? '')
     .split(win ? ';' : ':')
     .filter((d) => d !== '' && p.isAbsolute(d) && !d.startsWith('/snap/'))
