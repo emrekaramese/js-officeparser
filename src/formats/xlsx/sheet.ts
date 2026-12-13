@@ -1,5 +1,6 @@
 import type { Cell } from '../../api/types'
 import { type ResultBuilder, StopReading } from '../../core/result'
+import { detach } from '../../core/strings'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
@@ -130,7 +131,8 @@ export interface CellCtx {
  * `x:sheetData`: a later one, which the schema does not allow, is ignored. `[Plan kararı]` `x:sheetFormatPr@zeroHeight`
  * is not read: Excel still writes `hidden="1"` on each row it hides. An `x:mergeCells/x:mergeCell@ref` of two refs
  * `FIRST:LAST`, each one that parseRef reads, is given to sb.merge; any other (one ref, three, a ref outside the sheet)
- * is ignored.
+ * is ignored. The `r:id` of the first `x:drawing` (a child of the root) that has one is kept: the sheet's drawing,
+ * which readXlsx reads once the part is read (drawingRelId).
  *
  * A row's number is its `@r` when that is a positive integer, else the row before plus one (the first row 1). A cell's
  * column is that of the leading letters of its `@r` (columnOf), else, when `@r` is missing or starts with no ASCII
@@ -224,6 +226,7 @@ export class WorksheetReader implements XmlHandler {
   /** The sheet was cut: the later cells are skipped. */
   #cut = false
   #probeFound = false
+  #drawingRelId: string | undefined = undefined
 
   constructor(part: string, sb: SheetBuilder, out: ResultBuilder, ctx: CellCtx, excludedHidden: boolean) {
     this.#part = part
@@ -237,6 +240,11 @@ export class WorksheetReader implements XmlHandler {
   /** True once an excluded hidden sheet showed its first filled cell (it then throws StopReading). */
   get probeFound(): boolean {
     return this.#probeFound
+  }
+
+  /** `x:drawing@r:id` of the worksheet; undefined when it has none (or the reading stopped before it). */
+  get drawingRelId(): string | undefined {
+    return this.#drawingRelId
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -294,6 +302,10 @@ export class WorksheetReader implements XmlHandler {
     } else if (depth === 2) {
       const local = x ? name.local : ''
       this.#section = local === 'sheetData' || local === 'cols' || local === 'mergeCells' ? local : ''
+      if (local === 'drawing' && this.#drawingRelId === undefined) {
+        const id = attrs.get('id', NS.r)
+        if (id !== undefined) this.#drawingRelId = detach(id)
+      }
     } else if (!x || name.local !== 'worksheet') {
       throw unexpectedRoot(name, this.#part)
     }

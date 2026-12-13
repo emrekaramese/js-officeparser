@@ -2,7 +2,20 @@ import type { ExtractOptions, ExtractResult, ExtractSuccess } from '../../src/ap
 import { readXlsx } from '../../src/formats/xlsx/read.ts'
 import { relsPartFor } from '../../src/opc/part-name.ts'
 import { asSuccess } from './common.ts'
-import { esc, type RelSpec, relsXml, toStrict } from './pptx.ts'
+import {
+  REL as DIAGRAM_REL,
+  dataModelXml,
+  diagramStub,
+  drawingXml,
+  esc,
+  type Para,
+  paraXml,
+  type RelSpec,
+  relsXml,
+  SMARTART_REL_ID,
+  type SmartArtSpec,
+  toStrict,
+} from './pptx.ts'
 import { extractWith } from './read.ts'
 import { zip } from './zip.ts'
 
@@ -318,6 +331,142 @@ export function xlsxFiles(spec: XlsxSpec): Record<string, string | Uint8Array> {
       if (typeof part === 'string') files[name] = toStrict(part).replaceAll(NS_X, NS_X_STRICT)
     }
   return files
+}
+
+const NS_MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+const NS_DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
+const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+const NS_CX = 'http://schemas.microsoft.com/office/drawing/2014/chartex'
+const XFRM = '<a:xfrm><a:off x="1828800" y="380999"/><a:ext cx="2743200" cy="1371601"/></a:xfrm>'
+const FROM =
+  '<xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
+const TO =
+  '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>'
+const EXT = '<xdr:ext cx="2743200" cy="1371601"/>'
+
+type Anchor = 'twoCell' | 'oneCell' | 'absolute'
+
+/** `inner` (one shape, group or frame) in an anchor as Excel writes it: its place, the shape, then xdr:clientData. */
+function anchorXml(inner: string, anchor: Anchor = 'twoCell'): string {
+  switch (anchor) {
+    case 'twoCell':
+      return `<xdr:twoCellAnchor editAs="oneCell">${FROM}${TO}${inner}<xdr:clientData/></xdr:twoCellAnchor>`
+    case 'oneCell':
+      return `<xdr:oneCellAnchor>${FROM}${EXT}${inner}<xdr:clientData/></xdr:oneCellAnchor>`
+    case 'absolute':
+      return `<xdr:absoluteAnchor><xdr:pos x="0" y="0"/>${EXT}${inner}<xdr:clientData/></xdr:absoluteAnchor>`
+  }
+}
+
+/** The ` hidden="…"` of an xdr:cNvPr; none when `hidden` is undefined. */
+function hiddenAttr(hidden: '1' | 'true' | undefined): string {
+  return hidden === undefined ? '' : ` hidden="${hidden}"`
+}
+
+/** A text box (`xdr:sp` with `xdr:cNvSpPr@txBox`) with a text body of `paras`, without an anchor. */
+function spXml(paras: Array<string | Para>, hidden: '1' | 'true' | undefined): string {
+  return (
+    `<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="TextBox 1"${hiddenAttr(hidden)}/>` +
+    `<xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr>${XFRM}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
+    '<xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" rtlCol="0" anchor="t"/><a:lstStyle/>' +
+    `${paras.map(paraXml).join('')}</xdr:txBody></xdr:sp>`
+  )
+}
+
+/** An `xdr:graphicFrame` whose `a:graphicData` has `uri` and holds `inner`, without an anchor. */
+function graphicFrameXml(uri: string, inner: string, hidden: '1' | 'true' | undefined, name = 'Chart 1'): string {
+  return (
+    `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="3" name="${name}"${hiddenAttr(hidden)}/>` +
+    '<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>' +
+    `<a:graphic><a:graphicData uri="${uri}">${inner}</a:graphicData></a:graphic></xdr:graphicFrame>`
+  )
+}
+
+/** The elements of a sheet drawing (SheetSpec.drawing), as Excel writes them. */
+export const xdr: {
+  /** A text box (xdr:sp with txBody="1") in an anchor: twoCell (default), oneCell or absolute. */
+  textBox(
+    paras: Array<string | Para>,
+    o?: { hidden?: '1' | 'true'; anchor?: 'twoCell' | 'oneCell' | 'absolute' },
+  ): string
+  /** An xdr:sp without an anchor, for groups. */
+  sp(paras: Array<string | Para>, o?: { hidden?: '1' | 'true' }): string
+  /** An anchored xdr:grpSp around `children` (xdr:sp or nested groups without anchors). */
+  group(children: string[], o?: { hidden?: '1' | 'true' }): string
+  /** A chart frame (c:chart); `ex`: a chartex frame in mc:AlternateContent whose Fallback is a text shape. */
+  chart(o?: { hidden?: '1' | 'true'; ex?: boolean }): string
+  /** A SmartArt frame whose dgm:relIds names SMARTART_REL_ID. */
+  smartArt(o?: { hidden?: '1' | 'true' }): string
+  picture(): string
+} = {
+  textBox(paras, o = {}) {
+    return anchorXml(spXml(paras, o.hidden), o.anchor)
+  },
+  sp(paras, o = {}) {
+    return spXml(paras, o.hidden)
+  },
+  group(children, o = {}) {
+    return anchorXml(groupXml(children, o.hidden))
+  },
+  chart(o = {}) {
+    if (!o.ex) return anchorXml(graphicFrameXml(NS_C, `<c:chart xmlns:c="${NS_C}" r:id="rIdChart1"/>`, o.hidden))
+    // Excel's markup: the frame for Excel 2016 and later, a text shape that says so for the others.
+    const frame = graphicFrameXml(NS_CX, `<cx:chart xmlns:cx="${NS_CX}" r:id="rIdChart1"/>`, o.hidden)
+    const fallback = spXml(["This chart isn't available in your version of Excel."], undefined)
+    return anchorXml(
+      `<mc:AlternateContent xmlns:mc="${NS_MC}">` +
+        '<mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1">' +
+        `${frame}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`,
+    )
+  },
+  smartArt(o = {}) {
+    const { dm, lo, qs, cs } = SMARTART_REL_ID
+    const relIds = `<dgm:relIds xmlns:dgm="${NS_DGM}" r:dm="${dm}" r:lo="${lo}" r:qs="${qs}" r:cs="${cs}"/>`
+    return anchorXml(graphicFrameXml(NS_DGM, relIds, o.hidden, 'Diagram 1'))
+  },
+  picture() {
+    return anchorXml(
+      '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="4" name="Picture 3" descr="Bir resim"/><xdr:cNvPicPr>' +
+        '<a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImage1"/>' +
+        `<a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>${XFRM}` +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>',
+    )
+  },
+}
+
+/** An `xdr:grpSp` around `children`, without an anchor. */
+function groupXml(children: string[], hidden: '1' | 'true' | undefined): string {
+  return (
+    `<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="5" name="Group 4"${hiddenAttr(hidden)}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr>` +
+    '<xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/>' +
+    `</a:xfrm></xdr:grpSpPr>${children.join('')}</xdr:grpSp>`
+  )
+}
+
+/**
+ * The drawing relationships and the xl/diagrams/ parts of a SmartArt diagram (pptx helper's data model and drawing):
+ * the data, layout, quick style and colors parts, each with its relationship from the drawing (`SMARTART_REL_ID`),
+ * and, with `spec.drawing`, the cached drawing `xl/diagrams/drawing1.xml`, named by the data part. Give `rels` as
+ * SheetSpec.drawingRels and `files` as XlsxSpec.extra.
+ */
+export function smartArtParts(spec: SmartArtSpec): { rels: RelSpec[]; files: Record<string, string> } {
+  const rels: RelSpec[] = [
+    { id: SMARTART_REL_ID.dm, type: DIAGRAM_REL.diagramData, target: '../diagrams/data1.xml' },
+    { id: SMARTART_REL_ID.lo, type: DIAGRAM_REL.diagramLayout, target: '../diagrams/layout1.xml' },
+    { id: SMARTART_REL_ID.qs, type: DIAGRAM_REL.diagramQuickStyle, target: '../diagrams/quickStyle1.xml' },
+    { id: SMARTART_REL_ID.cs, type: DIAGRAM_REL.diagramColors, target: '../diagrams/colors1.xml' },
+  ]
+  const files: Record<string, string> = {
+    'xl/diagrams/data1.xml': spec.rawData ?? dataModelXml(spec),
+    'xl/diagrams/layout1.xml': diagramStub('layoutDef'),
+    'xl/diagrams/quickStyle1.xml': diagramStub('styleDef'),
+    'xl/diagrams/colors1.xml': diagramStub('colorsDef'),
+  }
+  if (spec.drawing !== undefined) {
+    rels.push({ id: SMARTART_REL_ID.drawing, type: DIAGRAM_REL.diagramDrawing, target: '../diagrams/drawing1.xml' })
+    files['xl/diagrams/drawing1.xml'] = drawingXml(spec.drawing)
+  }
+  return { rels, files }
 }
 
 /** Builds the workbook `spec` as a ZIP archive: 0 stores, 6 (default) deflates. */

@@ -11,6 +11,7 @@ export const NS = {
   c: 'c',
   w: 'w',
   x: 'x',
+  xdr: 'xdr',
   mc: 'mc',
   ct: 'ct',
   pr: 'pr',
@@ -51,6 +52,10 @@ const URIS: Readonly<Record<NsKey, readonly string[]>> = {
     'http://purl.oclc.org/ooxml/wordprocessingml/main',
   ],
   x: ['http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'http://purl.oclc.org/ooxml/spreadsheetml/main'],
+  xdr: [
+    'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing',
+    'http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing',
+  ],
   mc: ['http://schemas.openxmlformats.org/markup-compatibility/2006'],
   ct: ['http://schemas.openxmlformats.org/package/2006/content-types'],
   pr: ['http://schemas.openxmlformats.org/package/2006/relationships'],

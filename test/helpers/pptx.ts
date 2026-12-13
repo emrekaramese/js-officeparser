@@ -206,7 +206,7 @@ const BULLET_XML: Readonly<Record<NonNullable<Para['bullet']>, string>> = {
 }
 
 /** One `a:p`: optional `a:pPr`, one run per line of the text, `a:br` between lines. */
-function paraXml(para: string | Para): string {
+export function paraXml(para: string | Para): string {
   const { text, lvl, bullet } = typeof para === 'string' ? { text: para, lvl: undefined, bullet: undefined } : para
   const level = lvl === undefined ? '' : ` lvl="${lvl}"`
   const bu = bullet === undefined ? '' : BULLET_XML[bullet]
@@ -670,7 +670,7 @@ export function smartArtDeck(spec: SmartArtSpec): PptxSpec {
 }
 
 /** A diagram part that holds only its root element `dgm:<root>` (the layout, quick style and colors parts). */
-function diagramStub(root: string): string {
+export function diagramStub(root: string): string {
   return `${XML_DECL}<dgm:${root} xmlns:dgm="${NS_DGM}" xmlns:a="${NS_A}"/>`
 }
 

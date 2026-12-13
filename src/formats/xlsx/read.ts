@@ -1,7 +1,7 @@
 import { DocError } from '../../api/errors'
 import { ByteBudget } from '../../core/budget'
 import type { Ctx } from '../../core/context'
-import { claim, readSecondary } from '../../core/part-policy'
+import { claim, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { type ResultBuilder, StopReading } from '../../core/result'
 import type { FormatReader } from '../../core/run'
 import type { OpcPackage } from '../../opc/package'
@@ -13,6 +13,7 @@ import type { ZipEntry } from '../../zip/archive'
 import { inflateEntry } from '../../zip/inflate'
 import { SheetBuilder } from '../sheet/builder'
 import type { NumFmt } from '../sheet/numfmt'
+import { readDrawing } from './drawing'
 import { type CellCtx, WorksheetReader } from './sheet'
 import { SharedStringsReader } from './strings'
 import { StylesReader } from './styles'
@@ -29,9 +30,10 @@ import { WorkbookReader, type WorkbookSheet } from './workbook'
  * A sheet is followed only through an internal relationship of a sheet kind; any other, and a sheet without an `r:id`,
  * is skipped with a PART_SKIPPED warning on the workbook's rels part (one per part: ResultBuilder.skipPart). A chart
  * sheet is not opened: it gives an UNSUPPORTED_CONTENT warning, unless it is an excluded hidden sheet; dialog and macro
- * sheets are passed over. A worksheet is read into a SheetBuilder (its heading and its one table). A chart sheet or
- * worksheet part named again is not read again (spec §9, see claim): a read of an excluded hidden sheet, whose text is
- * not output, only keeps later such reads from reading the part. Either way every sheet keeps its number.
+ * sheets are passed over. A worksheet is read into a SheetBuilder (its heading and its one table), then its drawing
+ * (its drawing blocks, after the table: see SheetLoop.#readDrawing). A chart sheet, worksheet or drawing part named
+ * again is not read again (spec §9, see claim): a read of an excluded hidden sheet, whose text is not output, only
+ * keeps later such reads from reading the part. Either way every sheet keeps its number.
  *
  * The sheets are held as the workbook part is parsed while they are few and short (see WorkbookReader); past that the
  * part is parsed again once the shared strings and styles are read, and each sheet is read as it comes (see
@@ -190,13 +192,15 @@ class SheetLoop {
    * Reads the worksheet part `part` of `sheet`, numbered `number`, into a SheetBuilder: skipped with PART_SKIPPED when
    * it cannot be read, its blocks and counts with it (see readSecondary). end() is called even when the reading stopped
    * early (StopReading: the output stopped, or an excluded hidden sheet was counted), as it gives the hidden counts.
+   * Then the sheet's drawing is read, unless the worksheet was skipped or the excluded hidden sheet was counted by a
+   * cell (`probeFound`). Rejects with StopReading when the output stops while the drawing is read.
    */
   async #readWorksheet(part: string, sheet: WorkbookSheet, number: number, excluded: boolean): Promise<void> {
     const pkg = this.#pkg
     const out = this.#out
     const sb = new SheetBuilder(out, { name: sheet.name, number, hidden: sheet.hidden })
     const reader = new WorksheetReader(part, sb, out, this.#ctx, excluded)
-    await readSecondary(out, part, async () => {
+    const read = await readSecondary(out, part, async () => {
       try {
         await pkg.parse(part, reader)
       } catch (err) {
@@ -206,5 +210,33 @@ class SheetLoop {
       await pkg.ctx.scheduler.tick()
       sb.end()
     })
+    if (read && !reader.probeFound) await this.#readDrawing(part, reader.drawingRelId, sb, sheet.hidden, excluded)
+  }
+
+  /**
+   * Reads the drawing of the worksheet part `sheetPart` (XLSX-12), whose `x:drawing@r:id` is `relId`, after the
+   * sheet's end(): its blocks follow the table (see readDrawing). Nothing is read without a `relId`. The relationship
+   * is looked up in the sheet's rels part (readRelsOrSkip: one that cannot be read is PART_SKIPPED, the table stays;
+   * none is found once the output has stopped) and followed only when it is internal and of kind `drawing`; otherwise
+   * the sheet has no drawing, without a warning. A drawing part read before is not read again (claim): an excluded
+   * hidden sheet's read is a probe (`probed`), which keeps later probes, not a later read into the output, from reading
+   * it.
+   */
+  async #readDrawing(
+    sheetPart: string,
+    relId: string | undefined,
+    sb: SheetBuilder,
+    hidden: boolean,
+    excluded: boolean,
+  ): Promise<void> {
+    const pkg = this.#pkg
+    const out = this.#out
+    if (relId === undefined) return
+    const rel = (await readRelsOrSkip(pkg, out, sheetPart)).get(relId)
+    if (rel?.kind !== 'drawing') return
+    const seen = this.#seen
+    const probed = this.#probed
+    if (!claim(pkg, rel.target, seen, excluded ? probed : undefined)) return
+    await readDrawing(rel.target, { pkg, out, sb, sheetHidden: hidden, seen, probed })
   }
 }

@@ -261,7 +261,9 @@ describe('what the reader gives the sheet builder (decisions 51, 52)', () => {
     const hideB = '<cols><col min="2" max="2" hidden="1"/></cols>'
     const twoCells = '<sheetData><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>'
     const columns = async (body: string) => (await sheet(body)).t?.columnNumbers
-    expect(await columns(`${hideA}${hideB}${twoCells}`)).toBeUndefined()
+    // Both columns hidden: the sheet is read, and empty.
+    const hidden = (await sheet(`${hideA}${hideB}${twoCells}`)).r
+    expect([hidden.status, hidden.blocks, hidden.hidden.columns]).toEqual(['empty', [], 2])
     // The second sheetData is read too; an x:cols between the two counts only while no x:c has started.
     expect(await columns(`<sheetData><row r="1"/></sheetData>${hideA}${twoCells}`)).toEqual([2])
     expect(await columns(`<sheetData><row r="1"><c r="Z1"/></row></sheetData>${hideA}${twoCells}`)).toEqual([1, 2])
@@ -313,6 +315,18 @@ describe('what the reader gives the sheet builder (decisions 51, 52)', () => {
       expect(await rows(misplaced)).toEqual(kept)
     // Several mergeCells elements are all read, wherever they stand in the worksheet.
     expect((await sheet(`${merge('A1:C1')}${data}${merge('A2:A12')}`)).t?.rows).toEqual([[1], [4]])
+  })
+
+  it('applies a merge listed after </sheetData> to the cells kept when maxCells cuts the sheet', async () => {
+    const data =
+      '<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>' +
+      '<row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row></sheetData>'
+    const read = async (after: string) => {
+      const { r, t } = await sheet(data + after, { limits: { maxCells: 2 } })
+      return [r.status, t?.rows, t?.columnNumbers]
+    }
+    expect(await read('')).toEqual(['partial', [[1, 2]], [1, 2]])
+    expect(await read('<mergeCells><mergeCell ref="A1:B1"/></mergeCells>')).toEqual(['partial', [[1]], [1]])
   })
 
   it('reads x:col only in x:cols of the worksheet, both of the main namespace', async () => {
