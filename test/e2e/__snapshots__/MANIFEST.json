@@ -45,6 +45,18 @@
       "fixture": "5868113fefe204074dd5401f0d0d794af49bbb342425fa57525ac030b48de5dd",
       "snapshot": "7ede74d4a24149b3ab0832baea6ed93a89e3f1918400fda238aa33a78c07a1bb"
     },
+    "libreoffice-features.xlsm.json": {
+      "fixture": "c9ddd0ea98914cd6aad123f0ba43fe576f76e49ff8e85ebcae00e913369b2c4c",
+      "snapshot": "ee4beda27c44ca5645937a2ddf3e551bee30ca4dcdd4191234af4cfa5c7e71db"
+    },
+    "libreoffice-features.xlsx.json": {
+      "fixture": "9c333c6d73bf6d622404f0a4db6c82710b43213ee3c3f0e685266337e5208961",
+      "snapshot": "ee4beda27c44ca5645937a2ddf3e551bee30ca4dcdd4191234af4cfa5c7e71db"
+    },
+    "libreoffice-features.xltx.json": {
+      "fixture": "375eb0ff785971135115b3ee999d1ec3798948989b347bf90098295c77703ffc",
+      "snapshot": "ee4beda27c44ca5645937a2ddf3e551bee30ca4dcdd4191234af4cfa5c7e71db"
+    },
     "no-slides.pptx.json": {
       "fixture": "76b8a109c450fedce7a44bf03b385a327ad0bf99d583e492fa49b760860a77db",
       "snapshot": "a5a5b78a3036b4c68df69ec5488a8f7b501b9a8bba9fff7a18cf30ebe32e7920"

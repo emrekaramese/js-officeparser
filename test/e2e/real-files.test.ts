@@ -6,7 +6,7 @@ import { asSuccess } from '../helpers/common.ts'
 
 const REAL = new URL('../fixtures/real/', import.meta.url)
 const files = readdirSync(REAL)
-  .filter((f) => /\.(docx|docm|dotx|dotm|pptx|pptm|ppsx|ppsm|potx|potm)$/.test(f))
+  .filter((f) => /\.(docx|docm|dotx|dotm|pptx|pptm|ppsx|ppsm|potx|potm|xlsx|xlsm|xltx|xltm)$/.test(f))
   .sort()
 
 for (const f of files)
