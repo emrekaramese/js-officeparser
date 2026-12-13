@@ -140,15 +140,17 @@ describe('X6: a large sheet is read with memory proportional to the output', () 
 })
 
 it('X7: attributes are read by the tokenizer: single quotes everywhere, string indexes stay strings', async () => {
-  const files = xlsxFiles({ sheets: [{ name: 'S', rows: [['metin', 5]] }] })
+  // '007' is a numeric-looking shared string: read through t='s', it stays the string, never the index 1 or 7.
+  const files = xlsxFiles({ sheets: [{ name: 'S', rows: [['metin', '007', 5]] }] })
   const single = Object.fromEntries(
     Object.entries(files).map(([name, data]) => [
       name,
       typeof data === 'string' ? data.replace(/="([^"]*)"/g, "='$1'") : data,
     ]),
   )
+  expect(single['xl/worksheets/sheet1.xml']).toContain("<c r='B1' t='s'><v>1</v></c>")
   const r = asSuccess(await extract(zip(single)))
-  expect(tableOf(r)?.rows).toEqual([['metin', 5]])
+  expect([tableOf(r)?.rows, r.text]).toEqual([[['metin', '007', 5]], 'S\n\nmetin | 007 | 5'])
 })
 
 it('X8: text boxes in drawings are read', async () => {

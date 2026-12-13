@@ -13,34 +13,9 @@ import {
   slideXml,
   smartArtDeck,
 } from '../helpers/pptx.ts'
-import { check, FUZZ } from './_check.ts'
+import { check, FUZZ, zipLayout } from './_check.ts'
 
 // Each property also calls detectFormat (see check): it must never fail either.
-
-/**
- * Where the ZIP structure of `zip` lies (an archive of the zip helper: no archive comment, no ZIP64): `fields`, the
- * offsets of the fixed fields of every local file header (PK\x03\x04, 30 bytes), every central directory header
- * (PK\x01\x02, 46 bytes: method, sizes, name, extra and comment lengths, local header offset, …) and of the end of
- * central directory record (PK\x05\x06, 22 bytes); `data`, the compressed data range [start, end) of every entry.
- */
-function zipLayout(zip: Uint8Array): { fields: number[]; data: [number, number][] } {
-  const at = new DataView(zip.buffer, zip.byteOffset, zip.byteLength)
-  const span = (start: number, length: number): number[] => Array.from({ length }, (_, i) => start + i)
-  const eocd = zip.length - 22
-  expect(at.getUint32(eocd, true)).toBe(0x06054b50)
-  const fields = span(eocd, 22)
-  const data: [number, number][] = []
-  let header = at.getUint32(eocd + 16, true)
-  for (let n = at.getUint16(eocd + 10, true); n > 0; n--) {
-    const local = at.getUint32(header + 42, true)
-    expect([at.getUint32(header, true), at.getUint32(local, true)]).toEqual([0x02014b50, 0x04034b50])
-    const start = local + 30 + at.getUint16(local + 26, true) + at.getUint16(local + 28, true)
-    fields.push(...span(header, 46), ...span(local, 30))
-    data.push([start, start + at.getUint32(header + 20, true)])
-    header += 46 + at.getUint16(header + 28, true) + at.getUint16(header + 30, true) + at.getUint16(header + 32, true)
-  }
-  return { fields, data }
-}
 
 // Weighs the intact archive and its structure, like cfb.fuzz.test.ts weighs the CFB header: most runs keep the whole
 // file (readZip needs the end of central directory record at its end), and most flips hit a header field or the
