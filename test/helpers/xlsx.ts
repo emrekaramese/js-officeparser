@@ -337,6 +337,7 @@ const NS_MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
 const NS_DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
 const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
 const NS_CX = 'http://schemas.microsoft.com/office/drawing/2014/chartex'
+const NS_A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
 const XFRM = '<a:xfrm><a:off x="1828800" y="380999"/><a:ext cx="2743200" cy="1371601"/></a:xfrm>'
 const FROM =
   '<xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
@@ -373,6 +374,25 @@ function spXml(paras: Array<string | Para>, hidden: '1' | 'true' | undefined): s
   )
 }
 
+/**
+ * The hidden `xdr:sp` Excel writes for a Forms check box, which stands in for its VML control (`a14:compatExt`), with
+ * `label` as its text, without an anchor; `xmlnsA14` declares the a14 prefix on the a14:compatExt.
+ */
+function checkBoxSpXml(label: string, xmlnsA14: boolean): string {
+  const declared = xmlnsA14 ? ` xmlns:a14="${NS_A14}"` : ''
+  return (
+    '<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="1025" name="Check Box 1" hidden="1"><a:extLst>' +
+    `<a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt${declared} spid="_x0000_s1025"/></a:ext>` +
+    '</a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr bwMode="auto"><a:xfrm><a:off x="0" y="0"/>' +
+    '<a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>' +
+    '<a:ln><a:noFill/></a:ln></xdr:spPr><xdr:txBody><a:bodyPr vertOverflow="clip" wrap="square" lIns="27432" ' +
+    'tIns="18288" rIns="0" bIns="18288" anchor="ctr" upright="1"/><a:lstStyle/>' +
+    '<a:p><a:pPr algn="l" rtl="0"><a:defRPr sz="1000"/></a:pPr>' +
+    `<a:r><a:rPr lang="en-US" sz="800"><a:latin typeface="Segoe UI"/></a:rPr><a:t>${esc(label)}</a:t></a:r></a:p>` +
+    '</xdr:txBody></xdr:sp>'
+  )
+}
+
 /** An `xdr:graphicFrame` whose `a:graphicData` has `uri` and holds `inner`, without an anchor. */
 function graphicFrameXml(uri: string, inner: string, hidden: '1' | 'true' | undefined, name = 'Chart 1'): string {
   return (
@@ -398,6 +418,12 @@ export const xdr: {
   /** A SmartArt frame whose dgm:relIds names SMARTART_REL_ID. */
   smartArt(o?: { hidden?: '1' | 'true' }): string
   picture(): string
+  /**
+   * A Forms check box as Excel writes it: in an mc:AlternateContent, an mc:Choice that requires a14 (and declares it)
+   * holding the anchored stand-in shape (a hidden xdr:sp whose xdr:cNvPr has an a14:compatExt), then an empty
+   * mc:Fallback. `o.bare`: the stand-in xdr:sp alone, without either, for groups.
+   */
+  checkBox(label: string, o?: { bare?: boolean }): string
 } = {
   textBox(paras, o = {}) {
     return anchorXml(spXml(paras, o.hidden), o.anchor)
@@ -423,6 +449,13 @@ export const xdr: {
     const { dm, lo, qs, cs } = SMARTART_REL_ID
     const relIds = `<dgm:relIds xmlns:dgm="${NS_DGM}" r:dm="${dm}" r:lo="${lo}" r:qs="${qs}" r:cs="${cs}"/>`
     return anchorXml(graphicFrameXml(NS_DGM, relIds, o.hidden, 'Diagram 1'))
+  },
+  checkBox(label, o = {}) {
+    if (o.bare) return checkBoxSpXml(label, true)
+    return (
+      `<mc:AlternateContent xmlns:mc="${NS_MC}"><mc:Choice xmlns:a14="${NS_A14}" Requires="a14">` +
+      `${anchorXml(checkBoxSpXml(label, false))}</mc:Choice><mc:Fallback/></mc:AlternateContent>`
+    )
   },
   picture() {
     return anchorXml(

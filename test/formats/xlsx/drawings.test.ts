@@ -83,6 +83,7 @@ it('warns on charts and chartex frames; the chartex fallback text never leaks (X
 })
 
 const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
 const ANCHOR_AT =
   '<xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>' +
   '<xdr:to><xdr:col>6</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>'
@@ -103,14 +104,12 @@ it('a slicer gives no text and no warning; its fallback text never leaks', async
   expect([texts(r), r.warnings]).toEqual([[], []])
 })
 
-it('a form control (hidden xdr:sp in an a14 Choice) is a hidden shape (XLSX-36)', async () => {
-  const control =
-    `<mc:AlternateContent xmlns:mc="${MC}"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">` +
-    `${xdr.textBox(['Check Box 1'], { hidden: '1' })}</mc:Choice><mc:Fallback/></mc:AlternateContent>`
-  const spec: XlsxSpec = { sheets: [{ name: 'S', rows: [['a']], drawing: control }] }
-  const off = await book(spec)
-  expect([texts(off), off.hidden.shapes, off.hidden.found]).toEqual([[], 1, true])
-  expect(texts(await book(spec, { include: { hidden: true } }))).toEqual(['Check Box 1'])
+it('a form control stand-in (a hidden xdr:sp that names its VML control) is visible text (spec §8.6)', async () => {
+  const spec: XlsxSpec = { sheets: [{ name: 'S', rows: [['a']], drawing: xdr.checkBox('Check Box 1') }] }
+  for (const include of [{}, { include: { hidden: true } }]) {
+    const r = await book(spec, include)
+    expect([r.blocks.slice(2), r.hidden.found, r.hidden.shapes]).toEqual([[para('Check Box 1')], false, 0])
+  }
 })
 
 it('adds SmartArt text after the table through the shared reader (XLSX-12)', async () => {
@@ -443,16 +442,62 @@ describe('how a drawing part is read (decisions)', () => {
     expect([texts(both), both.hidden.shapes]).toEqual([['Bir', 'İki', 'g'], 1])
   })
 
-  it('a form control is a hidden shape: its label counts it, and is read with include.hidden', async () => {
-    // As Excel writes a check box: a hidden xdr:sp in the a14 choice, a VML fallback elsewhere.
-    const checkBox =
-      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
-      '<mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">' +
-      `${xdr.textBox(['Check Box 1'], { hidden: '1' })}</mc:Choice></mc:AlternateContent>`
-    const spec: XlsxSpec = { sheets: [{ name: 'S', rows: [['a']], drawing: checkBox }] }
-    const off = await book(spec)
-    expect([off.text, off.hidden.shapes, off.hidden.found]).toEqual(['S\n\na', 1, true])
-    expect(texts(await book(spec, { include: { hidden: true } }))).toEqual(['Check Box 1'])
+  it('only an a14:compatExt in a:extLst/a:ext of the xdr:cNvPr of a hidden xdr:sp makes it a stand-in', async () => {
+    const compatExt = (local = 'compatExt', ns = A14) => `<a14:${local} xmlns:a14="${ns}" spid="_x0000_s1025"/>`
+    const extLst = (inner: string) =>
+      `<a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}">${inner}</a:ext></a:extLst>`
+    const inCNvPr = (shape: string, inner: string) =>
+      shape.replace(/<xdr:cNvPr ([^>]*)\/>/, `<xdr:cNvPr $1>${inner}</xdr:cNvPr>`)
+    const box = xdr.textBox(['x'], { hidden: '1' })
+    const visible: [string[], number] = [['x'], 0]
+    const hidden: [string[], number] = [[], 1]
+    const cases: Array<[string, string, [string[], number]]> = [
+      ['an ordinary hidden text box', box, hidden],
+      ['the stand-in', inCNvPr(box, extLst(compatExt())), visible],
+      ['with other extensions first', inCNvPr(box, `<foo/>${extLst(`<bar/>${compatExt()}`)}`), visible],
+      ['as Excel writes it', xdr.checkBox('x'), visible],
+      ['each shape for itself', xdr.checkBox('x') + xdr.textBox(['y'], { hidden: '1' }), [['x'], 1]],
+      ['not in a:ext', inCNvPr(box, `<a:extLst>${compatExt()}</a:extLst>`), hidden],
+      ['not in a:extLst', inCNvPr(box, compatExt()), hidden],
+      ['in a:foo/a:ext', inCNvPr(box, `<a:foo><a:ext>${compatExt()}</a:ext></a:foo>`), hidden],
+      ['in a:extLst/a:foo', inCNvPr(box, `<a:extLst><a:foo>${compatExt()}</a:foo></a:extLst>`), hidden],
+      ['in o:extLst/o:ext', inCNvPr(box, `<o:extLst xmlns:o="urn:o"><o:ext>${compatExt()}</o:ext></o:extLst>`), hidden],
+      ['deeper', inCNvPr(box, extLst(`<foo>${compatExt()}</foo>`)), hidden],
+      ['of another namespace', inCNvPr(box, extLst(compatExt('compatExt', 'urn:other'))), hidden],
+      ['of another name', inCNvPr(box, extLst(compatExt('hiddenFill'))), hidden],
+      [
+        'in xdr:cNvSpPr',
+        box.replace('<xdr:cNvSpPr txBox="1"/>', `<xdr:cNvSpPr>${extLst(compatExt())}</xdr:cNvSpPr>`),
+        hidden,
+      ],
+      [
+        'in a group around it',
+        xdr
+          .group([inCNvPr(xdr.sp(['x']), '')], { hidden: '1' })
+          .replace(/(<xdr:cNvPr id="5" name="Group 4" hidden="1")\/>/, `$1>${extLst(compatExt())}</xdr:cNvPr>`),
+        hidden,
+      ],
+      ['in a hidden group', xdr.group([xdr.checkBox('x', { bare: true })], { hidden: '1' }), hidden],
+    ]
+    for (const [what, drawing, expected] of cases) {
+      const r = await book({ sheets: [{ name: 'S', rows: [['a']], drawing }] })
+      expect([what, texts(r), r.hidden.shapes]).toEqual([what, ...expected])
+    }
+    // A frame is no stand-in: a hidden SmartArt frame with one is still left out.
+    const frame = inCNvPr(xdr.smartArt({ hidden: '1' }), extLst(compatExt()))
+    const r = await book({ sheets: [{ name: 'S', drawing: frame, drawingRels: sa.rels }], extra: sa.files })
+    expect([texts(r), r.hidden.shapes]).toEqual([[], 1])
+    // a14 is a known namespace: an mc:Ignorable that names it does not skip the a14:compatExt.
+    const ignorable = await book({
+      sheets: [{ name: 'S', drawing: '' }],
+      extra: {
+        [D]:
+          '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"' +
+          ` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="${A14}"` +
+          ` xmlns:mc="${MC}" mc:Ignorable="a14">${inCNvPr(box, extLst('<a14:compatExt spid="_x0000_s1025"/>'))}</xdr:wsDr>`,
+      },
+    })
+    expect([texts(ignorable), ignorable.hidden.found]).toEqual([['x'], false])
   })
 
   it('counts no shape on a hidden sheet, included or not', async () => {

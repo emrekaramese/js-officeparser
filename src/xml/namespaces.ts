@@ -12,6 +12,7 @@ export const NS = {
   w: 'w',
   x: 'x',
   xdr: 'xdr',
+  a14: 'a14',
   mc: 'mc',
   ct: 'ct',
   pr: 'pr',
@@ -56,6 +57,9 @@ const URIS: Readonly<Record<NsKey, readonly string[]>> = {
     'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing',
     'http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing',
   ],
+  // DrawingML 2010 (the a14:compatExt of a legacy form control's stand-in shape): known, so that mc:Ignorable never
+  // skips it.
+  a14: ['http://schemas.microsoft.com/office/drawing/2010/main'],
   mc: ['http://schemas.openxmlformats.org/markup-compatibility/2006'],
   ct: ['http://schemas.openxmlformats.org/package/2006/content-types'],
   pr: ['http://schemas.openxmlformats.org/package/2006/relationships'],

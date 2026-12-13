@@ -91,9 +91,9 @@ it('a Choice holding a:graphicData wins over a text Fallback', async () => {
 it('keeps namespace declarations made on mc elements and ignores unknown prefixes in Ignorable/Requires', async () => {
   expect(
     await run(
-      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><a14:m><p:t>x</p:t></a14:m></mc:Choice></mc:AlternateContent></p:a>`,
+      `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" Requires="a16"><a16:m><p:t>x</p:t></a16:m></mc:Choice></mc:AlternateContent></p:a>`,
     ),
-  ).toBe('+p:a +http://schemas.microsoft.com/office/drawing/2010/main:m +p:t "x" -t -m -a')
+  ).toBe('+p:a +http://schemas.microsoft.com/office/drawing/2014/main:m +p:t "x" -t -m -a')
   expect(await run(`<p:a ${P} ${MC} mc:Ignorable="zz"><p:t>ok</p:t></p:a>`)).toBe('+p:a +p:t "ok" -t -a')
 })
 it('merges adjacent text and maps syntax errors to CORRUPT with part', async () => {

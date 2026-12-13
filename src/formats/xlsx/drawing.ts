@@ -68,13 +68,15 @@ type Item =
  * chart (chart, chartex) or an OLE object as an UNSUPPORTED_CONTENT warning on `part` (XLSX-13).
  *
  * Hidden content (XLSX-36): a shape, frame or group is hidden by its `xdr:cNvPr@hidden` (isTrue), and so is all it
- * holds. Text is left out when the sheet or the shape is hidden and include.hidden is off; then only whether a hidden
- * scope has text is kept, and a left-out chart is not reported. The outermost hidden scope is counted once, as its
- * first item that gives text is added (a SmartArt frame's once its text is read), never on a hidden sheet, where the
- * sheet is what is counted. An excluded hidden sheet's parse stops at its first text, which is given to the sheet
- * builder alone, to count the sheet; with none, its SmartArt frames are read, as a probe (`ctx.probed`), until one has
- * text. A SmartArt frame whose text is left out is read as a probe too, and not at all once its scope is known to have
- * text.
+ * holds, except an `xdr:sp` whose `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: it stands in for a legacy (VML)
+ * form control, which Office shows, so its own `hidden` is ignored (spec §8.6) and its label is read as any text; a
+ * hidden group around it still hides it. Text is left out when the sheet or the shape is hidden and include.hidden is
+ * off; then only whether a hidden scope has text is kept, and a left-out chart is not reported. The outermost hidden
+ * scope is counted once, as its first item that gives text is added (a SmartArt frame's once its text is read), never
+ * on a hidden sheet, where the sheet is what is counted. An excluded hidden sheet's parse stops at its first text,
+ * which is given to the sheet builder alone, to count the sheet; with none, its SmartArt frames are read, as a probe
+ * (`ctx.probed`), until one has text. A SmartArt frame whose text is left out is read as a probe too, and not at all
+ * once its scope is known to have text.
  *
  * What is held is bounded by the output limits (spec §5.2, §9): once the texts kept would pass maxOutputChars, or
  * number more than maxBlocks, the parse stops (nothing after them could be output); the items before are added, and
@@ -174,6 +176,10 @@ class DrawingReader implements XmlHandler {
   #innerDepth = 0
   /** The outermost open hidden shape, frame or group; undefined when there is none. */
   #hidden: Scope | undefined = undefined
+  /** The depth of the open `xdr:cNvPr` of a hidden `xdr:sp`, which may name a legacy form control; 0 when none is. */
+  #cNvPrDepth = 0
+  /** That `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: the shape stands in for a legacy form control. */
+  #standIn = false
 
   constructor(part: string, ctx: DrawingCtx) {
     const { out } = ctx
@@ -218,7 +224,10 @@ class DrawingReader implements XmlHandler {
       else this.#inner = undefined
       return
     }
-    if (depth === this.#nvDepth) this.#nvDepth = 0
+    if (depth === this.#cNvPrDepth) {
+      this.#cNvPrDepth = 0
+      if (!this.#standIn) this.#hidden = { depth: this.#nvDepth - 1, marked: false, counted: false }
+    } else if (depth === this.#nvDepth) this.#nvDepth = 0
     else if (depth === this.#shapeDepth) this.#shapeDepth = 0
     else if (depth === this.#frameDepth) this.#frameDepth = 0
     else if (depth === this.#groups.at(-1)) this.#groups.pop()
@@ -256,13 +265,33 @@ class DrawingReader implements XmlHandler {
     this.#skipDepth = depth
   }
 
-  /** Inside the `xdr:nvSpPr`, `xdr:nvGraphicFramePr` or `xdr:nvGrpSpPr` of the open shape, frame or group. */
+  /**
+   * Inside the `xdr:nvSpPr`, `xdr:nvGraphicFramePr` or `xdr:nvGrpSpPr` of the open shape, frame or group. Its
+   * `xdr:cNvPr` (a direct child: deeper ones are skipped) with a true `hidden` opens a hidden scope there, unless one
+   * is open; a shape's is read first, and opens it at its end, unless it names a legacy form control (#startInCNvPr).
+   */
   #startInNv(name: XmlName, attrs: XmlAttrs, depth: number): void {
-    // xdr:cNvPr: the properties of the shape, frame or group that owns these (a direct child: deeper ones are skipped).
-    if (name.ns === NS.xdr && name.local === 'cNvPr') {
-      if (isTrue(attrs.get('hidden')) && this.#hidden === undefined)
-        this.#hidden = { depth: this.#nvDepth - 1, marked: false, counted: false }
+    if (this.#cNvPrDepth !== 0) {
+      this.#startInCNvPr(name, depth)
+      return
     }
+    if (name.ns === NS.xdr && name.local === 'cNvPr' && isTrue(attrs.get('hidden')) && this.#hidden === undefined) {
+      const owner = this.#nvDepth - 1
+      if (owner === this.#shapeDepth) {
+        this.#cNvPrDepth = depth
+        this.#standIn = false
+        return
+      }
+      this.#hidden = { depth: owner, marked: false, counted: false }
+    }
+    this.#skipDepth = depth
+  }
+
+  /** Inside the open `xdr:cNvPr` of a hidden shape: only an `a:extLst/a:ext/a14:compatExt` is looked for. */
+  #startInCNvPr(name: XmlName, depth: number): void {
+    const level = depth - this.#cNvPrDepth
+    if (name.ns === NS.a && ((level === 1 && name.local === 'extLst') || (level === 2 && name.local === 'ext'))) return
+    if (level === 3 && name.ns === NS.a14 && name.local === 'compatExt') this.#standIn = true
     this.#skipDepth = depth
   }
 
