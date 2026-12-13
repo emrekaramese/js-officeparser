@@ -115,14 +115,33 @@ const LIBREOFFICE_NODE = new Set([
 const LIBREOFFICE_FORBIDDEN =
   /(?<![.\w$])(?:exec|execSync|execFile|execFileSync|fork)\s*\(|\bshell\s*:\s*true|\bfetch\s*\(|\beval\s*\(|new Function\s*\(|new Worker\s*\(|XMLHttpRequest|WebSocket/g
 
+/** From node:child_process only `spawn` (and types) may be imported: a namespace, a default or any other name could reach exec or fork. */
+function childProcessClauseViolations(statementText: string): string[] {
+  const clause = /^\s*(?:import|export)\s+(type\s+)?([^'"]*?)\s*from\s*['"]/.exec(statementText)?.[2]
+  if (clause === undefined || (clause === '' && /^\s*import\s+['"]/.test(statementText))) return []
+  if (/^\s*type\s/.test(statementText.replace(/^\s*(?:import|export)/, ''))) return []
+  const problems: string[] = []
+  if (/\*\s*as\b/.test(clause)) problems.push('child_process namespace import')
+  const named = /\{([^}]*)\}/.exec(clause)?.[1]
+  if (/^[\w$]/.test(clause.replace(/^\s*type\s+/, ''))) problems.push('child_process default import')
+  for (const item of (named ?? '').split(',')) {
+    const entry = item.trim()
+    if (entry === '' || entry.startsWith('type ')) continue
+    const name = entry.split(/\s+as\s+/)[0]?.trim() ?? ''
+    if (name !== 'spawn') problems.push(`child_process import of ${name}`)
+  }
+  return problems
+}
+
 /** Why `file` (a src/libreoffice* module) breaks roadmap §6: imports, dynamic code, a shell or the network. */
 function libreofficeImportViolations(file: string, source: string): string[] {
   const code = stripComments(source)
   const problems: string[] = []
   const statement = /(?:^|[;}\n])\s*(import|export)\s+(type\s+)?(?:[^'";]*?\sfrom\s*)?(['"])([^'"]+)\3/g
-  for (const [, , type, , specifier = ''] of code.matchAll(statement)) {
+  for (const [statementText = '', , type, , specifier = ''] of code.matchAll(statement)) {
     if (specifier.startsWith('node:')) {
       if (!LIBREOFFICE_NODE.has(specifier)) problems.push(`import of ${specifier}`)
+      else if (specifier === 'node:child_process') problems.push(...childProcessClauseViolations(statementText))
       continue
     }
     const target = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : undefined
@@ -156,6 +175,11 @@ it('the LibreOffice converter imports a few Node built-ins, its own modules and 
         "import { runSoffice } from './process'\nimport type { Ctx } from '../core/context'\n",
     ),
   ).toEqual([])
+  expect(v("import * as cp from 'node:child_process'")).toEqual(['child_process namespace import'])
+  expect(v("import { exec as run } from 'node:child_process'")).toEqual(['child_process import of exec'])
+  expect(v("import cp from 'node:child_process'")).toEqual(['child_process default import'])
+  expect(v("import { spawn, type ChildProcess } from 'node:child_process'")).toEqual([])
+  expect(v("import type { ChildProcess } from 'node:child_process'")).toEqual([])
   expect(v("import { request } from 'node:https'")).toEqual(['import of node:https'])
   expect(v("import { DEFAULT_LIMITS } from '../api/limits'")).toEqual(['import of ../api/limits'])
   expect(v("import { type Limits } from '../api/types'")).toEqual(['import of ../api/types'])
