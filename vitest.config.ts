@@ -6,5 +6,6 @@ export default defineConfig({
     include: ['test/**/*.test.ts'],
     exclude: ['test/smoke/**'],
     testTimeout: 20_000,
+    unstubEnvs: true,
   },
 })
