@@ -72,8 +72,8 @@ export interface ExtractOptions {
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
   /**
-   * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP): it turns them into
-   * an OOXML file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
+   * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP; js-officeparser/libreoffice
+   * provides one): it turns them into an OOXML file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
    */
   convert?: Converter
   /**

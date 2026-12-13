@@ -511,11 +511,6 @@ describe('convert hook', () => {
     expect(r).not.toHaveProperty('conversion')
     expect(convert).not.toHaveBeenCalled()
   })
-  it('without convert, a readable legacy target asks for options.convert', async () => {
-    const { message } = asFailure(await runExtract(ppt(), {}, R, 'js-officeparser')).error
-    expect(message).toContain('Pass options.convert to read it')
-    expect(message).toContain('js-officeparser/libreoffice, is planned for 2.3.0')
-  })
   it('rejects with signal.reason when the converter throws after an abort', async () => {
     const c = new AbortController()
     const reason = new Error('timeout')
@@ -602,10 +597,10 @@ it.each([
     () => zip({ mimetype: 'application/vnd.oasis.opendocument.text', 'content.xml': '<x/>' }, { level: 0 }),
     '2.9.0',
   ],
-] as const)('a %s without convert gets the 2.1.0 a1 message and its native hint at the root', async (f, input, v) => {
+] as const)('a %s without convert gets the a2 message and its native hint at the root', async (f, input, v) => {
   expect(asFailure(await extract(input())).error).toEqual({
     code: 'UNSUPPORTED_FORMAT',
-    message: `This is a legacy or OpenDocument file (${f}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0). Native ${f} support is planned for ${v}.`,
+    message: `${A2(f)} Native ${f} support is planned for ${v}.`,
   })
 })
 it.each([
@@ -661,11 +656,17 @@ describe('native support hints (roadmap §5.2)', () => {
     )
   })
 })
-it('a1: a readable legacy target without convert gets the native hint at the root only', async () => {
-  const a1 =
-    'This is a legacy or OpenDocument file (PPT). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).'
-  expect(asFailure(await runExtract(pptFile(false), {}, R, 'js-officeparser')).error.message).toBe(
-    `${a1} Native PPT support is planned for 2.7.0.`,
-  )
-  expect(asFailure(await runExtract(pptFile(false), {}, R, 'js-officeparser/pptx')).error.message).toBe(a1)
+const ALL = { pptx: fake, docx: fake, xlsx: fake }
+const A2 = (f: string) =>
+  `This is a legacy or OpenDocument file (${f}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.`
+it.each([
+  ['PPT', () => pptFile(false), 'js-officeparser', ' Native PPT support is planned for 2.7.0.'],
+  ['PPT', () => pptFile(false), 'js-officeparser/pptx', ''],
+  ['DOC', () => cfb({ WordDocument: fib(false) }), 'js-officeparser', ' Native DOC support is planned for 2.6.0.'],
+  ['DOC', () => cfb({ WordDocument: fib(false) }), 'js-officeparser/docx', ''],
+  ['XLS', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser', ' Native XLS support is planned for 2.5.0.'],
+  ['XLS', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser/xlsx', ''],
+] as const)('a2 (2.3.0): %s at %s without convert', async (f, input, entry, native) => {
+  const r = asFailure(await runExtract(input(), {}, ALL, entry))
+  expect(r.error).toMatchObject({ code: 'UNSUPPORTED_FORMAT', message: A2(f) + native })
 })

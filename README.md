@@ -92,12 +92,12 @@ one table of its cells and the text of its drawing; see [Per-sheet text](#per-sh
 
 ## Supported formats
 
-| Format                                  | Status                                                                                                                                                                                                                       |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                  |
-| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                  |
-| PPTX                                    | Supported                                                                                                                                                                                                                    |
-| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0; native reading follows from 2.4.0 (XLSB) to 2.10.0 (RTF). |
+| Format                                  | Status                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                                                                    |
+| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                                                                    |
+| PPTX                                    | Supported                                                                                                                                                                                                                                                                      |
+| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter); native reading follows from 2.4.0 (XLSB) to 2.10.0 (RTF). |
 
 From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
 cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
@@ -760,7 +760,10 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   `signal.reason` at once, even when the converter ignores the signal; the converter also receives `native`, which is
   `false` in 2.3.0.
 
-An official LibreOffice converter, `js-officeparser/libreoffice`, is planned for 2.3.0.
+Without `convert`, these files give `UNSUPPORTED_FORMAT` with a message such as: "This is a legacy or OpenDocument file
+(PPT). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice."
+
+The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter).
 
 **A converter that calls a remote service sends the whole document to that service.** Whether the files of your users
 may leave your system is your decision; make it deliberately.

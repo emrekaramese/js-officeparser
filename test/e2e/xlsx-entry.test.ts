@@ -28,7 +28,7 @@ it('both entry points read an XLSX alike (XLSX-38)', async () => {
 
 it('words UNSUPPORTED_FORMAT as the roadmap §5.2 says (a1, b, PDF, subpath)', async () => {
   const legacy =
-    'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).'
+    'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.'
   const deck = buildPptx({ slides: [{ shapes: shape.title('A') }] })
   const xls = cfb({ Workbook: xlsWb(false) })
   expect(await extract(xls)).toMatchObject({

@@ -9,6 +9,8 @@
 
 ### Changed
 
+- The `UNSUPPORTED_FORMAT` message for legacy and OpenDocument files points to the LibreOffice converter in
+  `js-officeparser/libreoffice`.
 - Aborting `signal` rejects `extract` at once, even when the converter ignores the signal.
 - A converter that returns a Uint8Array over a detached buffer gives `CONVERSION_FAILED` instead of `INTERNAL`.
 

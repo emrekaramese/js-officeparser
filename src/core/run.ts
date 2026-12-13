@@ -213,7 +213,7 @@ class Run {
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',
-        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it (an official LibreOffice converter, js-officeparser/libreoffice, is planned for 2.3.0).${nativeHint(from, this.#entry)}`,
+        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.${nativeHint(from, this.#entry)}`,
       )
     const file: Parameters<Converter>[0] = {
       bytes: await source.read(0, source.size),

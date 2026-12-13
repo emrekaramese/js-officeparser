@@ -324,3 +324,17 @@ describe('CHANGELOG', () => {
     expect(convertLine).toMatch(/\bXLS\b.*\bXLSB\b.*\bODS\b/)
   })
 })
+
+describe('2.3.0 messages', () => {
+  it('README shows the 2.3.0 message and no longer plans the converter', () => {
+    expect(README).toContain(
+      'Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.',
+    )
+    expect(README).not.toMatch(/planned for 2\.3\.0/)
+  })
+  it('the changelog lists the message change under 2.3.0 (Unreleased until the release)', () => {
+    const sections = CHANGELOG.split(/^## /m)
+    const section = sections.find((s) => s.startsWith('2.3.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n'))
+    expect(section).toMatch(/^- (?:.|\n {2})*?`UNSUPPORTED_FORMAT`(?:.|\n {2})*?js-officeparser\/libreoffice/m)
+  })
+})
