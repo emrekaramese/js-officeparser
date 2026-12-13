@@ -1,0 +1,333 @@
+import { DocError } from '../../../../src/api/errors.ts'
+import { resolveOptions } from '../../../../src/api/options.ts'
+import type { Block, Cell, ExtractOptions, TableBlock } from '../../../../src/api/types.ts'
+import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
+import { SheetBuilder, type SheetInfo } from '../../../../src/formats/sheet/builder.ts'
+
+const SALES: SheetInfo = { name: 'Satış', number: 2, hidden: false }
+const setup = (opts: ExtractOptions = {}, sheet: SheetInfo = SALES) => {
+  const out = new ResultBuilder('xlsx', resolveOptions(opts))
+  return { out, sb: new SheetBuilder(out, sheet) }
+}
+const put = (
+  sb: SheetBuilder,
+  row: number,
+  column: number,
+  value: Cell,
+  display = value === null ? '' : String(value),
+) => sb.cells(row, column, 1, value, display)
+type Part = 'sheet-name' | 'table' | 'drawing'
+const src = (sheet: SheetInfo, part: Part, range?: readonly [number, number, number, number]) => ({
+  format: 'xlsx' as const,
+  sheet: sheet.name,
+  sheetNumber: sheet.number,
+  hidden: sheet.hidden,
+  part,
+  ...(range === undefined
+    ? {}
+    : { firstRow: range[0], lastRow: range[1], firstColumn: range[2], lastColumn: range[3] }),
+})
+const heading = (sheet: SheetInfo = SALES) => ({
+  kind: 'heading',
+  level: 1,
+  text: sheet.name,
+  path: [],
+  source: src(sheet, 'sheet-name'),
+})
+const tableOf = (r: { blocks: readonly Block[] }) => r.blocks.find((b): b is TableBlock => b.kind === 'table')
+
+it('adds the sheet-name heading and one table of the filled rows and columns (XLSX-09, -17…-23, -26, -27)', () => {
+  const { out, sb } = setup()
+  expect([put(sb, 2, 2, 'Ürün'), put(sb, 2, 4, 'Fiyat'), put(sb, 5, 3, 42), sb.cells(5, 4, 1, 0.19, '19%')]).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ])
+  sb.end()
+  const r = out.finish({})
+  expect(r.blocks).toEqual([
+    heading(),
+    {
+      kind: 'table',
+      text: 'Ürün |  | Fiyat\n | 42 | 19%',
+      path: ['Satış'],
+      source: src(SALES, 'table', [2, 5, 2, 4]),
+      rows: [
+        ['Ürün', null, 'Fiyat'],
+        [null, 42, 0.19],
+      ],
+      rowNumbers: [2, 5],
+      columnNumbers: [2, 3, 4],
+    },
+  ])
+  expect([r.status, r.stats.sheets, r.text]).toEqual(['ok', 1, 'Satış\n\nÜrün |  | Fiyat\n | 42 | 19%'])
+})
+
+it('a sheet without a filled cell adds nothing and is not counted (XLSX-10)', () => {
+  const { out, sb } = setup()
+  expect([put(sb, 1, 1, null), put(sb, 1, 2, '  \n '), put(sb, 3, 1, '')]).toEqual([true, true, true])
+  sb.end()
+  const r = out.finish({})
+  expect([r.blocks, r.status, r.stats.sheets]).toEqual([[], 'empty', 0])
+})
+
+it('keeps string cells as given in rows; the text uses the display form (XLSX-15, -29, -33)', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, '  a  b ')
+  put(sb, 1, 2, 'x\ny')
+  sb.cells(1, 3, 1, true, 'TRUE')
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.text]).toEqual([[['  a  b ', 'x\ny', true]], 'a b | x y | TRUE'])
+})
+
+it('the heading and path use the normalized name, source.sheet the name as written; a blank name adds no heading', () => {
+  const a = setup({}, { name: '  Q1  2024 ', number: 1, hidden: false })
+  put(a.sb, 1, 1, 'x')
+  a.sb.end()
+  const sheetOf = (b: Block) => ('sheet' in b.source ? b.source.sheet : undefined)
+  expect(a.out.finish({}).blocks.map((b) => [b.kind, b.text, b.path, sheetOf(b)])).toEqual([
+    ['heading', 'Q1 2024', [], '  Q1  2024 '],
+    ['table', 'x', ['Q1 2024'], '  Q1  2024 '],
+  ])
+  const b = setup({}, { name: ' ', number: 1, hidden: false })
+  put(b.sb, 1, 1, 'x')
+  b.sb.end()
+  expect(b.out.finish({}).blocks.map((x) => [x.kind, x.path])).toEqual([['table', []]])
+})
+
+it('drops a cell or run out of order; runs and repeated rows are stored without materializing (XLSX-07)', () => {
+  const { out, sb } = setup()
+  expect([put(sb, 3, 1, 'a'), put(sb, 2, 1, 'b'), put(sb, 3, 1, 'c'), put(sb, 3, 3, 'd'), put(sb, 3, 2, 'e')]).toEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+  ])
+  expect([sb.cells(4, 2, 3, 'x', 'x'), sb.repeatRow(4, 2), put(sb, 5, 1, 'late'), sb.repeatRow(3, 5)]).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ])
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([
+    [
+      ['a', null, 'd', null],
+      [null, 'x', 'x', 'x'],
+      [null, 'x', 'x', 'x'],
+      [null, 'x', 'x', 'x'],
+    ],
+    [3, 4, 5, 6],
+    [1, 2, 3, 4],
+  ])
+})
+
+it('drops cells past XFD or row 1,048,576 and clips a run at XFD', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 16385, 'far')
+  sb.cells(1, 16382, 10, 'r', 'r')
+  put(sb, 1048577, 1, 'below')
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.columnNumbers]).toEqual([[['r', 'r', 'r']], [16382, 16383, 16384]])
+})
+
+it('holds the rows maxCells can output plus one; the table is cut at a row and names the last kept row (XLSX-19, -20)', () => {
+  const { out, sb } = setup({ limits: { maxCells: 16384 * 3 } })
+  const accepted: boolean[] = []
+  for (let row = 1; row <= 6; row++) accepted.push(put(sb, row, 1, 'a'), put(sb, row, 16384, 'b'))
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  const t = tableOf(r)
+  expect(accepted).toEqual([true, true, true, true, true, true, true, true, false, false, false, false])
+  expect([t?.rowNumbers, t?.source, t?.rows.length, t?.rows[0]?.length, t?.rows[0]?.[16383]]).toEqual([
+    [1, 2, 3],
+    src(SALES, 'table', [1, 3, 1, 16384]),
+    3,
+    16384,
+    'b',
+  ])
+  expect([r.status, r.stats.sheets, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    'partial',
+    1,
+    [['OUTPUT_TRUNCATED', 'maxCells']],
+  ])
+})
+
+it('a cell that widens the range late cuts at its row (XLSX-20)', () => {
+  // Every first-cell check sees width 1; without the widening check end() would build 50 × 16384 cells.
+  const { out, sb } = setup({ limits: { maxCells: 100 } })
+  for (let row = 1; row <= 50; row++) expect(put(sb, row, 1, 'a')).toBe(true)
+  expect(put(sb, 50, 16384, 'z')).toBe(false)
+  expect(put(sb, 51, 1, 'a')).toBe(false)
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  const t = tableOf(r)
+  expect([t?.rows.length, t?.rowNumbers?.at(-1), t?.columnNumbers, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    49,
+    49,
+    [1],
+    [['OUTPUT_TRUNCATED', 'maxCells']],
+  ])
+})
+
+it('caps source.sheet at 200 characters; the heading keeps the whole name', () => {
+  const { out, sb } = setup({}, { name: 'n'.repeat(100_000), number: 1, hidden: false })
+  put(sb, 1, 1, 'x')
+  sb.end()
+  const r = out.finish({})
+  expect(r.blocks.length).toBe(2)
+  expect(
+    r.blocks.every((b) => b.source.format === 'xlsx' && b.source.sheet.length === 200 && b.source.sheet.endsWith('…')),
+  ).toBe(true)
+  expect([r.blocks[0]?.text.length, r.blocks[1]?.path[0]?.length]).toEqual([100_000, 200])
+})
+
+it('holds raw text up to maxOutputChars; a row over it alone is dropped whole', () => {
+  const { out, sb } = setup({ limits: { maxOutputChars: 20 } })
+  expect([put(sb, 1, 1, 'a'.repeat(15)), put(sb, 1, 2, 'b'.repeat(15)), put(sb, 2, 1, 'c')]).toEqual([
+    true,
+    false,
+    false,
+  ])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([r.blocks, r.status, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    [],
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+  ])
+})
+
+it('a heading left without its table is rolled back (XLSX-37)', () => {
+  // 8 characters are held (under maxOutputChars), but after the heading and its separator only 3 fit.
+  const { out, sb } = setup({ limits: { maxOutputChars: 10 } })
+  put(sb, 1, 1, 'abcdefgh')
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([r.blocks, r.status, r.stats.sheets, r.warnings.map((w) => w.limit)]).toEqual([
+    [],
+    'partial',
+    0,
+    ['maxOutputChars'],
+  ])
+})
+
+it('counts a sheet only when a block stays; nothing is taken once the output has stopped', () => {
+  const { out, sb } = setup({ limits: { maxBlocks: 2 } })
+  put(sb, 1, 1, 'x')
+  sb.end()
+  const second = new SheetBuilder(out, { name: 'B', number: 3, hidden: false })
+  put(second, 1, 1, 'y')
+  expect(() => second.end()).toThrow(StopReading)
+  expect(put(new SheetBuilder(out, { name: 'C', number: 4, hidden: false }), 1, 1, 'z')).toBe(false)
+  const r = out.finish({})
+  expect([r.blocks.length, r.stats.sheets, r.status]).toEqual([2, 1, 'partial'])
+})
+
+// Rules the tests above leave open.
+
+it('holds rows while the text held before them is within maxOutputChars; addTable cuts the table', () => {
+  // A blank name adds no heading: the table has all 10 characters. Held before rows 2, 3, 4: 4, 8, 12 characters.
+  const { out, sb } = setup({ limits: { maxOutputChars: 10 } }, { name: '', number: 1, hidden: false })
+  expect([1, 2, 3, 4].map((row) => put(sb, row, 1, 'aaaa'))).toEqual([true, true, true, false])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rowNumbers, r.text, r.stats.sheets, r.warnings.map((w) => w.limit)]).toEqual([
+    [1, 2],
+    'aaaa\naaaa',
+    1,
+    ['maxOutputChars'],
+  ])
+})
+
+it('a first cell that widens the range to the left cuts too, before its row is stored (XLSX-20)', () => {
+  const { out, sb } = setup({ limits: { maxCells: 4 } })
+  expect([put(sb, 1, 3, 'a'), put(sb, 2, 3, 'b'), put(sb, 3, 1, 'c'), put(sb, 4, 3, 'd')]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  const t = tableOf(r)
+  expect([t?.rows, t?.source, r.warnings.map((w) => w.limit)]).toEqual([
+    [['a'], ['b']],
+    src(SALES, 'table', [1, 2, 3, 3]),
+    ['maxCells'],
+  ])
+})
+
+it('fails with LIMIT_EXCEEDED in error mode when the held rows were cut', () => {
+  const { out, sb } = setup({ limits: { maxCells: 100 }, onOutputLimit: 'error' })
+  put(sb, 1, 1, 'a')
+  put(sb, 2, 1, 'a')
+  expect(put(sb, 2, 16384, 'z')).toBe(false)
+  let err: unknown
+  try {
+    sb.end()
+  } catch (e) {
+    err = e
+  }
+  expect(err).toBeInstanceOf(DocError)
+  expect([(err as DocError).code, (err as DocError).limit, out.stopped]).toEqual(['LIMIT_EXCEEDED', 'maxCells', false])
+})
+
+it('drops cells and runs outside the sheet or with no cells', () => {
+  const { out, sb } = setup()
+  expect([
+    put(sb, 0, 1, 'r0'),
+    put(sb, 1, 0, 'c0'),
+    sb.cells(1, 1, 0, 'n0', 'n0'),
+    sb.cells(1, Number.NaN, 1, 'x', 'x'),
+  ]).toEqual([true, true, true, true])
+  put(sb, 1048576, 2, 'last')
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([[['last']], [1048576], [2]])
+})
+
+it('repeatRow ignores another row and a count below 1, and stops at row 1,048,576', () => {
+  const { out, sb } = setup()
+  put(sb, 1048574, 1, 'a')
+  expect([sb.repeatRow(1048573, 1), sb.repeatRow(1048574, 0), sb.repeatRow(1048574, 10)]).toEqual([true, true, true])
+  sb.end()
+  expect(tableOf(out.finish({}))?.rowNumbers).toEqual([1048574, 1048575, 1048576])
+})
+
+it('a cell added to a repeated row leaves the rows it repeats unchanged', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'a')
+  sb.repeatRow(1, 2)
+  expect(put(sb, 3, 2, 'b')).toBe(true)
+  sb.end()
+  expect(tableOf(out.finish({}))?.rows).toEqual([
+    ['a', null],
+    ['a', null],
+    ['a', 'b'],
+  ])
+})
+
+it('repeated rows pass the held-area bound one by one', () => {
+  const { out, sb } = setup({ limits: { maxCells: 3 } })
+  put(sb, 1, 1, 'a')
+  expect([sb.repeatRow(1, 10), sb.repeatRow(4, 1), put(sb, 5, 1, 'b')]).toEqual([false, false, false])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rowNumbers, r.warnings.map((w) => w.limit)]).toEqual([[1, 2, 3], ['maxCells']])
+})
+
+it('a second end() does nothing; no cell is taken after end()', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'x')
+  sb.end()
+  expect([put(sb, 2, 1, 'y'), sb.repeatRow(1, 1)]).toEqual([false, false])
+  sb.end()
+  const r = out.finish({})
+  expect([r.blocks.map((b) => b.kind), r.stats.sheets]).toEqual([['heading', 'table'], 1])
+})
