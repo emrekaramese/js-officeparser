@@ -4,6 +4,9 @@
 
 ### Added
 
+- `js-officeparser/libreoffice` (Node.js only): `libreOffice()`, a converter for the `convert` hook that runs
+  LibreOffice in a fresh temporary folder and profile for each file; `findLibreOffice()`; and `convertWithLibreOffice()`
+  for files the hook never sees.
 - `native` on the converter argument: whether the entry point could read the file without the converter (always
   `false` in 2.3.0).
 
