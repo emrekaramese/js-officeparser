@@ -31,9 +31,9 @@ import { detach } from './strings'
 /** A block made of text: everything except a table. */
 export type TextBlock = HeadingBlock | ParagraphBlock | ListItemBlock
 
-/** A table as a reader produces it; the builder normalizes its cells and derives its text. */
+/** A table as a reader produces it; the builder normalizes its cells (see rawStrings) and derives its text. */
 export interface TableInput {
-  /** Cells as read; string cells are normalized (line breaks kept), null stays null. */
+  /** Cells as read; string cells are normalized (line breaks kept) unless rawStrings, null stays null. */
   rows: Cell[][]
   /** The text of each cell for the block text; derived from `rows` when absent (null → ''). */
   display?: string[][]
@@ -43,6 +43,13 @@ export interface TableInput {
   columnNumbers?: number[]
   hiddenRows?: number[]
   hiddenColumns?: number[]
+  /**
+   * When true, string cells go into the block's `rows` as given, not normalized (XLSX-15: inline text is kept
+   * untrimmed). The block text is still normalized, from `display` or the cells, and whether a cell holds text is still
+   * cellHasText. The caller gives fresh arrays it never changes afterwards and owns the memory of the strings (detach).
+   * PPTX and DOCX never set it.
+   */
+  rawStrings?: boolean
 }
 
 /**
@@ -194,6 +201,8 @@ export class ResultBuilder implements BlockSink {
   /** More than MAX_SKIPPED parts were skipped: the warning that says so has been given. */
   #skippedMore = false
   readonly #unsupported = new Map<string, Warning>()
+  /** The FORMULA_RESULT_MISSING warning of each part, by partKey. */
+  readonly #formulaMissing = new Map<string, Warning>()
 
   constructor(format: OfficeFormat, opts: ResolvedOptions) {
     this.#format = format
@@ -211,7 +220,10 @@ export class ResultBuilder implements BlockSink {
     return this.#stopped
   }
 
-  /** The output limits (opts.limits), for readers that hold text before they add it (WordprocBuilder's joins). */
+  /**
+   * The output limits (opts.limits), for readers that hold text before they add it (WordprocBuilder's joins) or bound
+   * what they hold by them (SheetBuilder's held area).
+   */
   get limits(): Readonly<Limits> {
     return this.#limits
   }
@@ -231,7 +243,7 @@ export class ResultBuilder implements BlockSink {
   addTable(t: TableInput): AddResult {
     if (this.#stopped) return 'stopped'
     if (!t.rows.some(rowHasText)) return 'empty'
-    const rows = t.rows.map((row) => row.map(normalizeCell))
+    const rows = t.rawStrings === true ? t.rows : t.rows.map((row) => row.map(normalizeCell))
     const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
     const lines = rows.map((row, i) => rowLine(row, t.display?.[i]))
 
@@ -344,6 +356,27 @@ export class ResultBuilder implements BlockSink {
     }
     const warning: Warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part, kind, count }
     this.#unsupported.set(key, warning)
+    this.#warnings.push(warning)
+  }
+
+  /**
+   * One FORMULA_RESULT_MISSING warning per part (XLSX-16: formulas without a cached result); `count` (default 1) is
+   * summed. It never makes the result partial (spec §7.1).
+   */
+  warnFormulaResultMissing(part: string, count = 1): void {
+    const key = partKey(part)
+    const known = this.#formulaMissing.get(key)
+    if (known !== undefined) {
+      known.count = (known.count ?? 0) + count
+      return
+    }
+    const warning: Warning = {
+      code: 'FORMULA_RESULT_MISSING',
+      message: 'Formulas without a cached result are left empty; formulas are not evaluated',
+      part,
+      count,
+    }
+    this.#formulaMissing.set(key, warning)
     this.#warnings.push(warning)
   }
 
@@ -701,7 +734,7 @@ export function tableText(lines: readonly string[], count: number = lines.length
 }
 
 /** `s` cut to MAX_PATH_ELEMENT characters with '…' when longer, without splitting a surrogate pair. */
-function capElement(s: string): string {
+export function capElement(s: string): string {
   if (s.length <= MAX_PATH_ELEMENT) return s
   let n = MAX_PATH_ELEMENT - 1
   const c = s.charCodeAt(n - 1)
@@ -739,19 +772,19 @@ function textBlock(block: TextBlock, text: string): TextBlock {
 }
 
 /**
- * The table block of the first `count` rows of `t` (`rows` already normalized and cut to them); its text is
- * tableText of their lines.
+ * The table block of the first `count` rows of `t` (`rows` already normalized unless rawStrings, and cut to them); its
+ * text is tableText of their lines.
  */
 function tableBlock(t: TableInput, rows: Cell[][], lines: readonly string[], count: number): TableBlock {
+  const cut = count < t.rows.length
+  const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
   const block: TableBlock = {
     kind: 'table',
     text: tableText(lines, count),
     path: capPath(t.path),
-    source: t.source,
+    source: cut ? cutSource(t.source, rowNumbers?.at(-1)) : t.source,
     rows,
   }
-  const cut = count < t.rows.length
-  const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
   if (rowNumbers !== undefined) block.rowNumbers = rowNumbers
   if (t.columnNumbers !== undefined) block.columnNumbers = t.columnNumbers
   if (t.hiddenRows !== undefined) {
@@ -761,4 +794,17 @@ function tableBlock(t: TableInput, rows: Cell[][], lines: readonly string[], cou
   }
   if (t.hiddenColumns !== undefined) block.hiddenColumns = t.hiddenColumns
   return block
+}
+
+/**
+ * The source of a table block cut at a row boundary whose last kept row is `lastRow` (XLSX-19, from its rowNumbers):
+ * an xlsx source with its range becomes a new literal whose range ends at that row. The columns stay, as a cut drops no
+ * column and the table stays rectangular. Any other source is kept as it is.
+ */
+function cutSource(s: Source, lastRow: number | undefined): Source {
+  if (s.format !== 'xlsx' || lastRow === undefined) return s
+  const { sheet, sheetNumber, hidden, part, firstRow, firstColumn, lastColumn } = s
+  if (firstRow === undefined || s.lastRow === undefined || firstColumn === undefined || lastColumn === undefined)
+    return s
+  return { format: 'xlsx', sheet, sheetNumber, hidden, part, firstRow, lastRow, firstColumn, lastColumn }
 }
