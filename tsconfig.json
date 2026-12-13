@@ -13,5 +13,5 @@
     "declaration": true
   },
   "include": ["src"],
-  "exclude": ["src/cli.ts", "src/cli"]
+  "exclude": ["src/cli.ts", "src/cli", "src/libreoffice.ts", "src/libreoffice"]
 }

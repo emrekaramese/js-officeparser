@@ -39,7 +39,9 @@ it('has a one-line description and the keywords of spec §13', () => {
 })
 
 it('core never imports node:* or touches Node globals', () => {
-  const core = walk('src').filter((f) => f.endsWith('.ts') && !f.startsWith(join('src', 'cli')))
+  const core = walk('src').filter(
+    (f) => f.endsWith('.ts') && !f.startsWith(join('src', 'cli')) && !f.startsWith(join('src', 'libreoffice')),
+  )
   for (const f of core) {
     // Strip comments: only code is checked
     const s = readFileSync(f, 'utf8')
@@ -99,6 +101,73 @@ it('the CLI imports only CLI modules, the root entry and Node built-ins, so it n
   expect(verdicts("const run = await import('../core/run')")).toEqual(['dynamic import('])
   expect(cliImportViolations('src/cli.ts', "import { runCli } from './cli/run'")).toEqual([])
   expect(cliImportViolations('src/cli.ts', "import { extract } from './pptx'")).toEqual(['import of ./pptx'])
+})
+
+const LIBREOFFICE_NODE = new Set([
+  'node:child_process',
+  'node:fs',
+  'node:fs/promises',
+  'node:os',
+  'node:path',
+  'node:url',
+])
+// (?<![.\w$]) lets a method call such as /x/.exec(s) through; only the child_process functions are caught.
+const LIBREOFFICE_FORBIDDEN =
+  /(?<![.\w$])(?:exec|execSync|execFile|execFileSync|fork)\s*\(|\bshell\s*:\s*true|\bfetch\s*\(|\beval\s*\(|new Function\s*\(|new Worker\s*\(|XMLHttpRequest|WebSocket/g
+
+/** Why `file` (a src/libreoffice* module) breaks roadmap §6: imports, dynamic code, a shell or the network. */
+function libreofficeImportViolations(file: string, source: string): string[] {
+  const code = stripComments(source)
+  const problems: string[] = []
+  const statement = /(?:^|[;}\n])\s*(import|export)\s+(type\s+)?(?:[^'";]*?\sfrom\s*)?(['"])([^'"]+)\3/g
+  for (const [, , type, , specifier = ''] of code.matchAll(statement)) {
+    if (specifier.startsWith('node:')) {
+      if (!LIBREOFFICE_NODE.has(specifier)) problems.push(`import of ${specifier}`)
+      continue
+    }
+    const target = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : undefined
+    const allowed =
+      target !== undefined &&
+      (target.startsWith('src/libreoffice/') || (type !== undefined && target.startsWith('src/')))
+    if (!allowed) problems.push(`import of ${specifier}`)
+  }
+  for (const [call] of code.matchAll(/\b(?:import|require)\s*\(/g)) problems.push(`dynamic ${call.trim()}`)
+  for (const [match] of code.matchAll(LIBREOFFICE_FORBIDDEN))
+    problems.push(match.replace(/\s+/g, ' ').replace(/\s*\($/, '('))
+  return problems
+}
+
+it('the LibreOffice converter imports a few Node built-ins, its own modules and core types only, and never reaches the network', () => {
+  const files = ['src/libreoffice.ts', ...walk(join('src', 'libreoffice'))].map((f) =>
+    relative('.', f).split(sep).join('/'),
+  )
+  for (const file of files) expect(libreofficeImportViolations(file, readFileSync(file, 'utf8')), file).toEqual([])
+  for (const file of files) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    if (/\bspawn\s*\(/.test(code)) {
+      expect(file).toBe('src/libreoffice/process.ts')
+      expect(code).toContain('shell: false')
+    }
+  }
+  const v = (s: string) => libreofficeImportViolations('src/libreoffice/convert.ts', s)
+  expect(
+    v(
+      "import { spawn } from 'node:child_process'\nimport type { Converter } from '../api/types'\n" +
+        "import { runSoffice } from './process'\nimport type { Ctx } from '../core/context'\n",
+    ),
+  ).toEqual([])
+  expect(v("import { request } from 'node:https'")).toEqual(['import of node:https'])
+  expect(v("import { DEFAULT_LIMITS } from '../api/limits'")).toEqual(['import of ../api/limits'])
+  expect(v("import { type Limits } from '../api/types'")).toEqual(['import of ../api/types'])
+  expect(v("import 'fflate'")).toEqual(['import of fflate'])
+  expect(v("const m = await import('node:fs')")).toEqual(['dynamic import('])
+  expect(v("execFile('soffice')")).toEqual(['execFile('])
+  expect(v('const m = /^a/.exec(s)')).toEqual([])
+  expect(v('spawn(p, a, { shell: true })')).toEqual(['shell: true'])
+  expect(v("await fetch('http://x')")).toEqual(['fetch('])
+  expect(
+    libreofficeImportViolations('src/libreoffice.ts', "export { libreOffice } from './libreoffice/converter'"),
+  ).toEqual([])
 })
 
 it('exports EXTRACTOR_VERSION = 2', async () => {

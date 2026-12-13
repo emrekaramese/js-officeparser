@@ -43,7 +43,7 @@
       }
     },
     {
-      "includes": ["src/cli.ts", "src/cli/**"],
+      "includes": ["src/cli.ts", "src/cli/**", "src/libreoffice.ts", "src/libreoffice/**"],
       "linter": {
         "rules": {
           "correctness": {
