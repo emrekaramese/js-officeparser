@@ -20,7 +20,7 @@ import type {
 } from '../api/types'
 import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
-import { normalizeText, tableLine } from '../text/normalize'
+import { hasText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
 import { detach } from './strings'
 
@@ -40,6 +40,10 @@ export interface TableInput {
   path: string[]
   source: Source
   rowNumbers?: number[]
+  /**
+   * The sheet column of each column (xlsx). A table that has them is kept at the columns its kept rows use (spec
+   * §7.1): see addTable.
+   */
   columnNumbers?: number[]
   hiddenRows?: number[]
   hiddenColumns?: number[]
@@ -116,6 +120,9 @@ const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
 
 /** Length of the '\n\n' that joins two blocks in `text`. */
 const SEPARATOR = 2
+
+/** Length of the ' | ' that joins two cells in a table line (tableLine). */
+const CELL_SEPARATOR = 3
 
 /** Longest `path` element; a longer one keeps its first 199 characters and gets '…'. */
 const MAX_PATH_ELEMENT = 200
@@ -239,6 +246,13 @@ export class ResultBuilder implements BlockSink {
   /**
    * Adds a table. When it does not fit, truncate mode adds its longest row prefix that fits (none when that prefix
    * has no text) and stops; error mode throws LIMIT_EXCEEDED and adds nothing.
+   *
+   * A table with columnNumbers (xlsx) is kept, and charged, at the columns its kept rows use (spec §7.1: the columns
+   * are cut to the first and last filled one): the columns from the first to the last that hold a filled cell
+   * (cellHasText) or display text in those rows. A prefix of k rows fits when k × that width fits the cells left and
+   * its text at that width fits the characters left, so a row past the cut never widens the rows kept. The block keeps
+   * those columns of rows and columnNumbers, and its source names them (see cutSource). A table the reader already cut
+   * to its filled columns and that fits whole is added as it is. Tables without columnNumbers keep their full width.
    */
   addTable(t: TableInput): AddResult {
     if (this.#stopped) return 'stopped'
@@ -250,41 +264,73 @@ export class ResultBuilder implements BlockSink {
     // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
     let fit = 0
     let limit: OutputLimit | undefined
+    // The columns kept, left…right (indexes): all of them, or for a column-numbered table the columns the first `fit`
+    // rows use (none while they use none).
+    const narrows = t.columnNumbers !== undefined
+    let left = narrows ? width : 0
+    let right = narrows ? -1 : width - 1
     if (this.#blocks + 1 > this.#limits.maxBlocks) limit = 'maxBlocks'
     else {
       const room = this.#limits.maxOutputChars - this.#chars - this.#separator()
       let first = -1
       let last = -1
       let lineChars = 0
+      let textLines = 0
       for (let k = 0; k < lines.length; k++) {
         const length = (lines[k] as string).length
         if (length > 0) {
           if (first < 0) first = k
           last = k
           lineChars += length
+          textLines++
         }
-        const textLength = first < 0 ? 0 : lineChars + (last - first)
-        // The maxCells cut (the else-if below): TableReader.rows() (pptx) and TableGrid.rows() (docx,
-        // src/formats/wordproc/grid.ts) rely on it. When the rows one returns that this cut can let out hold no text
-        // but the table has text past them, rows() appends one internal row carrying that text, so that the table is
-        // cut (reported as truncated) instead of dropped as empty. That row must always fall at or after the first row
-        // this cut refuses (row floor(maxCells / width) when no cells are charged yet, an earlier one otherwise), so it
-        // is never output. Any change to this cut (the width it uses, the area charged per row) must keep that so; the
-        // tests 'never outputs the internal row of text past maxCells' (pptx) and 'adds one internal row for text found
-        // only past the returned rows' (grid.test.ts) pin it.
+        let l = left
+        let r = right
+        if (narrows) {
+          // Each row is scanned only outside the columns already kept, so the scans are linear in the cells.
+          const row = rows[k] as Cell[]
+          const display = t.display?.[k]
+          const n = Math.max(row.length, display === undefined ? 0 : display.length)
+          for (let j = 0; j < l && j < n; j++)
+            if (usesColumn(row, display, j)) {
+              l = j
+              break
+            }
+          for (let j = n - 1; j > r; j--)
+            if (usesColumn(row, display, j)) {
+              r = j
+              break
+            }
+        }
+        // The `l` leftmost columns hold no text in these rows: dropping them takes their ' | ' from each line with text
+        // (see narrowLines).
+        const textLength = first < 0 ? 0 : lineChars - CELL_SEPARATOR * l * textLines + (last - first)
+        const columns = r < l ? 0 : r - l + 1
+        // The maxCells cut (the else-if below; `columns` is the width of a table without columnNumbers):
+        // TableReader.rows() (pptx) and TableGrid.rows() (docx, src/formats/wordproc/grid.ts) rely on it. When the rows
+        // one returns that this cut can let out hold no text but the table has text past them, rows() appends one
+        // internal row carrying that text, so that the table is cut (reported as truncated) instead of dropped as
+        // empty. That row must always fall at or after the first row this cut refuses (row floor(maxCells / width) when
+        // no cells are charged yet, an earlier one otherwise), so it is never output. Any change to this cut (the width
+        // it uses, the area charged per row) must keep that so; the tests 'never outputs the internal row of text past
+        // maxCells' (pptx) and 'adds one internal row for text found only past the returned rows' (grid.test.ts) pin
+        // it.
         if (textLength > room) limit = 'maxOutputChars'
-        else if (this.#cells + (k + 1) * width > this.#limits.maxCells) limit = 'maxCells'
+        else if (this.#cells + (k + 1) * columns > this.#limits.maxCells) limit = 'maxCells'
         if (limit !== undefined) break
         fit = k + 1
+        left = l
+        right = r
       }
     }
+    const columns = right < left ? 0 : right - left + 1
+    const narrowed = narrows && (left > 0 || right < width - 1) ? { left, right } : undefined
     if (limit === undefined) {
-      this.#push(tableBlock(t, rows, lines, rows.length), width * rows.length)
+      this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length)
       return 'added'
     }
     if (this.#failOnLimit) this.#fail(limit)
-    const kept = rows.slice(0, fit)
-    if (kept.some(rowHasText)) this.#push(tableBlock(t, kept, lines, fit), width * fit)
+    if (rows.slice(0, fit).some(rowHasText)) this.#push(tableBlock(t, rows, lines, fit, narrowed), columns * fit)
     return this.#truncate(limit)
   }
 
@@ -771,40 +817,99 @@ function textBlock(block: TextBlock, text: string): TextBlock {
   }
 }
 
-/**
- * The table block of the first `count` rows of `t` (`rows` already normalized unless rawStrings, and cut to them); its
- * text is tableText of their lines.
- */
-function tableBlock(t: TableInput, rows: Cell[][], lines: readonly string[], count: number): TableBlock {
-  const cut = count < t.rows.length
-  const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
-  const block: TableBlock = {
-    kind: 'table',
-    text: tableText(lines, count),
-    path: capPath(t.path),
-    source: cut ? cutSource(t.source, rowNumbers?.at(-1)) : t.source,
-    rows,
-  }
-  if (rowNumbers !== undefined) block.rowNumbers = rowNumbers
-  if (t.columnNumbers !== undefined) block.columnNumbers = t.columnNumbers
-  if (t.hiddenRows !== undefined) {
-    // hiddenRows lists the hidden rows present in `rows`, so a cut keeps only those still there.
-    const kept = cut && rowNumbers !== undefined ? new Set(rowNumbers) : undefined
-    block.hiddenRows = kept === undefined ? t.hiddenRows : t.hiddenRows.filter((n) => kept.has(n))
-  }
-  if (t.hiddenColumns !== undefined) block.hiddenColumns = t.hiddenColumns
-  return block
+/** The columns a block keeps of a column-numbered table: indexes `left`…`right` (see addTable). */
+interface Columns {
+  readonly left: number
+  readonly right: number
 }
 
 /**
- * The source of a table block cut at a row boundary whose last kept row is `lastRow` (XLSX-19, from its rowNumbers):
- * an xlsx source with its range becomes a new literal whose range ends at that row. The columns stay, as a cut drops no
- * column and the table stays rectangular. Any other source is kept as it is.
+ * The table block of the first `count` rows of `t` (`rows` already normalized unless rawStrings), whose lines
+ * (rowLine) are `lines`, keeping only the columns `narrowed` when given; its text is tableText of their lines.
  */
-function cutSource(s: Source, lastRow: number | undefined): Source {
-  if (s.format !== 'xlsx' || lastRow === undefined) return s
-  const { sheet, sheetNumber, hidden, part, firstRow, firstColumn, lastColumn } = s
-  if (firstRow === undefined || s.lastRow === undefined || firstColumn === undefined || lastColumn === undefined)
-    return s
-  return { format: 'xlsx', sheet, sheetNumber, hidden, part, firstRow, lastRow, firstColumn, lastColumn }
+function tableBlock(
+  t: TableInput,
+  rows: Cell[][],
+  lines: readonly string[],
+  count: number,
+  narrowed?: Columns,
+): TableBlock {
+  const cut = count < t.rows.length
+  let kept = cut ? rows.slice(0, count) : rows
+  let keptLines = lines
+  let columnNumbers = t.columnNumbers
+  if (narrowed !== undefined) {
+    const { left, right } = narrowed
+    kept = kept.map((row) => row.slice(left, right + 1))
+    keptLines = narrowLines(lines, count, left)
+    columnNumbers = columnNumbers?.slice(left, right + 1)
+  }
+  const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
+  const block: TableBlock = {
+    kind: 'table',
+    text: tableText(keptLines, count),
+    path: capPath(t.path),
+    source: cut || narrowed !== undefined ? cutSource(t.source, rowNumbers, columnNumbers) : t.source,
+    rows: kept,
+  }
+  if (rowNumbers !== undefined) block.rowNumbers = rowNumbers
+  if (columnNumbers !== undefined) block.columnNumbers = columnNumbers
+  if (t.hiddenRows !== undefined) {
+    // hiddenRows lists the hidden rows present in `rows`, so a cut keeps only those still there.
+    const keptRows = cut && rowNumbers !== undefined ? new Set(rowNumbers) : undefined
+    block.hiddenRows = keptRows === undefined ? t.hiddenRows : t.hiddenRows.filter((n) => keptRows.has(n))
+  }
+  if (t.hiddenColumns !== undefined) {
+    // Likewise for hiddenColumns and the columns kept.
+    const keptColumns = narrowed !== undefined && columnNumbers !== undefined ? new Set(columnNumbers) : undefined
+    block.hiddenColumns =
+      keptColumns === undefined ? t.hiddenColumns : t.hiddenColumns.filter((n) => keptColumns.has(n))
+  }
+  return block
+}
+
+/** Whether column `j` of a table row holds a filled cell or display text (see addTable). */
+function usesColumn(row: readonly Cell[], display: readonly string[] | undefined, j: number): boolean {
+  return cellHasText(row[j] ?? null) || (display !== undefined && hasText(display[j] ?? ''))
+}
+
+/**
+ * The first `count` of `lines` without their `left` leftmost columns, which hold no text in those rows (see addTable):
+ * tableLine starts a line with text with one ' | ' for each, and an empty line stays empty.
+ */
+function narrowLines(lines: readonly string[], count: number, left: number): string[] {
+  const drop = CELL_SEPARATOR * left
+  const narrowed: string[] = []
+  for (let i = 0; i < count; i++) {
+    const line = lines[i] as string
+    narrowed.push(line === '' ? line : line.slice(drop))
+  }
+  return narrowed
+}
+
+/**
+ * The source of a table block cut at a row boundary, or narrowed to the columns its rows use (XLSX-19, spec §7.1): an
+ * xlsx source with its range becomes a new literal whose range names the rows and columns kept, from the block's
+ * rowNumbers (its last) and columnNumbers (its first and last), where it has them. Any other source is kept as it is.
+ * Keep the literal in step with the xlsx Source when that gains a field.
+ */
+function cutSource(
+  s: Source,
+  rowNumbers: readonly number[] | undefined,
+  columnNumbers: readonly number[] | undefined,
+): Source {
+  if (s.format !== 'xlsx' || (rowNumbers === undefined && columnNumbers === undefined)) return s
+  const { sheet, sheetNumber, hidden, part, firstRow, lastRow, firstColumn, lastColumn } = s
+  if (firstRow === undefined || lastRow === undefined || firstColumn === undefined || lastColumn === undefined) return s
+  return {
+    format: 'xlsx',
+    sheet,
+    sheetNumber,
+    hidden,
+    part,
+    firstRow,
+    lastRow: rowNumbers?.at(-1) ?? lastRow,
+    firstColumn: columnNumbers?.[0] ?? firstColumn,
+    lastColumn: columnNumbers?.at(-1) ?? lastColumn,
+  }
 }

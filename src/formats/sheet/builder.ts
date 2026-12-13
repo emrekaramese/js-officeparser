@@ -43,8 +43,8 @@ interface Row {
 }
 
 /**
- * The cells of one sheet and its blocks. Only filled cells are held (cellHasText), as runs: an empty cell or row,
- * repeated cells and repeated rows are never materialized (XLSX-07).
+ * The cells of one sheet and its blocks. Only filled cells are held (cellHasText), as runs: an empty cell or row is
+ * never held, repeated cells are never materialized, and repeated rows share their runs (XLSX-07).
  *
  * What is held is bounded by the output limits (spec §5.2, §9), so that memory stays proportional to the output:
  * - when the first filled cell of a new row comes, the rows held so far must fit maxCells at the width held so far, and
@@ -112,13 +112,13 @@ export class SheetBuilder {
    *  Returns false once nothing more of this sheet can enter the output: output full, or an excluded hidden
    *  sheet whose first filled cell is found (spec §8.6). The reader then stops reading this sheet's cells.
    *
-   *  A cell that is not filled (cellHasText), a cell outside rows 1…MAX_ROWS or columns 1…MAX_COLUMNS, and a count
-   *  below 1 are dropped; a run is clipped at MAX_COLUMNS. "Output full" includes the cut of the held rows (see the
-   *  class) and a call after end(). */
+   *  A cell that is not filled (cellHasText), a cell outside rows 1…MAX_ROWS or columns 1…MAX_COLUMNS, a count below
+   *  1 and a row, column or count that is not an integer are dropped; a run is clipped at MAX_COLUMNS. "Output full"
+   *  includes the cut of the held rows (see the class) and a call after end(). */
   cells(row: number, column: number, count: number, value: Cell, display: string): boolean {
     if (this.#cut !== undefined || this.#ended || this.#out.stopped) return false
-    // Written so that NaN is dropped too.
-    if (!(row >= 1 && row <= MAX_ROWS && column >= 1 && column <= MAX_COLUMNS && count >= 1)) return true
+    if (!Number.isInteger(row) || !Number.isInteger(column) || !Number.isInteger(count)) return true
+    if (row < 1 || row > MAX_ROWS || column < 1 || column > MAX_COLUMNS || count < 1) return true
     const rows = this.#rows
     const current = rows.at(-1)
     const lastRow = current === undefined ? 0 : current.row
@@ -169,13 +169,13 @@ export class SheetBuilder {
   /** Repeats the cells of row `row` on the next `count` rows (ODS number-rows-repeated with content).
    *
    *  Only the last held row is repeated, and its hidden flag goes with it; the rows stop at MAX_ROWS and pass the
-   *  bound on what is held one by one (see the class). Another row and a count below 1 are ignored (true). Returns
-   *  false when cells would. */
+   *  bound on what is held one by one (see the class). Another row, and a count below 1 or not an integer, are ignored
+   *  (true). Returns false when cells would. */
   repeatRow(row: number, count: number): boolean {
     if (this.#cut !== undefined || this.#ended || this.#out.stopped) return false
     const rows = this.#rows
     const repeated = rows.at(-1)
-    if (repeated === undefined || repeated.row !== row || !(count >= 1)) return true
+    if (repeated === undefined || repeated.row !== row || !Number.isInteger(count) || count < 1) return true
     const n = Math.min(count, MAX_ROWS - row)
     for (let k = 1; k <= n; k++) {
       const limit = this.#rowLimit()

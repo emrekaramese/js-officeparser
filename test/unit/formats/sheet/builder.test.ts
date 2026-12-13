@@ -278,24 +278,32 @@ it('fails with LIMIT_EXCEEDED in error mode when the held rows were cut', () => 
   expect([(err as DocError).code, (err as DocError).limit, out.stopped]).toEqual(['LIMIT_EXCEEDED', 'maxCells', false])
 })
 
-it('drops cells and runs outside the sheet or with no cells', () => {
+it('drops cells and runs outside the sheet, with no cells or with a fractional row, column or count', () => {
   const { out, sb } = setup()
   expect([
     put(sb, 0, 1, 'r0'),
     put(sb, 1, 0, 'c0'),
     sb.cells(1, 1, 0, 'n0', 'n0'),
     sb.cells(1, Number.NaN, 1, 'x', 'x'),
-  ]).toEqual([true, true, true, true])
+    sb.cells(1, 1, 1.5, 'f', 'f'),
+    put(sb, 1.5, 1, 'f'),
+    put(sb, 1, 2.5, 'f'),
+  ]).toEqual([true, true, true, true, true, true, true])
   put(sb, 1048576, 2, 'last')
   sb.end()
   const t = tableOf(out.finish({}))
   expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([[['last']], [1048576], [2]])
 })
 
-it('repeatRow ignores another row and a count below 1, and stops at row 1,048,576', () => {
+it('repeatRow ignores another row and a count below 1 or fractional, and stops at row 1,048,576', () => {
   const { out, sb } = setup()
   put(sb, 1048574, 1, 'a')
-  expect([sb.repeatRow(1048573, 1), sb.repeatRow(1048574, 0), sb.repeatRow(1048574, 10)]).toEqual([true, true, true])
+  expect([
+    sb.repeatRow(1048573, 1),
+    sb.repeatRow(1048574, 0),
+    sb.repeatRow(1048574, 1.5),
+    sb.repeatRow(1048574, 10),
+  ]).toEqual([true, true, true, true])
   sb.end()
   expect(tableOf(out.finish({}))?.rowNumbers).toEqual([1048574, 1048575, 1048576])
 })
@@ -330,4 +338,101 @@ it('a second end() does nothing; no cell is taken after end()', () => {
   sb.end()
   const r = out.finish({})
   expect([r.blocks.map((b) => b.kind), r.stats.sheets]).toEqual([['heading', 'table'], 1])
+})
+
+it('each bound on what is held lets its limit itself through', () => {
+  // The row-text bound: a row of exactly maxOutputChars characters is held.
+  const a = setup({ limits: { maxOutputChars: 20 } })
+  expect([put(a.sb, 1, 1, 'a'.repeat(10)), put(a.sb, 1, 2, 'b'.repeat(10))]).toEqual([true, true])
+  // The held-text bound: a row is held while the text held before it is at most maxOutputChars (row 3: 8 of 8).
+  const b = setup({ limits: { maxOutputChars: 8 } })
+  expect([1, 2, 3, 4].map((row) => put(b.sb, row, 1, 'aaaa'))).toEqual([true, true, true, false])
+  // The widening bound: 1 row before it × 4 columns = maxCells.
+  const c = setup({ limits: { maxCells: 4 } })
+  expect([put(c.sb, 1, 1, 'a'), put(c.sb, 2, 1, 'b'), put(c.sb, 2, 4, 'c'), put(c.sb, 3, 1, 'd')]).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ])
+})
+
+it('repeated rows add their text to what is held', () => {
+  const { out, sb } = setup({ limits: { maxOutputChars: 10 } }, { name: '', number: 1, hidden: false })
+  put(sb, 1, 1, 'aaaa')
+  // Held before rows 2, 3, 4: 4, 8, 12 characters.
+  expect(sb.repeatRow(1, 5)).toBe(false)
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rowNumbers, r.warnings.map((w) => w.limit)]).toEqual([[1, 2], ['maxOutputChars']])
+})
+
+it('a cell that crosses the widening and the row-text bounds at once cuts at maxCells', () => {
+  const { out, sb } = setup({ limits: { maxCells: 2, maxOutputChars: 10 } }, { name: '', number: 1, hidden: false })
+  put(sb, 1, 1, 'a')
+  put(sb, 2, 1, 'b')
+  // 1 row before it × 5 columns > 2, and its row's text 1 + 20 > 10.
+  expect(sb.cells(2, 5, 1, 'x'.repeat(20), 'x'.repeat(20))).toBe(false)
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rowNumbers, r.warnings.map((w) => w.limit)]).toEqual([[1], ['maxCells']])
+})
+
+describe('a row held past the cut never widens the rows kept (spec §7.1)', () => {
+  it('one sheet: rows 1–5 keep column 1 when row 6, held, reaches column 20', () => {
+    const { out, sb } = setup({ limits: { maxCells: 100 } })
+    for (let row = 1; row <= 5; row++) put(sb, row, 1, 'a')
+    // 5 rows before it × 20 columns = 100 cells: row 6 is held.
+    expect(put(sb, 6, 20, 'z')).toBe(true)
+    expect(() => sb.end()).toThrow(StopReading)
+    const r = out.finish({})
+    const t = tableOf(r)
+    expect([t?.rows, t?.rowNumbers, t?.columnNumbers, t?.source, r.warnings.map((w) => w.limit)]).toEqual([
+      [['a'], ['a'], ['a'], ['a'], ['a']],
+      [1, 2, 3, 4, 5],
+      [1],
+      src(SALES, 'table', [1, 5, 1, 1]),
+      ['maxCells'],
+    ])
+  })
+
+  it('a second sheet with 50 cells left keeps rows 1–10 at column 1', () => {
+    const out = new ResultBuilder('xlsx', resolveOptions({ limits: { maxCells: 100 } }))
+    const first = new SheetBuilder(out, { name: '', number: 1, hidden: false })
+    for (let row = 1; row <= 50; row++) put(first, row, 1, 'p')
+    first.end()
+    const sheet: SheetInfo = { name: '', number: 2, hidden: false }
+    const second = new SheetBuilder(out, sheet)
+    for (let row = 1; row <= 10; row++) put(second, row, 1, 'a')
+    put(second, 11, 1, 'w')
+    put(second, 11, 9, 'w')
+    expect(() => second.end()).toThrow(StopReading)
+    const r = out.finish({})
+    const t = r.blocks.filter((b): b is TableBlock => b.kind === 'table')[1]
+    expect([t?.rowNumbers, t?.columnNumbers, t?.source, r.stats.sheets, r.warnings.map((w) => w.limit)]).toEqual([
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      [1],
+      src(sheet, 'table', [1, 10, 1, 1]),
+      2,
+      ['maxCells'],
+    ])
+  })
+
+  it('nor does a row held past the character cut', () => {
+    // The heading 'S' and its separator leave 7 characters: rows 1 and 2 at column 2 fit ('aaa\naaa'); row 3, held,
+    // reaches column 1.
+    const sheet: SheetInfo = { name: 'S', number: 1, hidden: false }
+    const { out, sb } = setup({ limits: { maxOutputChars: 10 } }, sheet)
+    expect([put(sb, 1, 2, 'aaa'), put(sb, 2, 2, 'aaa'), put(sb, 3, 1, 'b')]).toEqual([true, true, true])
+    expect(() => sb.end()).toThrow(StopReading)
+    const r = out.finish({})
+    const t = tableOf(r)
+    expect([r.text, t?.rows, t?.columnNumbers, t?.source, r.warnings.map((w) => w.limit)]).toEqual([
+      'S\n\naaa\naaa',
+      [['aaa'], ['aaa']],
+      [2],
+      src(sheet, 'table', [1, 2, 2, 2]),
+      ['maxOutputChars'],
+    ])
+  })
 })
