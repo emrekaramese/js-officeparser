@@ -1,6 +1,15 @@
 import type { Cell } from '../../api/types'
 import { Int32List } from '../../core/int32-list'
-import { capElement, cellHasText, type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
+import {
+  type AddResult,
+  capElement,
+  cellHasText,
+  type OutputLimit,
+  type ResultBuilder,
+  StopReading,
+  type TableInput,
+  type TextBlock,
+} from '../../core/result'
 import { detach } from '../../core/strings'
 import { normalizeText } from '../../text/normalize'
 import type { ParaKind } from '../wordproc/builder'
@@ -43,9 +52,22 @@ interface Row {
   runs: Run[]
 }
 
+/** Drawing text given before end(): normalized and detached. */
+interface Drawing {
+  readonly kind: ParaKind
+  readonly text: string
+}
+
 /**
  * The cells of one sheet and its blocks. Only filled cells are held (cellHasText), as runs: an empty cell or row is
  * never held, repeated cells are never materialized, and repeated rows share their runs (XLSX-07).
+ *
+ * Hidden content (spec §8.6, XLSX-25, -36). With include.hidden off, the cells of the hidden row (hideRow) and of
+ * hidden columns (hideColumns) are not held, and an excluded hidden sheet holds nothing: its first filled cell or
+ * drawing text counts it and ends it. With include.hidden on they are held, and the table lists the hidden rows and
+ * columns it has. Either way a hidden row or column is counted once, at its first filled cell (end() reports the
+ * counts), and a hidden sheet once, counting nothing inside it. What hidden columns cost does not grow with the columns
+ * they cover: their ranges are a fixed array of MAX_COLUMNS entries, never a set of cells.
  *
  * What is held is bounded by the output limits (spec §5.2, §9), so that memory stays proportional to the output:
  * - when the first filled cell of a new row comes, the rows held so far must fit maxCells at the width held so far, and
@@ -75,13 +97,44 @@ export class SheetBuilder {
   readonly #sheetName: string
   /** The path of the sheet's blocks other than its heading: the normalized name, or none when it is blank. */
   readonly #path: readonly string[]
+  /** include.hidden is off: the hidden rows and columns are left out. */
+  readonly #exclude: boolean
+  /** The sheet is hidden and include.hidden is off: nothing of it enters the output; it is only counted. */
+  readonly #excludedSheet: boolean
   /** The held rows, ascending. */
   #rows: Row[] = []
   /** The first and last column held; MAX_COLUMNS + 1 and 0 while nothing is. */
   #first = MAX_COLUMNS + 1
   #last = 0
-  /** The last column of the last held row: a later cell of that row must start after it. */
-  #rowEnd = 0
+  /** The row and the last column of the last filled cell read, held or left out: a later cell must come after it. */
+  #seenRow = 0
+  #seenEnd = 0
+  /** That row is hidden: taken at its first filled cell, so that it holds for all of the row's cells. */
+  #seenHidden = false
+  /** The last row given to hideRow; 0 before any. */
+  #hiddenRow = 0
+  /** The hidden rows and columns counted so far: end() reports them. */
+  #rowsHidden = 0
+  #columnsHidden = 0
+  /** hideColumns' difference array: +1 at the first column of each range, −1 after its last (see hideColumns). */
+  #diff: Int32Array | undefined = undefined
+  /** The hidden columns are fixed: hideColumns no longer applies. */
+  #fixed = false
+  /** Once fixed, when a column is hidden: at index c, how many of columns 1…c are not hidden (0 at index 0). */
+  #columns: Int32Array | undefined = undefined
+  /** The hidden columns not counted yet, as next pointers (see find); made at the first filled cell in one. */
+  #uncounted: Int32Array | undefined = undefined
+  /** A filled cell or drawing text of the sheet has been read: a hidden sheet is counted then. */
+  #found = false
+  /** A block of the sheet stays in the output: the sheet is counted in stats.sheets. */
+  #counted = false
+  /** The formulas without a cached result, and the part of the first. */
+  #formulas = 0
+  #formulaPart = ''
+  /** The drawing text given before end(), its length, and the limit that stopped holding it. */
+  #drawings: Drawing[] = []
+  #drawingChars = 0
+  #drawingCut: OutputLimit | undefined = undefined
   /** The text of the last held row, and of all held rows (display length of each cell). */
   #rowChars = 0
   #heldChars = 0
@@ -104,18 +157,34 @@ export class SheetBuilder {
     this.#sheetName = detach(capElement(sheet.name))
     const title = normalizeText(sheet.name)
     this.#path = title === '' ? [] : [capElement(title)]
+    this.#exclude = !out.includeHidden
+    this.#excludedSheet = sheet.hidden && this.#exclude
   }
 
-  /** Call before the cells of the row. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+  /** Call before the cells of the row.
+   *
+   *  The row last given is the hidden row (no set of rows is kept): a row is hidden when it is that row at its first
+   *  filled cell, and stays so for all its cells and for the rows repeatRow makes of it. A row not after the last one
+   *  given, or not an integer in 1…MAX_ROWS, is ignored. */
   hideRow(row: number): void {
-    // Hidden rows are not applied yet.
+    if (Number.isInteger(row) && row > this.#hiddenRow && row <= MAX_ROWS) this.#hiddenRow = row
   }
 
-  /** Inclusive, 1-based; call before any cell. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+  /** Inclusive, 1-based; call before any cell.
+   *
+   *  Clipped to 1…MAX_COLUMNS, a reversed range swapped; a range wholly outside, or with a bound that is not an
+   *  integer, is ignored. Constant time, whatever the range covers: it is added to a difference array of MAX_COLUMNS
+   *  entries, made at the first call. The first call of cells, repeatRow or excludes fixes the hidden columns (the
+   *  array becomes prefix counts, once, so that a lookup is constant time too); a later call is ignored. */
   hideColumns(first: number, last: number): void {
-    // Hidden columns are not applied yet.
+    if (this.#fixed || !Number.isInteger(first) || !Number.isInteger(last)) return
+    const from = Math.max(Math.min(first, last), 1)
+    const to = Math.min(Math.max(first, last), MAX_COLUMNS)
+    if (from > to) return
+    this.#diff ??= new Int32Array(MAX_COLUMNS + 2)
+    const diff = this.#diff
+    diff[from] = (diff[from] as number) + 1
+    diff[to + 1] = (diff[to + 1] as number) - 1
   }
 
   /** `count` (≥ 1) equal cells from (row, column) to the right. Rows ascending; columns ascending within a row;
@@ -125,69 +194,66 @@ export class SheetBuilder {
    *
    *  A cell that is not filled (cellHasText), a cell outside rows 1…MAX_ROWS or columns 1…MAX_COLUMNS, a count below
    *  1 and a row, column or count that is not an integer are dropped; a run is clipped at MAX_COLUMNS. "Output full"
-   *  includes the cut of the held rows (see the class) and a call after end(). */
+   *  includes the cut of the held rows (see the class) and a call after end().
+   *
+   *  The order is that of the filled cells read, the cells left out as hidden included, so that it does not depend on
+   *  include.hidden. With include.hidden off, a cell of the hidden row is left out, and of a run only its parts between
+   *  hidden columns are held. */
   cells(row: number, column: number, count: number, value: Cell, display: string): boolean {
-    if (this.#cut !== undefined || this.#ended || this.#out.stopped) return false
+    if (this.#closed()) return false
+    this.#fix()
     if (!Number.isInteger(row) || !Number.isInteger(column) || !Number.isInteger(count)) return true
     if (row < 1 || row > MAX_ROWS || column < 1 || column > MAX_COLUMNS || count < 1) return true
-    const rows = this.#rows
-    const current = rows.at(-1)
-    const lastRow = current === undefined ? 0 : current.row
-    if (row < lastRow || (row === lastRow && column <= this.#rowEnd)) return true
+    if (row < this.#seenRow || (row === this.#seenRow && column <= this.#seenEnd)) return true
     if (!cellHasText(value)) return true
-    const fresh = row > lastRow
-    if (fresh) {
-      const limit = this.#rowLimit()
-      if (limit !== undefined) return this.#cutAt(limit, false)
-    }
+    this.#see()
+    if (this.#excludedSheet) return false
     const end = Math.min(column + count - 1, MAX_COLUMNS)
-    const first = Math.min(this.#first, column)
-    const last = Math.max(this.#last, end)
-    // The rows held before this one, at the new width (XLSX-20).
-    const before = fresh ? rows.length : rows.length - 1
-    if ((first < this.#first || last > this.#last) && before * this.#width(first, last) > this.#maxCells)
-      return this.#cutAt('maxCells', !fresh)
+    // Hidden rows and columns are counted once each, at the first filled cell; a hidden sheet is counted itself, not
+    // what it holds (spec §8.6).
+    if (row > this.#seenRow) {
+      this.#seenHidden = row === this.#hiddenRow
+      if (this.#seenHidden && !this.#sheet.hidden) this.#rowsHidden++
+    }
+    this.#seenRow = row
+    this.#seenEnd = end
     const n = end - column + 1
-    const chars = display.length * n
-    const rowChars = (fresh ? 0 : this.#rowChars) + chars
-    if (rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
-
+    const shown = this.#shown(column, end)
+    const hidden = this.#seenHidden
+    if (shown < n && !this.#sheet.hidden) this.#countColumns(column, end)
+    if (this.#exclude && (hidden || shown === 0)) return true
     const v = typeof value === 'string' ? detach(value) : value
-    const run: Run = {
-      column,
-      count: n,
-      value: v,
-      display: typeof v === 'string' && display === value ? v : detach(display),
+    const text = typeof v === 'string' && display === value ? v : detach(display)
+    if (!this.#exclude || shown === n) return this.#hold(row, column, n, v, text, hidden)
+    // The parts of the run between hidden columns, each found by binary search on the prefix counts.
+    const p = this.#columns as Int32Array
+    for (let c = column; c <= end; ) {
+      const before = p[c - 1] as number
+      const from = c + search(end - c + 1, (i) => p[c + i] === before)
+      if (from > end) break
+      const to = from - 1 + search(end - from + 1, (i) => (p[from + i] as number) - before === i + 1)
+      if (!this.#hold(row, from, to - from + 1, v, text, false)) return false
+      c = to + 1
     }
-    if (fresh || current === undefined) {
-      rows.push({ row, hidden: false, runs: [run] })
-      this.#shared = false
-    } else {
-      if (this.#shared) {
-        current.runs = current.runs.slice()
-        this.#shared = false
-      }
-      current.runs.push(run)
-    }
-    this.#first = first
-    this.#last = last
-    this.#rowEnd = end
-    this.#rowChars = rowChars
-    this.#heldChars += chars
     return true
   }
 
   /** Repeats the cells of row `row` on the next `count` rows (ODS number-rows-repeated with content).
    *
-   *  Only the last held row is repeated, and its hidden flag goes with it; the rows stop at MAX_ROWS and pass the
-   *  bound on what is held one by one (see the class). Another row, and a count below 1 or not an integer, are ignored
-   *  (true). Returns false when cells would. */
+   *  Only the last row read with a filled cell is repeated, as far as it is held; the rows stop at MAX_ROWS and pass
+   *  the bound on what is held one by one (see the class). The repeats of the hidden row are hidden (left out, or held
+   *  with its hidden flag) and counted each. Another row, and a count below 1 or not an integer, are ignored (true).
+   *  Returns false when cells would. */
   repeatRow(row: number, count: number): boolean {
-    if (this.#cut !== undefined || this.#ended || this.#out.stopped) return false
+    if (this.#closed()) return false
+    this.#fix()
+    if (row < 1 || row !== this.#seenRow || !Number.isInteger(count) || count < 1) return true
+    const n = Math.min(count, MAX_ROWS - row)
+    this.#seenRow = row + n
+    if (this.#seenHidden && !this.#sheet.hidden) this.#rowsHidden += n
     const rows = this.#rows
     const repeated = rows.at(-1)
-    if (repeated === undefined || repeated.row !== row || !Number.isInteger(count) || count < 1) return true
-    const n = Math.min(count, MAX_ROWS - row)
+    if (repeated?.row !== row) return true
     for (let k = 1; k <= n; k++) {
       const limit = this.#rowLimit()
       if (limit !== undefined) return this.#cutAt(limit, false)
@@ -203,10 +269,10 @@ export class SheetBuilder {
    *  Only records the range: end() applies it, to the rows held then. The corners of a reversed range are swapped. A
    *  range that starts before row 1 or column 1 is dropped (as cells outside the sheet are); the part past MAX_ROWS
    *  and MAX_COLUMNS is clipped. A range of one cell after that is not recorded and costs no visit. A coordinate that
-   *  is not an integer drops the merge, as do a call after end() and a stopped output. At most
-   *  maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
+   *  is not an integer drops the merge, as do a call after end(), a stopped output and an excluded hidden sheet. At
+   *  most maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
   merge(firstRow: number, firstColumn: number, lastRow: number, lastColumn: number): void {
-    if (this.#ended || this.#out.stopped) return
+    if (this.#ended || this.#out.stopped || this.#excludedSheet) return
     const integers =
       Number.isInteger(firstRow) &&
       Number.isInteger(firstColumn) &&
@@ -228,20 +294,72 @@ export class SheetBuilder {
     merges.push(right)
   }
 
-  /** XLSX-16: one FORMULA_RESULT_MISSING warning per sheet, with count, on `part`. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+  /** XLSX-16: one FORMULA_RESULT_MISSING warning per sheet, with count, on `part`.
+   *
+   *  Counts one formula; end() gives the warning, on the first part given. Nothing in an excluded hidden sheet. The
+   *  reader calls it only for a cell that excludes() does not leave out. */
   formulaResultMissing(part: string): void {
-    // Not reported yet.
+    if (this.#excludedSheet) return
+    if (this.#formulas++ === 0) this.#formulaPart = detach(part)
   }
 
-  /** A drawing text block after the table (XLSX-12), source part 'drawing'. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+  /** A drawing text block after the table (XLSX-12), source part 'drawing'.
+   *
+   *  A paragraph, or a list item; `kind` heading is written as a paragraph. Blank text adds nothing. The first text of
+   *  a hidden sheet counts the sheet (spec §8.6); an excluded hidden sheet adds nothing more. The blocks have the path
+   *  of the table.
+   *
+   *  After end(), as the XLSX reader calls it (the drawing part is read after the worksheet), the block is added at
+   *  once: after the sheet-name heading when the sheet has no block yet, which then does not stay without it (XLSX-37),
+   *  and the sheet is counted with the first block that stays. Throws StopReading once the output stops.
+   *
+   *  Before end(), for the XLSB, XLS and ODS readers to come, which may meet drawing text before a sheet ends: the text
+   *  is held in order, while its total stays within maxOutputChars and there are at most maxBlocks texts, and end()
+   *  adds it after the table. Past that bound nothing more is held, and end() stops the output there (no text is lost
+   *  without a warning). Nothing is held once the sheet's cells were cut or the output stopped. */
   drawing(kind: ParaKind, text: string): void {
-    // Drawing text is not added yet.
+    const out = this.#out
+    const normalized = normalizeText(text)
+    if (normalized === '') return
+    if (out.stopped || this.#cut !== undefined) {
+      // Nothing more of this sheet enters the output (the end() of a cut sheet stops it).
+      if (this.#ended) throw new StopReading()
+      return
+    }
+    this.#see()
+    if (this.#excludedSheet) return
+    if (!this.#ended) {
+      if (this.#drawingCut !== undefined) return
+      const chars = this.#drawingChars + normalized.length
+      if (this.#drawings.length >= out.limits.maxBlocks) this.#drawingCut = 'maxBlocks'
+      else if (chars > this.#maxChars) this.#drawingCut = 'maxOutputChars'
+      else {
+        this.#drawings.push({ kind, text: detach(normalized) })
+        this.#drawingChars = chars
+      }
+      return
+    }
+    const block = this.#drawingBlock(kind, normalized)
+    if (this.#counted) {
+      if (out.add(block) === 'stopped') throw new StopReading()
+      return
+    }
+    const m = out.mark()
+    this.#addHeading()
+    if (out.add(block) === 'stopped') {
+      out.rollback(m)
+      throw new StopReading()
+    }
+    this.#counted = true
+    out.countUnit()
   }
 
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
+   *
+   *  The hidden rows and columns are counted, and the formula warning given, first: a rollback of the sheet's blocks
+   *  (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held follows the
+   *  table, unless the sheet was cut.
    *
    *  Synchronous: its one pass is bounded by what is held and by the merge visits: maxCells + MAX_COLUMNS, or when
    *  maxCells is Infinity the held rows and runs + MAX_COLUMNS, so that the pass stays linear in what is held (see
@@ -249,6 +367,10 @@ export class SheetBuilder {
   end(): void {
     if (this.#ended) return
     this.#ended = true
+    const out = this.#out
+    if (this.#rowsHidden > 0) out.countHidden('rows', this.#rowsHidden)
+    if (this.#columnsHidden > 0) out.countHidden('columns', this.#columnsHidden)
+    if (this.#formulas > 0) out.warnFormulaResultMissing(this.#formulaPart, this.#formulas)
     let rows = this.#rows
     this.#rows = []
     if (this.#half) rows.pop()
@@ -264,19 +386,29 @@ export class SheetBuilder {
       first = Math.min(first, head.column)
       last = Math.max(last, tail.column + tail.count - 1)
     }
-    if (rows.length > 0) this.#addBlocks(rows, first, last)
-    // The cut dropped rows that the table did not report (it fit, or no row was left): stop the output there.
-    if (this.#cut !== undefined && !this.#out.stopped) {
-      this.#out.stop(this.#cut)
+    const drawings = this.#drawings
+    this.#drawings = []
+    this.#addBlocks(rows, first, last, drawings)
+    // The cut dropped rows, or holding the drawing text stopped, and the output did not report it (the table fit, or
+    // no row was left): stop the output there.
+    const lost = this.#cut ?? this.#drawingCut
+    if (lost !== undefined && !out.stopped) {
+      out.stop(lost)
       throw new StopReading()
     }
   }
 
   /** Whether a cell at (row, column) would be left out of the output: the sheet is an excluded hidden sheet, or
-   *  include.hidden is off and the row (the one last given to hideRow) or the column is hidden. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+   *  include.hidden is off and the row (the one last given to hideRow) or the column is hidden.
+   *
+   *  The row read last is hidden as its first filled cell found it (see hideRow). Constant time. Fixes the hidden
+   *  columns (see hideColumns). */
   excludes(row: number, column: number): boolean {
-    return false
+    this.#fix()
+    if (!this.#exclude) return false
+    if (this.#sheet.hidden) return true
+    const hidden = row === this.#seenRow ? this.#seenHidden : row > 0 && row === this.#hiddenRow
+    return hidden || this.#hidden(column)
   }
 
   /**
@@ -349,42 +481,66 @@ export class SheetBuilder {
     return kept
   }
 
-  /** The heading and the table of `rows` (not empty) over columns `first`…`last`; the sheet is counted if one stays. */
-  #addBlocks(rows: readonly Row[], first: number, last: number): void {
+  /**
+   * The heading, the table of `rows` over columns `first`…`last` and the drawing text held, after it unless the sheet
+   * was cut (it would follow rows that were lost); nothing when there is neither. The sheet is counted if a block
+   * stays.
+   */
+  #addBlocks(rows: readonly Row[], first: number, last: number, drawings: readonly Drawing[]): void {
+    if (rows.length === 0 && drawings.length === 0) return
     const out = this.#out
-    const { name, number, hidden } = this.#sheet
+    const m = out.mark()
+    this.#addHeading()
+    const afterHeading = out.mark()
+    let added: AddResult = rows.length > 0 ? out.addTable(this.#table(rows, first, last)) : 'empty'
+    if (this.#cut === undefined)
+      for (const { kind, text } of drawings) {
+        if (added === 'stopped') break
+        added = out.add(this.#drawingBlock(kind, text))
+      }
+    // XLSX-37: a heading does not stay without a block after it. XLSX-10: a sheet counts once a block of it stays.
+    if (!out.hasBlocksSince(afterHeading)) out.rollback(m)
+    else {
+      this.#counted = true
+      out.countUnit()
+    }
+    if (added === 'stopped') throw new StopReading()
+  }
+
+  /**
+   * The table of `rows` (not empty) over columns `first`…`last`, without the hidden columns when they are left out (the
+   * held runs then hold none, so the columns of a run are consecutive in the table). With include.hidden on it lists
+   * the hidden rows and columns it has, the lists empty when there is none (XLSX-25).
+   */
+  #table(rows: readonly Row[], first: number, last: number): TableInput {
     const width = this.#width(first, last)
     const cells: Cell[][] = []
     const display: string[][] = []
     const rowNumbers: number[] = []
-    for (const { row, runs } of rows) {
+    const hiddenRows: number[] = []
+    for (const { row, hidden: rowHidden, runs } of rows) {
       const line = new Array<Cell>(width).fill(null)
       const texts = new Array<string>(width).fill('')
       for (const run of runs)
-        for (let j = run.column - first, end = j + run.count; j < end; j++) {
+        for (let j = this.#width(first, run.column - 1), end = j + run.count; j < end; j++) {
           line[j] = run.value
           texts[j] = run.display
         }
       cells.push(line)
       display.push(texts)
       rowNumbers.push(row)
+      if (rowHidden) hiddenRows.push(row)
     }
-    const columnNumbers = Array.from({ length: width }, (_, j) => first + j)
-
-    const sheet = this.#sheetName
-    const m = out.mark()
-    if (this.#path.length > 0) {
-      const source = { format: 'xlsx', sheet, sheetNumber: number, hidden, part: 'sheet-name' } as const
-      if (out.add({ kind: 'heading', level: 1, text: name, path: [], source }) === 'stopped') throw new StopReading()
-    }
-    const afterHeading = out.mark()
-    const added = out.addTable({
+    const columnNumbers: number[] = []
+    for (let c = first; c <= last; c++) if (!this.#exclude || !this.#hidden(c)) columnNumbers.push(c)
+    const { number, hidden } = this.#sheet
+    return {
       rows: cells,
       display,
       path: this.#path.slice(),
       source: {
         format: 'xlsx',
-        sheet,
+        sheet: this.#sheetName,
         sheetNumber: number,
         hidden,
         part: 'table',
@@ -395,12 +551,131 @@ export class SheetBuilder {
       },
       rowNumbers,
       columnNumbers,
+      ...(this.#exclude ? {} : { hiddenRows, hiddenColumns: columnNumbers.filter((c) => this.#hidden(c)) }),
       rawStrings: true,
-    })
-    // XLSX-37: a heading does not stay without its table. XLSX-10: a sheet counts once a block of it stays.
-    if (!out.hasBlocksSince(afterHeading)) out.rollback(m)
-    else out.countUnit()
-    if (added === 'stopped') throw new StopReading()
+    }
+  }
+
+  /** Adds the sheet-name heading, none for a blank name; throws StopReading when it does not fit. */
+  #addHeading(): void {
+    if (this.#path.length === 0) return
+    const { name, number, hidden } = this.#sheet
+    const source = { format: 'xlsx', sheet: this.#sheetName, sheetNumber: number, hidden, part: 'sheet-name' } as const
+    if (this.#out.add({ kind: 'heading', level: 1, text: name, path: [], source }) === 'stopped')
+      throw new StopReading()
+  }
+
+  /** A drawing block of the sheet (see drawing), with its own path and source. */
+  #drawingBlock(kind: ParaKind, text: string): TextBlock {
+    const { number, hidden } = this.#sheet
+    const source = { format: 'xlsx', sheet: this.#sheetName, sheetNumber: number, hidden, part: 'drawing' } as const
+    const path = this.#path.slice()
+    return kind.kind === 'list-item'
+      ? { kind: 'list-item', level: kind.level, ordered: kind.ordered, text, path, source }
+      : { kind: 'paragraph', text, path, source }
+  }
+
+  /**
+   * Holds `n` cells from (row, column), `value` and `display` detached, unless they break the bound on what is held
+   * (see the class): then the sheet is cut and false is returned. `hidden`: the row is hidden (include.hidden on).
+   */
+  #hold(row: number, column: number, n: number, value: Cell, display: string, hidden: boolean): boolean {
+    const rows = this.#rows
+    const current = rows.at(-1)
+    const fresh = current === undefined || row > current.row
+    if (fresh) {
+      const limit = this.#rowLimit()
+      if (limit !== undefined) return this.#cutAt(limit, false)
+    }
+    const end = column + n - 1
+    const first = Math.min(this.#first, column)
+    const last = Math.max(this.#last, end)
+    // The rows held before this one, at the new width (XLSX-20).
+    const before = fresh ? rows.length : rows.length - 1
+    if ((first < this.#first || last > this.#last) && before * this.#width(first, last) > this.#maxCells)
+      return this.#cutAt('maxCells', !fresh)
+    const chars = display.length * n
+    const rowChars = (fresh ? 0 : this.#rowChars) + chars
+    if (rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
+
+    const run: Run = { column, count: n, value, display }
+    if (fresh) {
+      rows.push({ row, hidden, runs: [run] })
+      this.#shared = false
+    } else {
+      if (this.#shared) {
+        current.runs = current.runs.slice()
+        this.#shared = false
+      }
+      current.runs.push(run)
+    }
+    this.#first = first
+    this.#last = last
+    this.#rowChars = rowChars
+    this.#heldChars += chars
+    return true
+  }
+
+  /** Whether no more cells of the sheet are taken (see cells): cut, ended, output stopped, or an excluded hidden sheet
+   *  already counted. */
+  #closed(): boolean {
+    return this.#cut !== undefined || this.#ended || this.#out.stopped || (this.#excludedSheet && this.#found)
+  }
+
+  /** A filled cell or drawing text was read: a hidden sheet is counted, once (spec §8.6). */
+  #see(): void {
+    if (this.#found) return
+    this.#found = true
+    if (this.#sheet.hidden) this.#out.countHidden('sheets')
+  }
+
+  /** Fixes the hidden columns, once (see hideColumns): the difference array becomes the prefix counts of #columns. */
+  #fix(): void {
+    if (this.#fixed) return
+    this.#fixed = true
+    const p = this.#diff
+    if (p === undefined) return
+    this.#diff = undefined
+    for (let c = 1, depth = 0, shown = 0; c <= MAX_COLUMNS; c++) {
+      depth += p[c] as number
+      if (depth === 0) shown++
+      p[c] = shown
+    }
+    this.#columns = p
+  }
+
+  /** How many of columns `first`…`last` (within 1…MAX_COLUMNS, first ≥ 1) are not hidden. */
+  #shown(first: number, last: number): number {
+    const p = this.#columns
+    return p === undefined ? last - first + 1 : (p[last] as number) - (p[first - 1] as number)
+  }
+
+  /** Whether `column` is a hidden column of the sheet (false for anything that is not a column of it). */
+  #hidden(column: number): boolean {
+    const p = this.#columns
+    return (
+      p !== undefined && Number.isInteger(column) && column >= 1 && column <= MAX_COLUMNS && p[column] === p[column - 1]
+    )
+  }
+
+  /**
+   * Counts the hidden columns of `first`…`last` not counted yet (spec §8.6), each once. Their next pointers skip the
+   * columns counted or not hidden, and find halves the paths it follows, so a run costs amortized logarithmic time at
+   * worst, not time in proportion to the columns it covers.
+   */
+  #countColumns(first: number, last: number): void {
+    let next = this.#uncounted
+    if (next === undefined) {
+      const p = this.#columns as Int32Array
+      next = new Int32Array(MAX_COLUMNS + 2)
+      for (let c = 0; c <= MAX_COLUMNS; c++) next[c] = c > 0 && p[c] === p[c - 1] ? c : c + 1
+      next[MAX_COLUMNS + 1] = MAX_COLUMNS + 1
+      this.#uncounted = next
+    }
+    for (let c = find(next, first); c <= last; c = find(next, c + 1)) {
+      next[c] = c + 1
+      this.#columnsHidden++
+    }
   }
 
   /** The limit at which a new row would cut the sheet (see the class), checked before its first filled cell. */
@@ -411,9 +686,9 @@ export class SheetBuilder {
     return undefined
   }
 
-  /** The output width of columns `first`…`last`. */
+  /** The output width of columns `first`…`last`: without the hidden columns when they are left out. */
   #width(first: number, last: number): number {
-    return last - first + 1
+    return this.#exclude ? this.#shown(first, last) : last - first + 1
   }
 
   /** Cuts the sheet at `limit`; `half`: within its last held row. */
@@ -452,7 +727,11 @@ function filledColumns(runs: readonly Run[]): Int32Array {
   return next
 }
 
-/** The first filled column at or after `c` (or the index past the row); halves the paths it follows. */
+/**
+ * The first index at or after `c` that points to itself in `next`; halves the paths it follows. In the next-filled
+ * pointers of a row (filledColumns) that is the first filled column or the index past the row; in the hidden columns
+ * not counted (SheetBuilder.#countColumns), the first of them or MAX_COLUMNS + 1.
+ */
 function find(next: Int32Array, c: number): number {
   while (next[c] !== c) {
     const after = next[next[c] as number] as number

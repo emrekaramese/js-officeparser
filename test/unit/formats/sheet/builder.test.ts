@@ -1,6 +1,6 @@
 import { DocError } from '../../../../src/api/errors.ts'
 import { resolveOptions } from '../../../../src/api/options.ts'
-import type { Block, Cell, ExtractOptions, TableBlock } from '../../../../src/api/types.ts'
+import type { Block, Cell, ExtractOptions, ExtractSuccess, TableBlock } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { SheetBuilder, type SheetInfo } from '../../../../src/formats/sheet/builder.ts'
 
@@ -641,17 +641,27 @@ describe('merge: rules the tests above leave open', () => {
     expect(twoByTwo([1, 2, 2, 2], [1, 1, 1, 2])).toEqual([['a'], ['c']])
   })
 
-  it('keeps the hidden flag and the shared runs of the rows it does not change', () => {
-    const { out, sb } = setup()
-    sb.cells(1, 1, 3, 'r', 'r')
-    sb.repeatRow(1, 3)
-    sb.merge(2, 2, 3, 3)
+  it('keeps the hidden flag of the rows it changes, and the shared runs of the rows it does not', () => {
+    // Row 1 is not hidden; row 2 is, and so are rows 3–5 that repeat it. The merges change rows 1, 3 and 4.
+    const { out, sb } = setup({ include: { hidden: true } })
+    sb.cells(1, 1, 3, 'v', 'v')
+    sb.hideRow(2)
+    sb.cells(2, 1, 3, 'r', 'r')
+    sb.repeatRow(2, 3)
+    sb.merge(1, 2, 1, 3)
+    sb.merge(3, 2, 4, 3)
     sb.end()
-    expect(tableOf(out.finish({}))?.rows).toEqual([
-      ['r', 'r', 'r'],
-      ['r', 'r', null],
-      ['r', null, null],
-      ['r', 'r', 'r'],
+    const t = tableOf(out.finish({}))
+    expect([t?.rows, t?.rowNumbers, t?.hiddenRows]).toEqual([
+      [
+        ['v', 'v', null],
+        ['r', 'r', 'r'],
+        ['r', 'r', null],
+        ['r', null, null],
+        ['r', 'r', 'r'],
+      ],
+      [1, 2, 3, 4, 5],
+      [2, 3, 4, 5],
     ])
   })
 
@@ -770,5 +780,554 @@ describe('merge: rules the tests above leave open', () => {
     sb.merge(1, 1, 1, 2)
     sb.end()
     expect(tableOf(out.finish({}))?.rows).toEqual([['a', 'b']])
+  })
+})
+
+describe('hidden content (XLSX-25, -36)', () => {
+  const HIDDEN: SheetInfo = { name: 'Gizli', number: 1, hidden: true }
+  const fill = (sb: SheetBuilder) => {
+    sb.hideColumns(2, 2)
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 2, 'x')
+    put(sb, 1, 3, 'c')
+    put(sb, 2, 2, 'y')
+    sb.hideRow(3)
+    put(sb, 3, 1, 'gizli')
+    put(sb, 3, 3, 'g2')
+    sb.hideRow(4)
+    put(sb, 5, 1, 'son')
+  }
+  const counts = (r: { hidden: { sheets: number; rows: number; columns: number } }) => [
+    r.hidden.sheets,
+    r.hidden.rows,
+    r.hidden.columns,
+  ]
+
+  it('leaves hidden rows and columns out by default and counts them once each', () => {
+    const { out, sb } = setup()
+    fill(sb)
+    sb.end()
+    const r = out.finish({})
+    const t = tableOf(r)
+    expect([
+      t?.rows,
+      t?.rowNumbers,
+      t?.columnNumbers,
+      t?.source,
+      'hiddenRows' in (t ?? {}),
+      'hiddenColumns' in (t ?? {}),
+    ]).toEqual([
+      [
+        ['a', 'c'],
+        ['son', null],
+      ],
+      [1, 5],
+      [1, 3],
+      src(SALES, 'table', [1, 5, 1, 3]),
+      false,
+      false,
+    ])
+    expect([counts(r), r.hidden.found, r.hidden.included]).toEqual([[0, 1, 1], true, false])
+  })
+  it('with include.hidden adds them and lists them; the counts are the same', () => {
+    const { out, sb } = setup({ include: { hidden: true } })
+    fill(sb)
+    sb.end()
+    const r = out.finish({})
+    const t = tableOf(r)
+    expect([t?.rows, t?.rowNumbers, t?.columnNumbers, t?.hiddenRows, t?.hiddenColumns]).toEqual([
+      [
+        ['a', 'x', 'c'],
+        [null, 'y', null],
+        ['gizli', null, 'g2'],
+        ['son', null, null],
+      ],
+      [1, 2, 3, 5],
+      [1, 2, 3],
+      [3],
+      [2],
+    ])
+    expect([counts(r), r.hidden.included]).toEqual([[0, 1, 1], true])
+  })
+  it('with include.hidden a table without hidden rows or columns has empty lists', () => {
+    const { out, sb } = setup({ include: { hidden: true } })
+    put(sb, 1, 1, 'a')
+    sb.end()
+    const t = tableOf(out.finish({}))
+    expect([t?.hiddenRows, t?.hiddenColumns]).toEqual([[], []])
+  })
+  it('an excluded hidden sheet stops at its first filled cell, adds nothing and is counted once', () => {
+    const { out, sb } = setup({}, HIDDEN)
+    sb.hideRow(1)
+    expect([put(sb, 1, 1, null), put(sb, 1, 2, 'x'), put(sb, 2, 1, 'y')]).toEqual([true, false, false])
+    sb.formulaResultMissing('xl/worksheets/sheet1.xml')
+    sb.drawing({ kind: 'paragraph' }, 'not')
+    sb.end()
+    const r = out.finish({})
+    expect([r.blocks, r.status, counts(r), r.hidden.found, r.warnings]).toEqual([[], 'empty', [1, 0, 0], true, []])
+  })
+  it('an included hidden sheet marks its blocks hidden and counts nothing inside it', () => {
+    const { out, sb } = setup({ include: { hidden: true } }, HIDDEN)
+    sb.hideRow(2)
+    put(sb, 1, 1, 'a')
+    put(sb, 2, 1, 'b')
+    sb.end()
+    const r = out.finish({})
+    expect(r.blocks.map((b) => [b.kind, b.source.format === 'xlsx' && b.source.hidden])).toEqual([
+      ['heading', true],
+      ['table', true],
+    ])
+    expect([tableOf(r)?.hiddenRows, counts(r)]).toEqual([[2], [1, 0, 0]])
+  })
+  it('an excluded hidden sheet with only drawing text is counted by it', () => {
+    const { out, sb } = setup({}, HIDDEN)
+    sb.end()
+    sb.drawing({ kind: 'paragraph' }, '  ')
+    sb.drawing({ kind: 'paragraph' }, 'metin')
+    sb.drawing({ kind: 'paragraph' }, 'daha')
+    expect(counts(out.finish({}))).toEqual([1, 0, 0])
+  })
+  it('excludes() tells the reader which cells are left out', () => {
+    const a = setup()
+    a.sb.hideColumns(2, 3)
+    a.sb.hideRow(5)
+    expect([a.sb.excludes(5, 1), a.sb.excludes(6, 1), a.sb.excludes(6, 2), a.sb.excludes(6, 4)]).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+    const b = setup({ include: { hidden: true } })
+    b.sb.hideColumns(2, 3)
+    b.sb.hideRow(5)
+    expect([b.sb.excludes(5, 1), b.sb.excludes(6, 2)]).toEqual([false, false])
+    expect([
+      setup({}, HIDDEN).sb.excludes(1, 1),
+      setup({ include: { hidden: true } }, HIDDEN).sb.excludes(1, 1),
+    ]).toEqual([true, false])
+  })
+  it('hideColumns after the first cell or excludes call is ignored', () => {
+    const { sb } = setup()
+    sb.hideColumns(2, 2)
+    expect(sb.excludes(1, 3)).toBe(false)
+    sb.hideColumns(3, 3)
+    expect([sb.excludes(1, 2), sb.excludes(1, 3)]).toEqual([true, false])
+  })
+  it('counts the hidden rows and columns read before the output stopped; hidden.complete is false', () => {
+    // 'Satış' (5 characters) fits, the table after it does not: end() rolls the heading back, the counts stay.
+    const { out, sb } = setup({ limits: { maxOutputChars: 5 } })
+    sb.hideColumns(2, 2)
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 2, 'x')
+    sb.hideRow(2)
+    put(sb, 2, 1, 'gizli')
+    expect(put(sb, 3, 1, 'b'.repeat(10))).toBe(false)
+    expect(() => sb.end()).toThrow(StopReading)
+    const r = out.finish({})
+    expect([r.blocks, r.status, counts(r), r.hidden.found, r.hidden.complete]).toEqual([
+      [],
+      'partial',
+      [0, 1, 1],
+      true,
+      false,
+    ])
+  })
+})
+
+describe('formula results and drawing text (XLSX-12, -16)', () => {
+  const FORMULA_MESSAGE = 'Formulas without a cached result are left empty; formulas are not evaluated'
+  it('gives one FORMULA_RESULT_MISSING warning per sheet with the count, even when the sheet adds nothing', () => {
+    const { out, sb } = setup()
+    for (let i = 0; i < 3; i++) sb.formulaResultMissing('xl/worksheets/sheet2.xml')
+    sb.end()
+    const r = out.finish({})
+    expect([r.blocks, r.status, r.warnings]).toEqual([
+      [],
+      'empty',
+      [{ code: 'FORMULA_RESULT_MISSING', message: FORMULA_MESSAGE, part: 'xl/worksheets/sheet2.xml', count: 3 }],
+    ])
+  })
+  it('adds drawing text after the table, as paragraphs and list items', () => {
+    const { out, sb } = setup()
+    put(sb, 1, 1, 'x')
+    sb.drawing({ kind: 'paragraph' }, 'önce')
+    sb.end()
+    sb.drawing({ kind: 'list-item', level: 1, ordered: true }, 'Madde')
+    sb.drawing({ kind: 'heading', level: 2 }, 'Başlık gibi')
+    const r = out.finish({})
+    expect(r.blocks.slice(2)).toEqual([
+      { kind: 'paragraph', text: 'önce', path: ['Satış'], source: src(SALES, 'drawing') },
+      { kind: 'list-item', level: 1, ordered: true, text: 'Madde', path: ['Satış'], source: src(SALES, 'drawing') },
+      { kind: 'paragraph', text: 'Başlık gibi', path: ['Satış'], source: src(SALES, 'drawing') },
+    ])
+    expect(r.stats.sheets).toBe(1)
+  })
+  it('drawing text of an empty sheet gets the heading and counts the sheet', () => {
+    const { out, sb } = setup()
+    sb.end()
+    sb.drawing({ kind: 'paragraph' }, '   ')
+    sb.drawing({ kind: 'paragraph' }, 'Not')
+    const r = out.finish({})
+    expect([r.blocks, r.stats.sheets]).toEqual([
+      [heading(), { kind: 'paragraph', text: 'Not', path: ['Satış'], source: src(SALES, 'drawing') }],
+      1,
+    ])
+  })
+  it('drawing blocks carry the capped source.sheet too', () => {
+    const { out, sb } = setup({}, { name: 'n'.repeat(100_000), number: 1, hidden: false })
+    sb.end()
+    for (let i = 0; i < 3; i++) sb.drawing({ kind: 'paragraph' }, 'p')
+    const r = out.finish({})
+    expect(r.blocks.map((b) => [b.kind, b.source.format === 'xlsx' && b.source.sheet.length])).toEqual([
+      ['heading', 200],
+      ['paragraph', 200],
+      ['paragraph', 200],
+      ['paragraph', 200],
+    ])
+  })
+  it('throws StopReading when drawing text does not fit', () => {
+    const { out, sb } = setup({ limits: { maxBlocks: 2 } })
+    put(sb, 1, 1, 'x')
+    sb.end()
+    expect(() => sb.drawing({ kind: 'paragraph' }, 'fazla')).toThrow(StopReading)
+    expect(out.finish({}).warnings.map((w) => w.limit)).toEqual(['maxBlocks'])
+  })
+})
+
+describe('hidden content and drawing text: rules the tests above leave open', () => {
+  const HIDDEN: SheetInfo = { name: 'Gizli', number: 1, hidden: true }
+  const counts = (r: { hidden: { sheets: number; rows: number; columns: number } }) => [
+    r.hidden.sheets,
+    r.hidden.rows,
+    r.hidden.columns,
+  ]
+  /** The result of `read` without and with include.hidden. */
+  const both = (read: (sb: SheetBuilder) => void) => {
+    const result = (opts: ExtractOptions) => {
+      const { out, sb } = setup(opts)
+      read(sb)
+      sb.end()
+      return out.finish({})
+    }
+    return [result({}), result({ include: { hidden: true } })] as const
+  }
+
+  it('a filled cell left out still sets where the next cell must come, as with include.hidden', () => {
+    const [excluded, included] = both((sb) => {
+      sb.hideColumns(3, 3)
+      put(sb, 1, 1, 'a')
+      put(sb, 1, 3, 'h')
+      // Before the hidden cell (1, 3), then a row before the hidden row 2: both dropped.
+      put(sb, 1, 2, 'late')
+      sb.hideRow(2)
+      put(sb, 2, 1, 'g')
+      put(sb, 1, 4, 'back')
+      put(sb, 3, 2, 'b')
+    }).map(tableOf)
+    expect([excluded?.rows, excluded?.rowNumbers, excluded?.columnNumbers]).toEqual([
+      [
+        ['a', null],
+        [null, 'b'],
+      ],
+      [1, 3],
+      [1, 2],
+    ])
+    expect([included?.rows, included?.rowNumbers]).toEqual([
+      [
+        ['a', null, 'h'],
+        ['g', null, null],
+        [null, 'b', null],
+      ],
+      [1, 2, 3],
+    ])
+  })
+
+  it('a row is hidden as its first filled cell finds it, for all its cells, whatever hideRow says later', () => {
+    const read = (sb: SheetBuilder) => {
+      sb.hideRow(1)
+      put(sb, 1, 1, 'h')
+      // Row 2 is hidden from now on, but row 1 is still read: its cell stays hidden.
+      sb.hideRow(2)
+      put(sb, 1, 3, 'g')
+      put(sb, 3, 1, 'v')
+      // Too late for row 4, whose first filled cell found it shown.
+      put(sb, 4, 1, 'w')
+      sb.hideRow(4)
+      put(sb, 4, 2, 'x')
+    }
+    const [excluded, included] = both(read)
+    const e = tableOf(excluded)
+    const i = tableOf(included)
+    expect([e?.rows, e?.rowNumbers]).toEqual([
+      [
+        ['v', null],
+        ['w', 'x'],
+      ],
+      [3, 4],
+    ])
+    expect([i?.rows, i?.rowNumbers, i?.hiddenRows]).toEqual([
+      [
+        ['h', null, 'g'],
+        ['v', null, null],
+        ['w', 'x', null],
+      ],
+      [1, 3, 4],
+      [1],
+    ])
+    expect([counts(excluded), counts(included)]).toEqual([
+      [0, 1, 0],
+      [0, 1, 0],
+    ])
+    const { sb } = setup()
+    sb.hideRow(1)
+    put(sb, 1, 1, 'h')
+    sb.hideRow(2)
+    expect([sb.excludes(1, 5), sb.excludes(2, 1), sb.excludes(3, 1)]).toEqual([true, true, false])
+  })
+
+  it('a run across hidden columns keeps only its parts between them by default; each hidden column counts once', () => {
+    const [excluded, included] = both((sb) => {
+      sb.hideColumns(2, 2)
+      sb.hideColumns(4, 5)
+      sb.cells(1, 1, 7, 'r', 'r')
+      // Columns 2–5: only column 3 is shown. Columns 4–5: none is.
+      sb.cells(2, 2, 4, 's', 's')
+      sb.cells(3, 4, 2, 'h', 'h')
+      sb.hideRow(4)
+      sb.cells(4, 1, 7, 'g', 'g')
+    })
+    const e = tableOf(excluded)
+    const i = tableOf(included)
+    expect([e?.rows, e?.rowNumbers, e?.columnNumbers, excluded.text]).toEqual([
+      [
+        ['r', 'r', 'r', 'r'],
+        [null, 's', null, null],
+      ],
+      [1, 2],
+      [1, 3, 6, 7],
+      'Satış\n\nr | r | r | r\n | s',
+    ])
+    expect([i?.rowNumbers, i?.columnNumbers, i?.hiddenRows, i?.hiddenColumns, i?.rows[2]]).toEqual([
+      [1, 2, 3, 4],
+      [1, 2, 3, 4, 5, 6, 7],
+      [4],
+      [2, 4, 5],
+      [null, null, null, 'h', 'h', null, null],
+    ])
+    expect([counts(excluded), counts(included)]).toEqual([
+      [0, 1, 3],
+      [0, 1, 3],
+    ])
+  })
+
+  it('hidden ranges, lookups and runs over hidden columns take the same time however many columns they cover', () => {
+    // 300,000 full-width <col hidden="1"> elements must not cost 300,000 × 16,384 (Task 14), nor a lookup or a run per
+    // cell as many. The baseline: the same calls over one column.
+    const timed = (width: number) => {
+      const { out, sb } = setup()
+      const started = performance.now()
+      for (let k = 0; k < 30_000; k++) sb.hideColumns(1, width)
+      for (let row = 1; row <= 30_000; row++) sb.excludes(row, width)
+      for (let row = 1; row <= 30_000; row++) sb.cells(row, 1, width, 'x', 'x')
+      sb.end()
+      const ms = performance.now() - started
+      expect(counts(out.finish({}))).toEqual([0, 0, width])
+      return ms
+    }
+    // Compiles both paths first.
+    timed(1)
+    timed(16384)
+    const baseline = timed(1)
+    expect(timed(16384)).toBeLessThan(5 * baseline + 50)
+  })
+
+  it('rows that repeat a hidden row are hidden: left out by default, listed with include.hidden, each counted', () => {
+    const [excluded, included] = both((sb) => {
+      put(sb, 1, 1, 'v')
+      sb.hideRow(2)
+      put(sb, 2, 1, 'h')
+      sb.repeatRow(2, 3)
+      // Within the repeated rows: dropped. The last repeated row is hidden too, and already counted.
+      put(sb, 4, 2, 'back')
+      put(sb, 5, 2, 'late')
+      put(sb, 6, 1, 'w')
+    })
+    const i = tableOf(included)
+    expect([tableOf(excluded)?.rows, tableOf(excluded)?.rowNumbers]).toEqual([
+      [['v'], ['w']],
+      [1, 6],
+    ])
+    expect([i?.rowNumbers, i?.hiddenRows, i?.rows[4]]).toEqual([
+      [1, 2, 3, 4, 5, 6],
+      [2, 3, 4, 5],
+      ['h', 'late'],
+    ])
+    expect([counts(excluded), counts(included)]).toEqual([
+      [0, 4, 0],
+      [0, 4, 0],
+    ])
+  })
+
+  it('hideRow keeps the last row given in ascending order; hideColumns clips and swaps; others are ignored', () => {
+    const { sb } = setup()
+    sb.hideRow(5)
+    sb.hideRow(3)
+    sb.hideRow(7.5)
+    sb.hideRow(1_048_577)
+    sb.hideColumns(5, 3)
+    sb.hideColumns(-2, 1)
+    sb.hideColumns(16_380, 20_000)
+    sb.hideColumns(20_000, 30_000)
+    sb.hideColumns(7, 7.5)
+    sb.hideColumns(Number.NaN, 8)
+    expect([3, 5, 7].map((row) => sb.excludes(row, 6))).toEqual([false, true, false])
+    expect([1, 2, 3, 5, 6, 7, 8, 16_379, 16_380, 16_384].map((column) => sb.excludes(1, column))).toEqual([
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ])
+    // Not a row or a column of the sheet: not hidden, row 0 included before any hideRow.
+    const none = setup().sb
+    put(none, 1, 1, 'a')
+    expect([none.excludes(0, 1), sb.excludes(1, 0), sb.excludes(1, 2.5), sb.excludes(1, 16_385)]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ])
+  })
+
+  it('repeatRow repeats only the last row read with a filled cell, never row 0', () => {
+    const { out, sb } = setup()
+    sb.hideColumns(1, 1)
+    expect([sb.repeatRow(0, 5), put(sb, 2, 1, 'h'), sb.repeatRow(1, 5), put(sb, 3, 2, 'a')]).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ])
+    sb.end()
+    expect(tableOf(out.finish({}))?.rowNumbers).toEqual([3])
+  })
+
+  it('hidden rows and columns are counted by end(): a sheet whose reading fails before it counts none', () => {
+    const { out, sb } = setup()
+    sb.hideColumns(2, 2)
+    sb.hideRow(1)
+    put(sb, 1, 2, 'x')
+    expect(counts(out.finish({}))).toEqual([0, 0, 0])
+    sb.end()
+    expect(counts(out.finish({}))).toEqual([0, 1, 1])
+  })
+
+  it('the formula warning names the first part given and counts the formulas end() has seen', () => {
+    const { out, sb } = setup()
+    sb.formulaResultMissing('xl/worksheets/sheet1.xml')
+    sb.formulaResultMissing('xl/worksheets/other.xml')
+    sb.end()
+    sb.formulaResultMissing('xl/worksheets/sheet1.xml')
+    expect(out.finish({}).warnings.map((w) => [w.part, w.count])).toEqual([['xl/worksheets/sheet1.xml', 2]])
+  })
+
+  it('drawing text given before end() is held while it fits; end() stops the output where holding stopped', () => {
+    const blank: SheetInfo = { name: '', number: 1, hidden: false }
+    // 'aaaa' is held (4 of 10 characters); with 'bbbbbbb' the text held would be 11, so holding stops, 'c' included.
+    const a = setup({ limits: { maxOutputChars: 10 } }, blank)
+    for (const text of ['aaaa', 'bbbbbbb', 'c']) a.sb.drawing({ kind: 'paragraph' }, text)
+    expect(() => a.sb.end()).toThrow(StopReading)
+    const ra = a.out.finish({})
+    expect([ra.text, ra.status, ra.stats.sheets, ra.warnings.map((w) => w.limit)]).toEqual([
+      'aaaa',
+      'partial',
+      1,
+      ['maxOutputChars'],
+    ])
+    // At most maxBlocks texts are held.
+    const b = setup({ limits: { maxBlocks: 2 } }, blank)
+    for (const text of ['a', 'b', 'c']) b.sb.drawing({ kind: 'paragraph' }, text)
+    expect(() => b.sb.end()).toThrow(StopReading)
+    const rb = b.out.finish({})
+    expect([rb.text, rb.warnings.map((w) => w.limit)]).toEqual(['a\n\nb', ['maxBlocks']])
+  })
+
+  it('drawing text does not follow the table of a sheet that was cut', () => {
+    // As in 'a held sheet that merges make fit…': the table fits, but rows were lost.
+    const { out, sb } = setup({ limits: { maxCells: 4 } })
+    sb.drawing({ kind: 'paragraph' }, 'önce')
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 2, 'b')
+    put(sb, 2, 1, 'c')
+    put(sb, 2, 2, 'd')
+    put(sb, 3, 1, 'e')
+    put(sb, 3, 2, 'f')
+    expect(put(sb, 4, 1, 'g')).toBe(false)
+    sb.drawing({ kind: 'paragraph' }, 'sonra')
+    sb.merge(2, 1, 3, 2)
+    expect(() => sb.end()).toThrow(StopReading)
+    const r = out.finish({})
+    expect([r.blocks.map((b) => b.kind), r.warnings.map((w) => w.limit)]).toEqual([['heading', 'table'], ['maxCells']])
+  })
+
+  it('an included hidden sheet is counted by its first drawing text; its drawing blocks are hidden', () => {
+    const { out, sb } = setup({ include: { hidden: true } }, HIDDEN)
+    sb.drawing({ kind: 'paragraph' }, 'önce')
+    sb.end()
+    sb.drawing({ kind: 'paragraph' }, 'sonra')
+    const r = out.finish({})
+    expect([
+      r.blocks.map((b) => [b.kind, b.text, b.source.format === 'xlsx' && b.source.hidden]),
+      counts(r),
+      r.stats.sheets,
+    ]).toEqual([
+      [
+        ['heading', 'Gizli', true],
+        ['paragraph', 'önce', true],
+        ['paragraph', 'sonra', true],
+      ],
+      [1, 0, 0],
+      1,
+    ])
+  })
+
+  it('a hidden sheet counted by its drawing text stays counted when the text does not fit', () => {
+    // 'Gizli' (5 characters) fits maxOutputChars 6, 'metin' after it does not: the heading is rolled back.
+    const { out, sb } = setup({ include: { hidden: true }, limits: { maxOutputChars: 6 } }, HIDDEN)
+    sb.end()
+    expect(() => sb.drawing({ kind: 'paragraph' }, 'metin')).toThrow(StopReading)
+    const r = out.finish({})
+    expect([r.blocks, r.status, counts(r), r.stats.sheets]).toEqual([[], 'partial', [1, 0, 0], 0])
+  })
+
+  it('a hidden sheet counts neither its hidden rows nor its hidden columns, and lists them when included', () => {
+    const [excluded, included] = [{}, { include: { hidden: true } }].map((opts) => {
+      const { out, sb } = setup(opts, HIDDEN)
+      sb.hideColumns(2, 2)
+      sb.hideRow(1)
+      put(sb, 1, 1, 'a')
+      put(sb, 1, 2, 'b')
+      sb.end()
+      return out.finish({})
+    }) as [ExtractSuccess, ExtractSuccess]
+    expect([
+      counts(excluded),
+      counts(included),
+      tableOf(included)?.hiddenRows,
+      tableOf(included)?.hiddenColumns,
+    ]).toEqual([[1, 0, 0], [1, 0, 0], [1], [2]])
+  })
+
+  it('an excluded hidden sheet counted by drawing text takes no cell', () => {
+    const { out, sb } = setup({}, HIDDEN)
+    sb.drawing({ kind: 'paragraph' }, 'metin')
+    expect([put(sb, 1, 1, null), sb.excludes(1, 1)]).toEqual([false, true])
+    sb.end()
+    expect(counts(out.finish({}))).toEqual([1, 0, 0])
   })
 })
