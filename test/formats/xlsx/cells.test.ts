@@ -263,6 +263,23 @@ it('warns once per sheet on rich-value cells and still writes their cached value
   ])
 })
 
+it('a worksheet that fails after its rich-value and formula cells gives PART_SKIPPED and no other warning', async () => {
+  // Rows 1 and 2 end before the part breaks off: their counts are given only once the part is parsed.
+  const xml =
+    `<worksheet xmlns="${NS}"><sheetData><row r="1"><c r="A1" vm="1"><v>1</v></c><c r="B1"><f>X()</f></c></row>` +
+    '<row r="2"><c r="A2" vm="2" t="e"><v>#VALUE!</v></c></row><row r="3"><c'
+  const r = await book({
+    sheets: [
+      { name: 'S', xml },
+      { name: 'T', rows: [['t']] },
+    ],
+  })
+  expect([r.text, r.warnings.map((w) => [w.code, w.part])]).toEqual([
+    'T\n\nt',
+    [['PART_SKIPPED', 'xl/worksheets/sheet1.xml']],
+  ])
+})
+
 it('keeps emoji ZWJ sequences, ZWNJ, right-to-left and CJK text exactly (Review Focus 5)', async () => {
   const ZWJ = String.fromCharCode(0x200d)
   const ZWNJ = String.fromCharCode(0x200c)

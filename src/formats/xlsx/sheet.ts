@@ -161,11 +161,13 @@ export interface CellCtx {
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
  * (rich value: a picture in the cell, IMAGE(), a linked data type) gives an UNSUPPORTED_CONTENT warning of kind
  * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. Neither is
- * counted for a cell that sb.excludes leaves out. Both are counted per row and given when the row ends, so that a row
- * cut in its middle (its cell refused, the row dropped whole) gives neither, nor do the cells after the cut. A row the
- * builder holds whole and leaves out later still gives them: the one row held past maxCells that the table drops once
- * the next row's first filled cell cuts the sheet, and the rows end() drops; the sheet is then partial, with
- * OUTPUT_TRUNCATED.
+ * counted for a cell that sb.excludes leaves out. Both are counted per row and committed when the row ends, so that a
+ * row cut in its middle (its cell refused, the row dropped whole) gives neither, nor do the cells after the cut. A row
+ * the builder holds whole and leaves out later still gives them: the one row held past maxCells that the table drops
+ * once the next row's first filled cell cuts the sheet, and the rows end() drops; the sheet is then partial, with
+ * OUTPUT_TRUNCATED. The formulas are given to the builder as their rows end (it warns in end()), and the rich-value
+ * cells of the committed rows by warnRichValues, once, after the part is parsed: a part that fails gives neither, as
+ * the rollback of its blocks keeps warnings.
  *
  * When `sb.cells` refuses a cell: once the output has stopped, reading stops (StopReading); in an excluded hidden
  * sheet (`excludedHidden`) that was its first filled cell, which counts the sheet, so reading stops too and probeFound
@@ -223,6 +225,8 @@ export class WorksheetReader implements XmlHandler {
    */
   #rowFormulas = 0
   #rowRichValues = 0
+  /** The rich-value cells of the rows committed so far: warnRichValues gives them. */
+  #richValues = 0
   /** The sheet was cut: the later cells are skipped. */
   #cut = false
   #probeFound = false
@@ -374,12 +378,22 @@ export class WorksheetReader implements XmlHandler {
     }
   }
 
-  /** Gives the warnings counted in the row just read, whose cells the builder took (see #rowFormulas). */
+  /**
+   * XLSX-13: the UNSUPPORTED_CONTENT warning of kind 'richvalue' for the rich-value cells of the rows committed (see
+   * the class), one per worksheet, with their count; none when there is none. Call once, after the part is parsed
+   * (StopReading included), before the builder's end(), so that the warnings keep the order in which the rows gave
+   * them.
+   */
+  warnRichValues(): void {
+    if (this.#richValues > 0) this.#out.warnUnsupported(this.#part, 'richvalue', this.#richValues)
+    this.#richValues = 0
+  }
+
+  /** Commits the warnings counted in the row just read, whose cells the builder took (see #rowFormulas). */
   #endRow(): void {
     const part = this.#part
     for (; this.#rowFormulas > 0; this.#rowFormulas--) this.#sb.formulaResultMissing(part)
-    if (this.#rowRichValues === 0) return
-    this.#out.warnUnsupported(part, 'richvalue', this.#rowRichValues)
+    this.#richValues += this.#rowRichValues
     this.#rowRichValues = 0
   }
 

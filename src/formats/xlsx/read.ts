@@ -190,8 +190,10 @@ class SheetLoop {
 
   /**
    * Reads the worksheet part `part` of `sheet`, numbered `number`, into a SheetBuilder: skipped with PART_SKIPPED when
-   * it cannot be read, its blocks and counts with it (see readSecondary). end() is called even when the reading stopped
-   * early (StopReading: the output stopped, or an excluded hidden sheet was counted), as it gives the hidden counts.
+   * it cannot be read, its blocks and counts with it (see readSecondary, whose rollback keeps the warnings given). So
+   * the sheet's warnings are given once the part is parsed: the rich-value warning (warnRichValues), then end(), which
+   * gives the formula warning and the hidden counts. Both follow the parse even when the reading stopped early
+   * (StopReading: the output stopped, or an excluded hidden sheet was counted).
    * Then the sheet's drawing is read, unless the worksheet was skipped or the excluded hidden sheet was counted by a
    * cell (`probeFound`). Rejects with StopReading when the output stops while the drawing is read.
    */
@@ -206,6 +208,7 @@ class SheetLoop {
       } catch (err) {
         if (!(err instanceof StopReading)) throw err
       }
+      reader.warnRichValues()
       // end() is synchronous and bounded by what is held (see SheetBuilder.end): the reading yields just before it.
       await pkg.ctx.scheduler.tick()
       sb.end()
