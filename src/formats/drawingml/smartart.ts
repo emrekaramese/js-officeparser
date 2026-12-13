@@ -57,7 +57,7 @@ export async function readSmartArt(
   probed?: Set<string>,
 ): Promise<string[]> {
   // Callers read one diagram per frame or relationship, and many may name one part: one the archive lacks is attempted
-  // each time (see claim), and nothing else in their loops yields or checks the signal.
+  // each time (see claim), and nothing else in their loops yields.
   await pkg.ctx.scheduler.tick()
   // Rels.EMPTY, where no Id is found, when the host part has no rels part or it cannot be read.
   const rels = await readRelsOrSkip(pkg, out, hostPart, AFTER_STOP)

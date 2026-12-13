@@ -69,8 +69,8 @@ export async function readSecondary(
  * The test is made on `name`, not on its key, and the two differ in one case: names that share a key may have rels
  * parts that do not, as toLowerCase maps a capital sigma by its context. `…/slideΣ` and `…/slideς` share a key, while
  * `…/_rels/slideΣ.rels` (key `…σ.rels`) and `…/_rels/slideς.rels` do not. A missing part named both ways, whose rels
- * part is in the archive under the Σ spelling only, is thus not claimed by the ς spelling, and is read when the Σ
- * spelling comes: its relationships are read whichever spelling comes first, where before the first one decided.
+ * part is in the archive under one of the two spellings only, is thus not claimed by the other spelling, and is read
+ * when that one comes: its relationships are read whichever spelling comes first, where before the first one decided.
  */
 export function claim(pkg: OpcPackage, name: string, seen: Set<string>, probed?: Set<string>): boolean {
   const key = partKey(name)
