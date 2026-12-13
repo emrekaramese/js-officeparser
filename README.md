@@ -1,6 +1,6 @@
 # js-officeparser
 
-Text extraction for Office documents: Word and PowerPoint today, Excel next, in plain JavaScript with zero dependencies.
+Text extraction for Office documents: Word, Excel and PowerPoint, in plain JavaScript with zero dependencies.
 
 [![npm](https://img.shields.io/npm/v/js-officeparser)](https://www.npmjs.com/package/js-officeparser)
 [![CI](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emrekaramese/js-officeparser/actions/workflows/ci.yml)
@@ -9,9 +9,9 @@ Text extraction for Office documents: Word and PowerPoint today, Excel next, in 
 [![node](https://img.shields.io/node/v/js-officeparser)](package.json)
 [![license](https://img.shields.io/npm/l/js-officeparser)](LICENSE)
 
-js-officeparser reads Word (DOCX) and PowerPoint (PPTX) files and returns their plain text, together with a structured
-list of headings, paragraphs, list items and tables, each with its source. It is for applications that take documents
-from users, for example to index, search or summarize them. Excel (XLSX) support is planned for 2.2.0.
+js-officeparser reads Word (DOCX), Excel (XLSX) and PowerPoint (PPTX) files and returns their plain text, together
+with a structured list of headings, paragraphs, list items and tables, each with its source. It is for applications
+that take documents from users, for example to index, search or summarize them.
 
 Independent project; not affiliated with officeparser.
 
@@ -67,6 +67,9 @@ Thank the regional leads.
 The other seven blocks are the two slide titles as headings, the subtitle and the speaker note as paragraphs, and the
 three bullets as list items. [Result shape](#result-shape) describes the result.
 
+Word documents and Excel workbooks are read with the same call. A workbook gives, for each sheet, its name as a heading,
+one table of its cells and the text of its drawing; see [Per-sheet text](#per-sheet-text).
+
 ## Why js-officeparser
 
 - **Zero runtime dependencies.** Installing it adds one package and runs no install scripts.
@@ -74,35 +77,46 @@ three bullets as list items. [Result shape](#result-shape) describes the result.
   runtimes, and its core imports no Node.js modules. [Supported environments](#supported-environments) says which of
   them are tested.
 - **Structured output.** Each block records where it came from (the slide, speaker notes or footer of a deck; the body,
-  a footnote, endnote, comment, header or footer of a Word document), and the result also holds the document metadata,
-  warnings and a summary of hidden content.
+  a footnote, endnote, comment, header or footer of a Word document; the sheet of a workbook, with the Excel row and
+  column numbers of its table), and the result also holds the document metadata, warnings and a summary of hidden
+  content.
 - **Document problems are results, not exceptions.** With `extract`, a broken, encrypted, unsupported or oversized file
   resolves to `status: 'error'` with an error code; it rejects only for a wrong argument, an input stream or Blob that
   fails to read, or an abort.
 - **Limits on every call.** By default, every call caps the input size, the number of ZIP entries, the decompressed
   bytes per part and in total, the XML nesting depth and the size of the output. For untrusted files, pass the lower
   `EDGE_LIMITS` and an `AbortSignal` timeout; see [Limits and untrusted input](#limits-and-untrusted-input).
-- **Small and typed.** At most 44 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
+- **Small and typed.** At most 54 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
   TypeScript types.
 - **A command-line tool.** `npx js-officeparser report.docx` prints the text; `--json` prints the whole result.
 
 ## Supported formats
 
-| Format                  | Status                                                                                                                                                                                                                |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DOCX                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                           |
-| PPTX                    | Supported                                                                                                                                                                                                             |
-| DOC, RTF, ODT, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX or PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0; native reading follows from 2.6.0 (DOC) to 2.10.0 (RTF). |
-| XLSX                    | Planned for 2.2.0                                                                                                                                                                                                     |
+| Format                                  | Status                                                                                                                                                                                                                       |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                  |
+| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                  |
+| PPTX                                    | Supported                                                                                                                                                                                                                    |
+| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. An official one, `js-officeparser/libreoffice`, is planned for 2.3.0; native reading follows from 2.4.0 (XLSB) to 2.10.0 (RTF). |
 
 From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
 cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
 endnotes, comments (when asked for), headers and footers, and the document properties. Tracked changes are read as
 accepted (insertions in, deletions out), checkboxes appear as ☒ or ☐, and embedded documents (altChunk) are read in
 place: the body of an embedded Word document, or embedded plain text; other embedded types, such as HTML, RTF or MHT,
-give an `UNSUPPORTED_CONTENT` warning with `kind: 'altchunk'`. From a PPTX file, js-officeparser reads the slides in
-presentation order, with their titles, text, lists, tables (merged cells included), SmartArt text and equations (as
-linear text). It also reads the speaker notes, the slide footers and the document properties.
+give an `UNSUPPORTED_CONTENT` warning with `kind: 'altchunk'`.
+
+From an XLSX file, js-officeparser reads the sheets in tab order. Each sheet gives its name as a heading, then one table
+of its cells, then the text of its drawing: text boxes, shapes, groups, SmartArt and the labels of form controls such as
+check boxes. A cell gives the value stored in it: text, a number, a boolean, an error such as `#N/A`, or the saved
+result of a formula. Dates and times become ISO text, percentages are written as Excel shows them (`19%`), and a
+merged cell keeps its value in its top-left cell. Chart sheets give a warning; dialog and macro sheets are passed over.
+It also reads the document properties.
+
+From a PPTX file, js-officeparser reads the slides in presentation order, with their titles, text, lists, tables (merged
+cells included), SmartArt text and equations (as linear text). It also reads the speaker notes, the slide footers and
+the document properties.
+
 [Known limitations](#known-limitations) lists what it leaves out. Other formats, such as PDF, resolve to an
 `UNSUPPORTED_FORMAT` error.
 
@@ -115,6 +129,7 @@ linear text). It also reads the speaker notes, the slide footers and the documen
 - [Limits and untrusted input](#limits-and-untrusted-input)
 - [Errors](#errors)
 - [Per-slide text](#per-slide-text)
+- [Per-sheet text](#per-sheet-text)
 - [Runtimes without DecompressionStream: `inflateRaw`](#runtimes-without-decompressionstream-inflateraw)
 - [Convert hook](#convert-hook)
 - [Supported environments](#supported-environments)
@@ -134,8 +149,8 @@ Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-of
 or later is required.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
-package takes 953.8 kB unpacked, in 25 files (a 280.6 kB download), as `npm pack` reports: both builds, unminified and
-with their types, the command-line tool, this README and the changelog.
+package takes 1,174.7 kB unpacked, in 31 files (a 345.4 kB download), as `npm pack` reports: both builds, unminified
+and with their types, the command-line tool, this README and the changelog.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
 
@@ -146,7 +161,7 @@ What an import adds to a bundle, measured with size-limit (ESM, minified and gzi
 | `js-officeparser/pptx` | 30.40 kB |
 | `js-officeparser/xlsx` | 34.99 kB |
 
-The command-line tool adds 2.15 kB on top of the root entry.
+The command-line tool adds 2.13 kB on top of the root entry.
 
 ## Quick start
 
@@ -172,8 +187,9 @@ const text = await extractText(await openAsBlob('deck.pptx'))
 status, the truncation warning and the hidden-content summary. A truncated or partly unreadable file therefore looks
 complete. Use `extract` when completeness matters.
 
-`js-officeparser/pptx` and `js-officeparser/docx` export the same `extract` and `extractText`, limited to PPTX and to
-DOCX. `detectFormat`, the constants and `ExtractError` are exported by `js-officeparser` only.
+`js-officeparser/docx`, `js-officeparser/xlsx` and `js-officeparser/pptx` export the same `extract` and `extractText`,
+limited to DOCX, to XLSX and to PPTX. `detectFormat`, the constants and `ExtractError` are exported by `js-officeparser`
+only.
 
 ### Input
 
@@ -195,12 +211,12 @@ All options are optional.
 | --------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
 | `include.notes`                         | `true`           | Speaker notes.                                                                                         |
 | `include.headersFooters`                | `true`           | DOCX headers and footers, and PPTX slide footers; each distinct text once.                             |
-| `include.hidden`                        | `false`          | Hidden text, slides and shapes; see [Hidden content](#hidden-content).                                 |
+| `include.hidden`                        | `false`          | Hidden text, slides, sheets, rows, columns and shapes; see [Hidden content](#hidden-content).          |
 | `include.footnotes`, `include.comments` | `true`, `false`  | DOCX footnotes and endnotes; DOCX comments.                                                            |
 | `limits`                                | `DEFAULT_LIMITS` | Overrides for some of the limits; see [Limits and untrusted input](#limits-and-untrusted-input).       |
 | `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                 |
 | `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](#limits-and-untrusted-input). |
-| `convert`                               | none             | A converter for DOC, RTF, ODT, PPT and ODP files; see [Convert hook](#convert-hook).                   |
+| `convert`                               | none             | A converter for DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files; see [Convert hook](#convert-hook).   |
 | `inflateRaw`                            | none             | A raw DEFLATE decoder; see [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw).           |
 
 ## Result shape
@@ -268,6 +284,77 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
 
 </details>
 
+<details>
+<summary>The full result of <code>extract</code> for a workbook whose first sheet has an empty row 3, a hidden column C
+and a text box, and whose second sheet is hidden</summary>
+
+```json
+{
+  "status": "ok",
+  "format": "xlsx",
+  "text": "Sales\n\nRegion | Revenue | Updated | Share\nNorth | 1250.5 | 2024-01-15 | 56%\nSouth | 980 | 2024-02-15 | 44%\n\nFigures in EUR",
+  "blocks": [
+    {
+      "kind": "heading",
+      "level": 1,
+      "text": "Sales",
+      "path": [],
+      "source": { "format": "xlsx", "sheet": "Sales", "sheetNumber": 1, "hidden": false, "part": "sheet-name" }
+    },
+    {
+      "kind": "table",
+      "text": "Region | Revenue | Updated | Share\nNorth | 1250.5 | 2024-01-15 | 56%\nSouth | 980 | 2024-02-15 | 44%",
+      "path": ["Sales"],
+      "source": {
+        "format": "xlsx",
+        "sheet": "Sales",
+        "sheetNumber": 1,
+        "hidden": false,
+        "part": "table",
+        "firstRow": 1,
+        "lastRow": 4,
+        "firstColumn": 1,
+        "lastColumn": 5
+      },
+      "rows": [
+        ["Region", "Revenue", "Updated", "Share"],
+        ["North", 1250.5, "2024-01-15", 0.56],
+        ["South", 980, "2024-02-15", 0.44]
+      ],
+      "rowNumbers": [1, 2, 4],
+      "columnNumbers": [1, 2, 4, 5]
+    },
+    {
+      "kind": "paragraph",
+      "text": "Figures in EUR",
+      "path": ["Sales"],
+      "source": { "format": "xlsx", "sheet": "Sales", "sheetNumber": 1, "hidden": false, "part": "drawing" }
+    }
+  ],
+  "stats": { "blocks": 3, "chars": 122, "sheets": 1 },
+  "hidden": {
+    "found": true,
+    "included": false,
+    "complete": true,
+    "slides": 0,
+    "sheets": 1,
+    "rows": 0,
+    "columns": 1,
+    "shapes": 0,
+    "paragraphs": 0
+  },
+  "metadata": { "title": "Q3 sales", "author": "Jane Doe" },
+  "warnings": [],
+  "version": 2
+}
+```
+
+With `include: { hidden: true }`, the table also holds column C (`"columnNumbers": [1, 2, 3, 4, 5]`) and lists it in
+`"hiddenColumns": [3]`, next to `"hiddenRows": []`; the heading and table of the hidden sheet follow, with
+`"hidden": true` in their `source`.
+
+</details>
+
 - **`status`**
   - `'ok'`: the whole document was read.
   - `'partial'`: content is missing, because a part could not be read (`PART_SKIPPED`) or an output limit cut the
@@ -279,33 +366,51 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
 - **`blocks`**: a flat list in document order: in a PPTX file, slide by slide, and on each slide in the order of its
   shape tree (z-order, back to front), which is not always the visual reading order (see
   [Known limitations](#known-limitations)). Each block has a `kind` (`'heading'`, `'paragraph'`, `'list-item'` or
-  `'table'`), its `text`, its `path` (on a slide: the slide title) and its `source`. In a DOCX file: the body first,
-  then the footnotes, endnotes, comments, headers and footers, with `source.part` naming each
-  (`'body'`, `'footnote'`, …). The `path` of a body block is the headings above it; blocks outside the body have
-  `path: []`. A text box follows the paragraph it is anchored to.
+  `'table'`), its `text`, its `path` (on a slide: the slide title; in a workbook: the sheet name) and its `source`. In a
+  DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with `source.part` naming
+  each (`'body'`, `'footnote'`, …). The `path` of a body block is the headings above it; blocks outside the body have
+  `path: []`. A text box follows the paragraph it is anchored to. In an XLSX file: sheet by sheet, in tab order.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
   - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`, with `level: 1`.
+  - A sheet gives a `heading` with its name (`level: 1`, `part: 'sheet-name'`, `path: []`), then one `table` of its
+    cells (`part: 'table'`), then the text of its drawing (`part: 'drawing'`), in the order of the drawing's shapes. A
+    sheet with no filled cell and no drawing text gives no blocks.
   - A `list-item` also has `level`, its indent level from 0, and `ordered`, true for a numbered item.
   - `source` names the `format` and the `part`; in a PPTX file also the `slide` (from 1) and whether that slide is
-    `hidden`.
+    `hidden`. In an XLSX file it also names the `sheet`, its `sheetNumber` (its place in the tab order, from 1, hidden
+    and chart sheets counted) and whether the sheet is `hidden`; a table's `source` also has `firstRow`, `lastRow`,
+    `firstColumn` and `lastColumn`, the Excel numbers of the first and last row and column in the output.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
-    cell, and the cells it covers are `null`. In `text`, each row is one line and the cells are joined with `' | '`.
+    cell, and the cells it covers are `null`. In `text`, each row is one line, the cells are joined with `' | '` and
+    empty cells at the end of a row are left out.
+  - An XLSX table holds a whole sheet. Rows without a filled cell are left out, and the columns run from the first to
+    the last column the rows fill. `rowNumbers[i]` is the Excel row number of `rows[i]` and `columnNumbers[j]` the
+    Excel column number of `rows[i][j]` (column A is 1): `rowNumbers` skips the rows that are left out, and
+    `columnNumbers` the hidden columns that are. With `include: { hidden: true }`, the table also has `hiddenRows` and
+    `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds.
+  - An XLSX cell is a number (the stored double; `text` writes it with at most 15 significant digits), `true` or
+    `false` (`TRUE` and `FALSE` in `text`), a string (text, an error such as `#N/A`, or a date or time as ISO text:
+    `2024-01-15`, `2024-01-15T09:30:00` or `09:30:00`) or `null`. A percentage stays a number in `rows` and is
+    written as Excel shows it in `text` (`0.56` → `56%`).
 - **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; in a PPTX file also `slides`, how many
-  slides made it into the output.
+  slides made it into the output, and in an XLSX file `sheets`, how many sheets did.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).
 - **`metadata`**: the title, author, dates and other properties stored in the file. `application` and the counts are
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
   65,536 characters.
 - **`warnings`**: what could not be read in full.
   - `PART_SKIPPED`: a slide, notes or SmartArt part, a DOCX styles, numbering, notes, comments, header or footer part,
-    or an embedded document could not be read. `part` names it (its first 1,024 characters, then '…' when longer). A
-    part skipped inside an embedded Word document (altChunk) is named `<embedded part>!/<its name inside it>`, for
-    example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000 such parts are named; one more `PART_SKIPPED`
-    warning, without a `part`, says that more were skipped.
-  - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart or an OLE object, with its `kind` and
-    `count`. One warning is given per part and kind.
+    an XLSX worksheet, styles or drawing part, or an embedded document could not be read. `part` names it (its first
+    1,024 characters, then '…' when longer). A part skipped inside an embedded Word document (altChunk) is named
+    `<embedded part>!/<its name inside it>`, for example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000
+    such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were skipped.
+  - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart, an OLE object or an Excel cell with a
+    rich value, with its `kind` and `count`. One warning is given per part and kind.
   - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
+  - `FORMULA_RESULT_MISSING`: an XLSX sheet has formulas saved without their result; those cells are left empty.
+    `part` names the worksheet part, such as `xl/worksheets/sheet1.xml`, and `count` says how many cells. Formulas are
+    never evaluated.
   - The list may grow in minor releases.
 - **`version`**: `EXTRACTOR_VERSION`, the version of the output rules: 2 since 2.1.0; it was 1 in 2.0. See
   [Versioning and changelog](#versioning-and-changelog).
@@ -317,9 +422,10 @@ exposing them.
 
 ## Hidden content
 
-By default the output matches what a person sees when they open the file in Word or PowerPoint: hidden text, hidden
-slides and hidden shapes are left out. Every successful result has a `hidden` summary of what was left out. It counts
-only hidden items that would add text, so `found: true` means that `include: { hidden: true }` would add something.
+By default the output matches what a person sees when they open the file in Word, Excel or PowerPoint: hidden text,
+slides, sheets, rows, columns and shapes are left out. Every successful result has a `hidden` summary of what was left
+out. It counts only hidden items that would add text, so `found: true` means that `include: { hidden: true }` would add
+something.
 
 The library cannot ask the user whether hidden content should be read, but your application can:
 
@@ -342,9 +448,16 @@ if (result.status !== 'error' && result.hidden.found) {
 
 - Keep the input until the question is answered. A `ReadableStream` can be read only once, so keep its bytes, or the
   `Blob` or `File` it came from.
-- With `include: { hidden: true }`, blocks from hidden slides have `source.hidden: true`. Hidden shapes on visible
-  slides are not marked. Hidden Word text is counted per paragraph (`hidden.paragraphs`) and is not marked in the
+- With `include: { hidden: true }`, blocks from hidden slides and sheets have `source.hidden: true`, and an XLSX table
+  lists the hidden rows and columns it holds in `hiddenRows` and `hiddenColumns`. Hidden shapes on visible slides and
+  sheets are not marked. Hidden Word text is counted per paragraph (`hidden.paragraphs`) and is not marked in the
   output.
+- In an XLSX file, hidden and very hidden sheets, hidden rows (rows a filter hides included), hidden columns and hidden
+  shapes in a sheet's drawing are hidden content. A hidden row or column counts only when it holds a filled cell, so a
+  template that hides all its unused columns counts none. In a hidden sheet only the sheet counts, not its hidden rows,
+  columns or shapes.
+- Excel marks the drawing shape that stands in for a form control (a check box, for example) as hidden, yet shows the
+  control. Its label is read as visible drawing text and is not counted as hidden.
 - `hidden.complete: false` means the output was truncated before the end of the file. The counts then cover only the
   part that was read.
 - A hidden footer is counted only when no visible footer shows the same text, which is known only at the end of the
@@ -370,8 +483,9 @@ to change in `options.limits`, and the rest keep their defaults. `Infinity` turn
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
   `maxTotalBytes` also bounds the work done, with one exception: a PPTX file whose slide list has more than 1,024
-  entries or 65,536 characters of relationship ids has its presentation part decompressed and parsed a second time
-  but counted once, so the work can exceed the limit by that one part.
+  entries or 65,536 characters of relationship ids, or an XLSX file whose sheet list has more than 1,024 sheets or
+  65,536 characters of sheet names and relationship ids, has its presentation or workbook part decompressed and parsed
+  a second time but counted once, so the work can exceed the limit by that one part.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
   `status: 'partial'` and an `OUTPUT_TRUNCATED` warning. The cut is made between blocks, and inside a table between
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
@@ -487,7 +601,7 @@ Every document problem resolves to a result with `status: 'error'` and an `error
 
 | `error.code`         | Meaning                                                                                                                                                                                                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'xlsx'` (in 2.1), `'pdf'`, `'odp'` without a converter, or `'unknown'`.                                                                             |
+| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'pdf'`, `'odp'` without a converter, `'pptx'` at `js-officeparser/xlsx`, or `'unknown'`.                                                            |
 | `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                      |
 | `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                              |
 | `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                         |
@@ -549,6 +663,26 @@ if (result.status !== 'error') {
 - Slide footers come at the end of the blocks, once for each distinct footer text, with `part: 'footer'`. Their
   `source.slide` is the first slide that shows them.
 
+## Per-sheet text
+
+Each sheet of a workbook is one `table` block, after a `heading` with the sheet's name. For the cells of each sheet,
+take the tables:
+
+```js
+import { extract } from 'js-officeparser'
+
+const result = await extract(bytes)
+if (result.status !== 'error')
+  for (const block of result.blocks)
+    if (block.kind === 'table' && block.source.format === 'xlsx') console.log(block.source.sheet, block.rows)
+```
+
+- `source.sheet` is the sheet's name, and `source.sheetNumber` its place in the tab order (from 1). Left-out hidden
+  sheets and chart sheets keep their numbers.
+- `rowNumbers` and `columnNumbers` give the Excel row and column of each cell. To split a large sheet into parts that
+  keep their place, slice `rows` and `rowNumbers` together.
+- The text of a sheet's drawing follows its table, with `part: 'drawing'`.
+
 ## Runtimes without DecompressionStream: `inflateRaw`
 
 js-officeparser decompresses with the built-in `DecompressionStream('deflate-raw')`. A runtime without it, such as
@@ -602,8 +736,8 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
 ```
 
 - **When it is called.** The detected format must be convertible (`doc`, `rtf`, `odt`, `xls`, `xlsb`, `ods`, `ppt` or
-  `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx. In 2.1 that
-  means DOC, RTF, ODT, PPT and ODP files; XLS, XLSB and ODS follow with XLSX in 2.2.0.
+  `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx. Every
+  convertible format can be read this way: DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files.
 - **At most once per call.** It is never called for encrypted files, PDF, plain ZIP, unknown CFB files or unknown
   files.
 - **What it returns.** `null` gives `UNSUPPORTED_FORMAT`. A thrown error, or a file that is not the target format,
@@ -635,10 +769,10 @@ may leave your system is your decision; make it deliberately.
 
 In this release:
 
-- **DOCX and PPTX.** An XLSX file gives `UNSUPPORTED_FORMAT`; XLSX support is planned for 2.2.0. Legacy and OpenDocument
-  files need a [converter](#convert-hook).
+- **DOCX, XLSX and PPTX.** Legacy and OpenDocument files need a [converter](#convert-hook).
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
-  reading order. A text box drawn last comes last, even when it sits at the top of the slide.
+  reading order. A text box drawn last comes last, even when it sits at the top of the slide. The shapes of a sheet's
+  drawing come in the same order, after the sheet's table.
 - **No list numbers in PowerPoint files.** List items carry `ordered` and `level`, but no number or bullet appears in
   the text. List detection is a heuristic:
   - in body and content placeholders, a paragraph is a list item unless its bullet is turned off;
@@ -651,8 +785,20 @@ In this release:
   inside an equation, outside its math runs.
 - **Headers and footers in Word files.** First-page and even-page headers and footers are extracted even in documents
   where Word would not show them (`w:titlePg`, `w:evenAndOddHeaders`).
-- **No chart text.** The titles, series and categories of charts are not extracted. A chart gives an
-  `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
+- **Formulas are not evaluated.** An Excel cell with a formula gives the result saved with it. A formula saved without
+  its result leaves the cell empty and gives a `FORMULA_RESULT_MISSING` warning. Files written by libraries such as
+  openpyxl or ExcelJS often save formulas without their results.
+- **Number formats in Excel files.** Only date, time and percentage formats are applied: dates and times become ISO
+  text, and percentages are written as Excel shows them. Other formats, such as currency, thousands separators,
+  fractions, scientific notation and durations (`[h]:mm`), are not: the cell's text is the plain number (`1234.5`, not
+  `$1,234.50`).
+- **Rich-value cells in Excel files.** A picture in a cell, an `IMAGE()` formula or a linked data type gives the value
+  saved in the cell (often `#VALUE!`) and an `UNSUPPORTED_CONTENT` warning with `kind: 'richvalue'`.
+- **No comments, notes or pivot tables in Excel files.** Cell comments and notes are not read (`include.comments` is for
+  Word documents), and neither are pivot table definitions; the values a pivot table shows are cells of its sheet and
+  are read as such. Sheet headers and footers are not read either.
+- **No chart text.** The titles, series and categories of charts are not extracted. A chart, and in a workbook a chart
+  sheet, gives an `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date
   and slide-number placeholders.
 - **No OCR.** Text inside images is not read.
@@ -661,6 +807,7 @@ In this release:
 
 ```sh
 npx js-officeparser report.docx
+npx js-officeparser sales.xlsx
 npx js-officeparser deck.pptx
 npx js-officeparser deck.pptx --json > result.json
 cat deck.pptx | npx js-officeparser -
@@ -671,18 +818,18 @@ js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no
 js-officeparser --help | --version
 ```
 
-| Option                    | Effect                                                       |
-| ------------------------- | ------------------------------------------------------------ |
-| `-`                       | Read the file from stdin.                                    |
-| `--json`                  | Print the whole result as JSON, for a failed extraction too. |
-| `--hidden`                | Include hidden text, slides and shapes.                      |
-| `--comments`              | Word documents: include comments.                            |
-| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                       |
-| `--no-notes`              | Leave out PPTX speaker notes.                                |
-| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.   |
-| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.  |
-| `-h`, `--help`            | Print the usage.                                             |
-| `--version`               | Print the package version.                                   |
+| Option                    | Effect                                                         |
+| ------------------------- | -------------------------------------------------------------- |
+| `-`                       | Read the file from stdin.                                      |
+| `--json`                  | Print the whole result as JSON, for a failed extraction too.   |
+| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes. |
+| `--comments`              | Word documents: include comments.                              |
+| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                         |
+| `--no-notes`              | Leave out PPTX speaker notes.                                  |
+| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.     |
+| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.    |
+| `-h`, `--help`            | Print the usage.                                               |
+| `--version`               | Print the package version.                                     |
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the
@@ -709,8 +856,8 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
   release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
   never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
-- **Planned:** XLSX in 2.2.0, the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0),
-  DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).
+- **Planned:** the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT
+  (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).
 
 ## Security
 

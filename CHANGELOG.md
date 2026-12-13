@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- XLSX, XLSM, XLTX and XLTM workbooks: each sheet as its name heading and one table, dates and percents as text,
+  merged cells, drawing text boxes and SmartArt, hidden sheets, rows, columns and shapes, and a `FORMULA_RESULT_MISSING`
+  warning for formulas without a cached result.
+- The `js-officeparser/xlsx` entry point.
+
+### Changed
+
+- The root entry point reads XLSX files, which gave `UNSUPPORTED_FORMAT` before.
+- The `convert` hook reads XLS, XLSB and ODS files converted to XLSX, at the root and at `js-officeparser/xlsx`.
+- The CLI help and the package description name XLSX.
+
 ## 2.1.2
 
 ### Fixed

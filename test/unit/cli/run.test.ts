@@ -5,6 +5,7 @@ import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
+import { buildXlsx } from '../../helpers/xlsx.ts'
 
 /** The bin's URL here, as src/cli.ts passes import.meta.url; once built it is dist/cli.js, one level below package.json too. */
 const CLI_ENTRY = new URL('../../../src/cli.ts', import.meta.url)
@@ -119,13 +120,12 @@ it('--on-output-limit with a value other than error names the option and the val
     })
   }
 })
-/** The 2.1.0 usage text (roadmap §7, Plan 2), line by line. */
-const USAGE_2_1 =
+/** The 2.2.0 usage text (roadmap §7, Plans 2 and 3), line by line. */
+const USAGE_2_2 =
   'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]\n' +
   '       js-officeparser --help | --version\n' +
   '\n' +
-  'Prints the text of a DOCX or PPTX file. "-" reads the file from stdin.\n' +
-  'XLSX support is planned for 2.2.0.\n' +
+  'Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.\n' +
   '\n' +
   '  --json                   print the whole result as JSON\n' +
   '  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)\n' +
@@ -138,8 +138,32 @@ const USAGE_2_1 =
   '  --version                print the package version\n' +
   '\n' +
   'Exit codes: 0 success, 1 document error, 2 usage or I/O error.\n'
-it('the usage is the 2.1.0 text', async () => {
-  expect(await usage()).toBe(USAGE_2_1)
+it('the usage is the 2.2.0 text', async () => {
+  expect(await usage()).toBe(USAGE_2_2)
+})
+const book = buildXlsx({
+  sheets: [
+    { name: 'S', rows: [['a', 1], { hidden: '1', cells: ['g'] }, [{ f: 'X()' }]] },
+    { name: 'H', state: 'hidden', rows: [['h']] },
+  ],
+})
+it('prints the text of an XLSX file, its warnings and its hidden-content note', async () => {
+  const { out, io: x } = io({ 'b.xlsx': book })
+  expect(await runCli(['b.xlsx'], x)).toBe(0)
+  expect(out.stdout).toBe('S\n\na | 1\n')
+  expect(out.stderr).toBe(
+    'warning: FORMULA_RESULT_MISSING xl/worksheets/sheet1.xml Formulas without a cached result are left empty; formulas are not evaluated\n' +
+      'note: 1 hidden sheet, 1 hidden row skipped; use --hidden\n',
+  )
+})
+it('--hidden adds the hidden sheet and row of an XLSX file', async () => {
+  const { out, io: x } = io({ 'b.xlsx': book })
+  expect(await runCli(['b.xlsx', '--hidden'], x)).toBe(0)
+  expect(out.stdout).toBe('S\n\na | 1\ng\n\nH\n\nh\n')
+})
+it('the usage names the three formats it reads', async () => {
+  expect(await usage()).toContain('\nPrints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.\n')
+  expect(await usage()).not.toMatch(/2\.2\.0/)
 })
 it('--comments adds DOCX comments; --no-footnotes leaves out footnotes and endnotes', async () => {
   const doc = buildDocx({

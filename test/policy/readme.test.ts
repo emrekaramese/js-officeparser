@@ -7,6 +7,7 @@ import { extract } from '../../src/index.ts'
 import { asSuccess, enc } from '../helpers/common.ts'
 import { buildFiles, shape } from '../helpers/pptx.ts'
 import { rawZip } from '../helpers/raw-zip.ts'
+import { buildXlsx, xdr } from '../helpers/xlsx.ts'
 
 const README = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
 const CHANGELOG = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8')
@@ -30,8 +31,14 @@ function jsdoc(declaration: string): string {
   return TYPES.slice(start, at).replace(/\n\s*\* ?/g, ' ')
 }
 
+/** The name of the convertible format `f` as a word: `XLS` is not part of `XLSX` or `XLSB`. */
+const word = (f: string): RegExp => new RegExp(`\\b${f.toUpperCase()}\\b`)
+
 /** The convertible formats `l` names, in the order of NATURAL_TARGET. */
-const named = (l: string) => Object.keys(NATURAL_TARGET).filter((f) => new RegExp(`\\b${f.toUpperCase()}\\b`).test(l))
+const named = (l: string) => Object.keys(NATURAL_TARGET).filter((f) => word(f).test(l))
+
+/** The convertible formats `l` names, in the order `l` first names them. */
+const inOrder = (l: string) => named(l).sort((a, b) => l.search(word(a)) - l.search(word(b)))
 
 /** The first ```js block of the README section headed `heading`. */
 function codeBlock(heading: string): string {
@@ -109,29 +116,33 @@ describe('README and types: the order of the blocks', () => {
   })
 })
 
-describe('README and types: DOCX in 2.1.0', () => {
-  it('names DOCX as supported and plans only what is still to come', () => {
-    expect(README).not.toMatch(/planned for 2\.1\.0/i)
-    expect(section('Supported formats')).toMatch(
-      /^\| DOCX +\| Supported: documents and templates \(docx, docm, dotx, dotm\) +\|$/m,
-    )
-    expect(flat(section('Known limitations'))).toContain(
-      '- **DOCX and PPTX.** An XLSX file gives `UNSUPPORTED_FORMAT`; XLSX support is planned for 2.2.0.',
-    )
+describe('README and types: XLSX in 2.2.0', () => {
+  it('names XLSX as supported and plans only what is still to come', () => {
+    expect(README).not.toMatch(/planned for 2\.[12]\.0/i)
+    const formats = section('Supported formats')
+    expect(formats).toMatch(/^\| DOCX +\| Supported: documents and templates \(docx, docm, dotx, dotm\) +\|$/m)
+    expect(formats).toMatch(/^\| XLSX +\| Supported: workbooks and templates \(xlsx, xlsm, xltx, xltm\) +\|$/m)
+    expect(formats).toMatch(/^\| PPTX +\| Supported +\|$/m)
+    expect(flat(section('Known limitations'))).not.toMatch(/\bXLSX\b[^.]*\bUNSUPPORTED_FORMAT\b/)
     expect(flat(section('Versioning and changelog'))).toContain(
-      '- **Planned:** XLSX in 2.2.0, the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS ' +
-        '(2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).',
+      '- **Planned:** the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0), DOC ' +
+        '(2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).',
     )
   })
 
-  it('the convert hook takes the formats converted to DOCX or PPTX, wherever they are listed', () => {
+  it('the convert hook takes all eight convertible formats, in the order of NATURAL_TARGET, wherever they are listed', () => {
+    const eight = ['doc', 'rtf', 'odt', 'xls', 'xlsb', 'ods', 'ppt', 'odp']
+    expect(Object.keys(NATURAL_TARGET)).toEqual(eight)
     const lines = [
       section('Supported formats').match(/^\| DOC, [^\n]*/m)?.[0],
       section('Quick start').match(/^\| `convert` [^\n]*/m)?.[0],
-      flat(section('Convert hook')).match(/In 2\.1 that means ([^;]*);/)?.[1],
-      flat(jsdoc('convert?: Converter')).match(/\(([^)]*) in 2\.1\)/)?.[1],
+      flat(section('Convert hook')).match(/this way: ([^.]*)\./)?.[1],
+      flat(jsdoc('convert?: Converter')).match(/files \(([^)]*)\)/)?.[1],
     ]
-    for (const l of lines) expect(named(l ?? '')).toEqual(['doc', 'rtf', 'odt', 'ppt', 'odp'])
+    for (const l of lines) expect(inOrder(l ?? '')).toEqual(eight)
+    expect(section('Supported formats')).toMatch(
+      /^\| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP +\| [^\n]*\bto DOCX, XLSX or PPTX\b/m,
+    )
   })
 
   it('gives the order, path and source of the blocks of a DOCX file and how a part of an embedded document is named', () => {
@@ -153,16 +164,83 @@ describe('README and types: DOCX in 2.1.0', () => {
         '`hidden`.',
     )
     expect(flat(section('Result shape'))).toContain(
-      '`chars`, the length of `text`; in a PPTX file also `slides`, how many slides made it into the output.',
+      '`chars`, the length of `text`; in a PPTX file also `slides`, how many slides made it into the output, and in an ' +
+        'XLSX file `sheets`, how many sheets did.',
     )
     const example = '`word/afchunk.docx!/word/diagrams/data1.xml`'
     expect(flat(section('Result shape'))).toContain(example)
     expect(flat(jsdoc('part?: string\n  /** UNSUPPORTED_CONTENT only. */'))).toContain(example)
   })
+
+  it('gives the blocks of an XLSX file, the fields of its tables and sources, and the per-sheet recipe', () => {
+    const resultShape = section('Result shape')
+    expect(flat(resultShape)).toContain('In an XLSX file: sheet by sheet, in tab order.')
+    for (const field of ['sheet', 'sheetNumber', 'firstRow', 'lastRow', 'firstColumn', 'lastColumn']) {
+      expect(resultShape).toContain(`\`${field}\``)
+    }
+    for (const field of ['rowNumbers', 'columnNumbers', 'hiddenRows', 'hiddenColumns', "part: 'sheet-name'"]) {
+      expect(resultShape).toContain(`\`${field}`)
+    }
+    expect(flat(jsdoc('blocks: Block[]'))).toContain(
+      "In an XLSX file: sheet by sheet in tab order, each sheet's name as a heading, then its one table, then its " +
+        'drawing text.',
+    )
+    expect(codeBlock('Per-sheet text')).toContain(
+      "if (block.kind === 'table' && block.source.format === 'xlsx') console.log(block.source.sheet, block.rows)",
+    )
+    const hidden = flat(section('Hidden content'))
+    expect(hidden).toContain('hidden text, slides, sheets, rows, columns and shapes are left out')
+    expect(hidden).toContain('hidden rows (rows a filter hides included)')
+    const limits = flat(section('Known limitations'))
+    for (const fact of ['FORMULA_RESULT_MISSING', '`IMAGE()`', "`kind: 'richvalue'`", 'pivot table', 'durations']) {
+      expect(limits).toContain(fact)
+    }
+  })
+
+  it('gives the result of the example workbook as extract returns it, and what include.hidden adds', async () => {
+    const json = section('Result shape')
+      .match(/^```json\n[\s\S]*?^```$/gm)
+      ?.find((block) => block.includes('"format": "xlsx"'))
+    if (json === undefined) throw new Error('no XLSX example under "## Result shape"')
+    const core =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties ' +
+      'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
+      'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Q3 sales</dc:title><dc:creator>Jane Doe</dc:creator>' +
+      '</cp:coreProperties>'
+    // Styles: 1 is a date (numFmtId 14), 2 a percentage (numFmtId 9).
+    const workbook = buildXlsx({
+      core,
+      styles: { xfs: [0, 14, 9] },
+      sheets: [
+        {
+          name: 'Sales',
+          cols: [{ min: 3, max: 3, hidden: '1' }],
+          rows: [
+            ['Region', 'Revenue', 'Owner', 'Updated', 'Share'],
+            ['North', 1250.5, 'Ana', { v: '45306', s: 1 }, { v: '0.56', s: 2 }],
+            { r: 4, cells: ['South', 980, 'Ben', { v: '45337', s: 1 }, { v: '0.44', s: 2 }] },
+          ],
+          drawing: xdr.textBox(['Figures in EUR']),
+        },
+        { name: 'Draft', state: 'hidden', rows: [['wip']] },
+      ],
+    })
+    expect(await extract(workbook)).toEqual(JSON.parse(json.slice('```json\n'.length, -'```'.length)))
+    const all = asSuccess(await extract(workbook, { include: { hidden: true } }))
+    expect(all.blocks[1]).toMatchObject({ columnNumbers: [1, 2, 3, 4, 5], hiddenColumns: [3], hiddenRows: [] })
+    expect(all.blocks.slice(3).map((b) => [b.kind, b.source])).toEqual([
+      ['heading', expect.objectContaining({ sheet: 'Draft', hidden: true, part: 'sheet-name' })],
+      ['table', expect.objectContaining({ sheet: 'Draft', hidden: true, part: 'table' })],
+    ])
+    const note = flat(section('Result shape'))
+    expect(note).toContain(
+      '(`"columnNumbers": [1, 2, 3, 4, 5]`) and lists it in `"hiddenColumns": [3]`, next to `"hiddenRows": []`',
+    )
+  })
 })
 
 describe('README: CLI', () => {
-  it('gives the synopsis of --help, with a row for each of its options, and a DOCX example', async () => {
+  it('gives the synopsis of --help, with a row for each of its options, and a DOCX and an XLSX example', async () => {
     let help = ''
     const fail = async (): Promise<never> => {
       throw new Error('not read for --help')
@@ -179,6 +257,7 @@ describe('README: CLI', () => {
     expect(options).toContain('--no-footnotes')
     for (const option of options) expect(cli).toMatch(new RegExp(`^\\| \`${option}\` +\\| `, 'm'))
     expect(cli).toContain('\nnpx js-officeparser report.docx\n')
+    expect(cli).toContain('\nnpx js-officeparser sales.xlsx\n')
   })
 })
 
@@ -208,5 +287,11 @@ describe('CHANGELOG', () => {
   it('keeps the formats each past release claimed (fixed history)', () => {
     expect(named(line('2.0.0-alpha.0', '`convert` hook'))).toEqual(['ppt', 'odp'])
     expect(line('2.0.0', 'message for a PDF')).toContain('(PPTX in 2.0)')
+  })
+  it('names XLS, XLSB and ODS on the convert hook line of 2.2.0', () => {
+    const sections = CHANGELOG.split(/^## /m)
+    const section = sections.find((s) => s.startsWith('2.2.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n'))
+    const convertLine = section?.split('\n').find((l) => l.includes('convert'))
+    expect(convertLine).toMatch(/\bXLS\b.*\bXLSB\b.*\bODS\b/)
   })
 })

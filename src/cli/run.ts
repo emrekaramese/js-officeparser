@@ -29,8 +29,7 @@ const EXIT_IO = 2
 const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
        js-officeparser --help | --version
 
-Prints the text of a DOCX or PPTX file. "-" reads the file from stdin.
-XLSX support is planned for 2.2.0.
+Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
 
   --json                   print the whole result as JSON
   --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)

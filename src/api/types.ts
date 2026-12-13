@@ -58,7 +58,10 @@ export interface ExtractOptions {
     headersFooters?: boolean
     /** DOCX comments. Default false. */
     comments?: boolean
-    /** Hidden slides, sheets, rows, columns, shapes and text. Default false. */
+    /**
+     * Hidden slides, shapes and text; in an XLSX file hidden and very hidden sheets, hidden rows (rows a filter hides
+     * included), hidden columns and hidden drawing shapes. Default false.
+     */
     hidden?: boolean
   }
   /** Overrides for some of DEFAULT_LIMITS; Infinity turns a limit off. */
@@ -66,8 +69,8 @@ export interface ExtractOptions {
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
   /**
-   * Converter hook for legacy and OpenDocument files (PPT, ODP, DOC, RTF and ODT in 2.1): it turns them into an OOXML
-   * file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
+   * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP): it turns them into
+   * an OOXML file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
    */
   convert?: Converter
   /**
@@ -101,10 +104,11 @@ export interface ExtractSuccess extends ResultBase {
   /**
    * A flat list in document order. In a PPTX file: slide by slide, and on each slide in the order of its shape tree
    * (z-order, back to front), which is not always the visual reading order. In a DOCX file: the body, then the
-   * footnotes, endnotes, comments (with include.comments), headers and footers; `source.part` names each.
+   * footnotes, endnotes, comments (with include.comments), headers and footers; `source.part` names each. In an XLSX
+   * file: sheet by sheet in tab order, each sheet's name as a heading, then its one table, then its drawing text.
    */
   blocks: Block[]
-  /** slides/sheets: how many made it into the output. */
+  /** slides (PPTX) and sheets (XLSX): how many made it into the output. */
   stats: { blocks: number; chars: number; slides?: number; sheets?: number }
   /** Summary of the hidden content in the file. */
   hidden: HiddenSummary
@@ -187,11 +191,17 @@ export interface ListItemBlock extends BlockBase {
 
 export interface TableBlock extends BlockBase {
   kind: 'table'
-  /** Rectangular: every row has the same length. */
+  /**
+   * Rectangular: every row has the same length. xlsx: the cells of one sheet; rows without a filled cell are left out,
+   * and the columns run from the first to the last one the rows fill (hidden columns left out unless include.hidden).
+   */
   rows: Cell[][]
   /** xlsx only: the Excel row number (from 1) of rows[i]. */
   rowNumbers?: number[]
-  /** xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. */
+  /**
+   * xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. It has gaps where hidden columns
+   * are left out.
+   */
   columnNumbers?: number[]
   /** xlsx with include.hidden only: Excel numbers of the hidden rows present in rows. */
   hiddenRows?: number[]
@@ -211,11 +221,14 @@ export type Source =
   | { format: 'pptx'; slide: number; hidden: boolean; part: 'slide' | 'notes' | 'footer' }
   | {
       format: 'xlsx'
+      /** The sheet's name, as written in the workbook. */
       sheet: string
+      /** The sheet's place in the tab order, from 1; every listed sheet has one, hidden and chart sheets included. */
       sheetNumber: number
+      /** The sheet is hidden or very hidden. */
       hidden: boolean
       part: 'sheet-name' | 'table' | 'drawing'
-      /** The range is present only for part 'table'. */
+      /** The range is present only for part 'table': the first and last Excel row and column in the output. */
       firstRow?: number
       lastRow?: number
       firstColumn?: number
@@ -272,8 +285,10 @@ export interface Limits {
   maxEntryBytes: number
   /**
    * Default 256 MiB: the decompressed total of all parts read; also bounds the work done. The one exception is a PPTX
-   * file whose slide list has more than 1,024 entries or 65,536 characters of relationship ids: its presentation part
-   * is decompressed and parsed a second time but counted once, so the work can exceed this limit by that one part.
+   * file whose slide list has more than 1,024 entries or 65,536 characters of relationship ids, or an XLSX file whose
+   * sheet list has more than 1,024 sheets or 65,536 characters of sheet names and relationship ids: its presentation or
+   * workbook part is decompressed and parsed a second time but counted once, so the work can exceed this limit by that
+   * one part.
    */
   maxTotalBytes: number
   /** Default 20 000 000. */
