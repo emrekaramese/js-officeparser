@@ -499,8 +499,8 @@ to change in `options.limits`, and the rest keep their defaults. `Infinity` turn
   DOCX file (altChunk) is read ahead within these limits, and a cut made while it is read ahead names `maxOutputChars`,
   or `maxBlocks` for its blocks and its table cells alike.
 - **Merged ranges.** An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` +
-  16,384 of them (in a list that grows by doubling), so a sheet with millions of merged ranges takes tens of megabytes
-  even when it has little text.
+  16,384 of them (in a list that grows by doubling), so a sheet with millions of merged ranges holds up to about 134 MB
+  at the default limits (briefly up to about 200 MB while the list grows), even when it has little text.
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 

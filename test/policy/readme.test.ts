@@ -221,6 +221,9 @@ describe('README and types: XLSX in 2.2.0', () => {
     expect(flat(section('Limits and untrusted input'))).toContain(
       "An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` + 16,384 of them",
     )
+    expect(flat(section('Limits and untrusted input'))).toContain(
+      'holds up to about 134 MB at the default limits (briefly up to about 200 MB while the list grows)',
+    )
   })
 
   it('gives the result of the example workbook as extract returns it, and what include.hidden adds', async () => {
