@@ -193,10 +193,11 @@ export interface TableBlock extends BlockBase {
   kind: 'table'
   /**
    * Rectangular: every row has the same length. xlsx: the cells of one sheet; rows without a filled cell are left out,
-   * and the columns run from the first to the last one the rows fill (hidden columns left out unless include.hidden).
+   * and the columns run from the first to the last one the rows fill; hidden rows and columns are left out unless
+   * include.hidden. Cells past row 1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
    */
   rows: Cell[][]
-  /** xlsx only: the Excel row number (from 1) of rows[i]. */
+  /** xlsx only: the Excel row number (from 1) of rows[i]. It has gaps where empty or hidden rows are left out. */
   rowNumbers?: number[]
   /**
    * xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. It has gaps where hidden columns

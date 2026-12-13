@@ -181,6 +181,12 @@ describe('README and types: XLSX in 2.2.0', () => {
     for (const field of ['rowNumbers', 'columnNumbers', 'hiddenRows', 'hiddenColumns', "part: 'sheet-name'"]) {
       expect(resultShape).toContain(`\`${field}`)
     }
+    // Cells outside Excel's grid are dropped, and every sheet keeps its number, whatever its kind.
+    expect(flat(resultShape)).toContain(
+      'Cells and merged ranges past row 1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.',
+    )
+    expect(flat(jsdoc('rows: Cell[][]'))).toContain('past row 1,048,576 or column XFD (16,384)')
+    expect(flat(resultShape)).toContain('hidden, chart, dialog and macro sheets have one too')
     expect(flat(jsdoc('blocks: Block[]'))).toContain(
       "In an XLSX file: sheet by sheet in tab order, each sheet's name as a heading, then its one table, then its " +
         'drawing text.',
@@ -191,6 +197,7 @@ describe('README and types: XLSX in 2.2.0', () => {
     const hidden = flat(section('Hidden content'))
     expect(hidden).toContain('hidden text, slides, sheets, rows, columns and shapes are left out')
     expect(hidden).toContain('hidden rows (rows a filter hides included)')
+    for (const count of ['sheets', 'rows', 'columns', 'shapes']) expect(hidden).toContain(`\`hidden.${count}\``)
     const limits = flat(section('Known limitations'))
     for (const fact of ['FORMULA_RESULT_MISSING', '`IMAGE()`', "`kind: 'richvalue'`", 'pivot table', 'durations']) {
       expect(limits).toContain(fact)

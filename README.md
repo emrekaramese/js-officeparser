@@ -110,8 +110,9 @@ From an XLSX file, js-officeparser reads the sheets in tab order. Each sheet giv
 of its cells, then the text of its drawing: text boxes, shapes, groups, SmartArt and the labels of form controls such as
 check boxes. A cell gives the value stored in it: text, a number, a boolean, an error such as `#N/A`, or the saved
 result of a formula. Dates and times become ISO text, percentages are written as Excel shows them (`19%`), and a
-merged cell keeps its value in its top-left cell. Chart sheets give a warning; dialog and macro sheets are passed over.
-It also reads the document properties.
+merged cell keeps its value in its top-left cell. A chart sheet gives a warning, unless it is a hidden sheet that is
+left out, and dialog and macro sheets are passed over; they all keep their place in the sheet numbers. It also reads the
+document properties.
 
 From a PPTX file, js-officeparser reads the slides in presentation order, with their titles, text, lists, tables (merged
 cells included), SmartArt text and equations (as linear text). It also reads the speaker notes, the slide footers and
@@ -149,7 +150,7 @@ Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-of
 or later is required.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
-package takes 1,174.7 kB unpacked, in 31 files (a 345.4 kB download), as `npm pack` reports: both builds, unminified
+package takes 1,175.6 kB unpacked, in 31 files (a 345.7 kB download), as `npm pack` reports: both builds, unminified
 and with their types, the command-line tool, this README and the changelog.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
@@ -375,12 +376,14 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   - A slide's title placeholder becomes one `heading`, with `level: 1`.
   - A sheet gives a `heading` with its name (`level: 1`, `part: 'sheet-name'`, `path: []`), then one `table` of its
     cells (`part: 'table'`), then the text of its drawing (`part: 'drawing'`), in the order of the drawing's shapes. A
-    sheet with no filled cell and no drawing text gives no blocks.
+    sheet with a blank name has no heading, and its other blocks have `path: []`; a sheet without filled cells has no
+    table; a sheet with neither filled cells nor drawing text gives no blocks.
   - A `list-item` also has `level`, its indent level from 0, and `ordered`, true for a numbered item.
   - `source` names the `format` and the `part`; in a PPTX file also the `slide` (from 1) and whether that slide is
-    `hidden`. In an XLSX file it also names the `sheet`, its `sheetNumber` (its place in the tab order, from 1, hidden
-    and chart sheets counted) and whether the sheet is `hidden`; a table's `source` also has `firstRow`, `lastRow`,
-    `firstColumn` and `lastColumn`, the Excel numbers of the first and last row and column in the output.
+    `hidden`. In an XLSX file it also names the `sheet`, its `sheetNumber` (its place in the tab order, from 1; hidden,
+    chart, dialog and macro sheets have one too, so the numbers in the output can skip) and whether the sheet is
+    `hidden`; a table's `source` also has `firstRow`, `lastRow`, `firstColumn` and `lastColumn`, the Excel numbers of
+    the first and last row and column in the output.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line, the cells are joined with `' | '` and
     empty cells at the end of a row are left out.
@@ -388,7 +391,8 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     the last column the rows fill. `rowNumbers[i]` is the Excel row number of `rows[i]` and `columnNumbers[j]` the
     Excel column number of `rows[i][j]` (column A is 1): `rowNumbers` skips the rows that are left out, and
     `columnNumbers` the hidden columns that are. With `include: { hidden: true }`, the table also has `hiddenRows` and
-    `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds.
+    `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds. Cells and merged ranges past row
+    1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
   - An XLSX cell is a number (the stored double; `text` writes it with at most 15 significant digits), `true` or
     `false` (`TRUE` and `FALSE` in `text`), a string (text, an error such as `#N/A`, or a date or time as ISO text:
     `2024-01-15`, `2024-01-15T09:30:00` or `09:30:00`) or `null`. A percentage stays a number in `rows` and is
@@ -452,10 +456,10 @@ if (result.status !== 'error' && result.hidden.found) {
   lists the hidden rows and columns it holds in `hiddenRows` and `hiddenColumns`. Hidden shapes on visible slides and
   sheets are not marked. Hidden Word text is counted per paragraph (`hidden.paragraphs`) and is not marked in the
   output.
-- In an XLSX file, hidden and very hidden sheets, hidden rows (rows a filter hides included), hidden columns and hidden
-  shapes in a sheet's drawing are hidden content. A hidden row or column counts only when it holds a filled cell, so a
-  template that hides all its unused columns counts none. In a hidden sheet only the sheet counts, not its hidden rows,
-  columns or shapes.
+- In an XLSX file, hidden and very hidden sheets count in `hidden.sheets`, hidden rows (rows a filter hides included)
+  in `hidden.rows`, hidden columns in `hidden.columns` and hidden shapes of a sheet's drawing in `hidden.shapes`. A
+  hidden row or column counts only when it holds a filled cell, so a template that hides all its unused columns counts
+  none. In a hidden sheet only the sheet counts, not its hidden rows, columns or shapes.
 - Excel marks the drawing shape that stands in for a form control (a check box, for example) as hidden, yet shows the
   control. Its label is read as visible drawing text and is not counted as hidden.
 - `hidden.complete: false` means the output was truncated before the end of the file. The counts then cover only the
@@ -665,8 +669,8 @@ if (result.status !== 'error') {
 
 ## Per-sheet text
 
-Each sheet of a workbook is one `table` block, after a `heading` with the sheet's name. For the cells of each sheet,
-take the tables:
+The cells of a sheet are one `table` block, after a `heading` with the sheet's name; a sheet without filled cells has no
+table, and one with a blank name no heading. For the cells of each sheet, take the tables:
 
 ```js
 import { extract } from 'js-officeparser'
@@ -677,8 +681,8 @@ if (result.status !== 'error')
     if (block.kind === 'table' && block.source.format === 'xlsx') console.log(block.source.sheet, block.rows)
 ```
 
-- `source.sheet` is the sheet's name, and `source.sheetNumber` its place in the tab order (from 1). Left-out hidden
-  sheets and chart sheets keep their numbers.
+- `source.sheet` is the sheet's name, and `source.sheetNumber` its place in the tab order (from 1). Every sheet keeps
+  its number: left-out hidden sheets, chart sheets, dialog and macro sheets included.
 - `rowNumbers` and `columnNumbers` give the Excel row and column of each cell. To split a large sheet into parts that
   keep their place, slice `rows` and `rowNumbers` together.
 - The text of a sheet's drawing follows its table, with `part: 'drawing'`.
@@ -798,7 +802,8 @@ In this release:
   Word documents), and neither are pivot table definitions; the values a pivot table shows are cells of its sheet and
   are read as such. Sheet headers and footers are not read either.
 - **No chart text.** The titles, series and categories of charts are not extracted. A chart, and in a workbook a chart
-  sheet, gives an `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`.
+  sheet, gives an `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`; hidden
+  content that is left out gives none.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date
   and slide-number placeholders.
 - **No OCR.** Text inside images is not read.
