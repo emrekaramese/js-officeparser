@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.0
+
 ### Added
 
 - XLSX, XLSM, XLTX and XLTM workbooks: each sheet as its name heading and one table, dates and percents as text,
