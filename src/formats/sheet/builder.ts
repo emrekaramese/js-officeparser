@@ -59,7 +59,8 @@ interface Row {
  * not, end() stops the output at the limit that cut the sheet, so that no row is lost without a warning.
  *
  * Merged ranges (merge) are recorded as four integers each, at most maxCells + MAX_COLUMNS of them, and end() applies
- * them to the held rows within as many visits (see #applyMerges), never materializing a range.
+ * them to the held rows within as many visits, or within the held rows and runs + MAX_COLUMNS visits when maxCells is
+ * Infinity (see #applyMerges), never materializing a range.
  */
 export class SheetBuilder {
   readonly #out: ResultBuilder
@@ -67,7 +68,8 @@ export class SheetBuilder {
   /** limits.maxCells and limits.maxOutputChars: the bounds on what is held (see the class). */
   readonly #maxCells: number
   readonly #maxChars: number
-  /** maxCells + MAX_COLUMNS: the bound on the merges held and on the visits that apply them (see #applyMerges). */
+  /** maxCells + MAX_COLUMNS: the bound on the merges held and on the visits that apply them (see #applyMerges);
+   *  Infinity when maxCells is. */
   readonly #maxVisits: number
   /** source.sheet of every block: the name as written, capped like a path element (it repeats in every block). */
   readonly #sheetName: string
@@ -198,10 +200,11 @@ export class SheetBuilder {
 
   /** XLSX-08: value top-left, the other filled cells of the range become null; never materializes the range.
    *
-   *  Only records the range: end() applies it, to the rows held then. The corners of a reversed range are swapped and
-   *  the part outside rows 1…MAX_ROWS and columns 1…MAX_COLUMNS is clipped; a range of one cell after that does
-   *  nothing. A coordinate that is not an integer drops the merge, as do a call after end() and a stopped output. At
-   *  most maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
+   *  Only records the range: end() applies it, to the rows held then. The corners of a reversed range are swapped. A
+   *  range that starts before row 1 or column 1 is dropped (as cells outside the sheet are); the part past MAX_ROWS
+   *  and MAX_COLUMNS is clipped. A range of one cell after that is not recorded and costs no visit. A coordinate that
+   *  is not an integer drops the merge, as do a call after end() and a stopped output. At most
+   *  maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
   merge(firstRow: number, firstColumn: number, lastRow: number, lastColumn: number): void {
     if (this.#ended || this.#out.stopped) return
     const integers =
@@ -210,9 +213,10 @@ export class SheetBuilder {
       Number.isInteger(lastRow) &&
       Number.isInteger(lastColumn)
     if (!integers) return
-    const top = Math.max(Math.min(firstRow, lastRow), 1)
+    const top = Math.min(firstRow, lastRow)
+    const left = Math.min(firstColumn, lastColumn)
+    if (top < 1 || left < 1) return
     const bottom = Math.min(Math.max(firstRow, lastRow), MAX_ROWS)
-    const left = Math.max(Math.min(firstColumn, lastColumn), 1)
     const right = Math.min(Math.max(firstColumn, lastColumn), MAX_COLUMNS)
     if (top > bottom || left > right || (top === bottom && left === right)) return
     this.#merges ??= new Int32List()
@@ -239,8 +243,9 @@ export class SheetBuilder {
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
-   *  Synchronous: its one pass is bounded by what is held and by the merge visits (see the class); the reader yields
-   *  just before it. A second call does nothing. */
+   *  Synchronous: its one pass is bounded by what is held and by the merge visits: maxCells + MAX_COLUMNS, or when
+   *  maxCells is Infinity the held rows and runs + MAX_COLUMNS, so that the pass stays linear in what is held (see
+   *  #applyMerges). The reader yields just before it. A second call does nothing. */
   end(): void {
     if (this.#ended) return
     this.#ended = true
@@ -284,12 +289,18 @@ export class SheetBuilder {
    *
    * CPU bound: a visit is each held row in a merge's rows and each run (or part of one left by an earlier merge) it
    * changes, and a merge is at least one. Once maxCells + MAX_COLUMNS visits are reached, the merges left are not
-   * applied, with no warning: a merge is formatting, not data.
+   * applied, with no warning: a merge is formatting, not data. When maxCells is Infinity the bound is the held rows and
+   * runs (counted here, before the merges) + MAX_COLUMNS, so that end() stays linear in what is held (spec §5.2, §9).
    */
   #applyMerges(rows: readonly Row[], merges: Int32List): Row[] {
+    let maxVisits = this.#maxVisits
+    if (maxVisits === Number.POSITIVE_INFINITY) {
+      maxVisits = rows.length + MAX_COLUMNS
+      for (const { runs } of rows) maxVisits += runs.length
+    }
     const filled: (Int32Array | undefined)[] = new Array(rows.length)
     let visits = 0
-    for (let k = 0; k < merges.length && visits < this.#maxVisits; k += 4) {
+    for (let k = 0; k < merges.length && visits < maxVisits; k += 4) {
       const top = merges.at(k)
       const left = merges.at(k + 1)
       const bottom = merges.at(k + 2)

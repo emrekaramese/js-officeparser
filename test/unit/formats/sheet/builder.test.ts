@@ -592,12 +592,21 @@ describe('merge: rules the tests above leave open', () => {
     return tableOf(out.finish({}))?.rows
   }
 
-  it('swaps reversed rows and columns and clips a range at the edges of the sheet', () => {
+  it('swaps reversed corners, clips a range past the last row or column, drops one that starts before the first', () => {
     expect(twoByTwo([2_000_000, 20_000, 1, 1])).toEqual([['a']])
-    expect(twoByTwo([2, 2, 0, -3])).toEqual([['a']])
     // Past 2³² a coordinate held without the clip would wrap to 1 in an Int32Array.
     expect(twoByTwo([1, 1, 2 ** 32 + 1, 2 ** 32 + 1])).toEqual([['a']])
-    expect(twoByTwo([1_048_577, 1, 1_048_578, 2], [1, 16_385, 2, 16_390], [0, 0, -1, -1])).toEqual([
+    // Starting (after the swap) before row 1 or column 1, or wholly past the sheet: dropped.
+    expect(
+      twoByTwo(
+        [2, 2, 0, 1],
+        [2, 2, 1, -3],
+        [0, 1, 2, 2],
+        [1, 0, 2, 2],
+        [1_048_577, 1, 1_048_578, 2],
+        [1, 16_385, 2, 16_390],
+      ),
+    ).toEqual([
       ['a', 'b'],
       ['c', 'd'],
     ])
@@ -646,25 +655,55 @@ describe('merge: rules the tests above leave open', () => {
     ])
   })
 
-  it('counts a visit per held row and per run, or part of one, that a merge changes; a merge is at least one', () => {
-    // maxCells + 16384 = 16484 visits. Row 1: 'x' in columns 1–10, 'y' in 11, 'z' in 12. Each merge of row 5 (not held)
-    // is 1 visit; (1,3,1,4) is 2 (row 1 and the run it splits); (1,1,1,11) is 4 (row 1, the two parts of that run and
-    // the run 'y' right after the second part). The last merge empties 'z' only while the visits before it are fewer
-    // than 16484.
-    const lastRow = (merges: number) => {
-      const { out, sb } = setup({ limits: { maxCells: 100 } })
-      sb.cells(1, 1, 10, 'x', 'x')
-      put(sb, 1, 11, 'y')
-      put(sb, 1, 12, 'z')
-      for (let k = 0; k < merges; k++) sb.merge(5, 1, 5, 2)
-      sb.merge(1, 3, 1, 4)
-      sb.merge(1, 1, 1, 11)
-      sb.merge(1, 11, 1, 12)
+  it.each([
+    [100, 100 + 16384],
+    [Number.POSITIVE_INFINITY, 1 + 3 + 16384],
+  ])(
+    'counts a visit per held row and per run, or part of one, that a merge changes (maxCells %s: %i visits)',
+    (maxCells, bound) => {
+      // Row 1: 'x' in columns 1–10, 'y' in 11, 'z' in 12: 1 held row, 3 runs. The bound is maxCells + 16384, or with
+      // maxCells Infinity the held rows and runs + 16384. Each merge of row 5 (not held) is 1 visit; (1,3,1,4) is 2 (row 1
+      // and the run it splits); (1,1,1,11) is 4 (row 1, the two parts of that run and the run 'y' right after the second
+      // part); a range of one cell is not recorded and is none. The last merge empties 'z' only while the visits before
+      // it are fewer than the bound.
+      const lastRow = (merges: number) => {
+        const { out, sb } = setup({ limits: { maxCells } })
+        sb.cells(1, 1, 10, 'x', 'x')
+        put(sb, 1, 11, 'y')
+        put(sb, 1, 12, 'z')
+        for (let k = 0; k < merges; k++) sb.merge(5, 1, 5, 2)
+        sb.merge(1, 3, 1, 4)
+        sb.merge(1, 1, 1, 11)
+        for (let k = 0; k < 10; k++) sb.merge(1, 12, 1, 12)
+        sb.merge(1, 11, 1, 12)
+        sb.end()
+        return tableOf(out.finish({}))?.rows[0]
+      }
+      expect(lastRow(bound - 7)).toEqual(['x'])
+      expect(lastRow(bound - 6)).toEqual(['x', ...Array<null>(10).fill(null), 'z'])
+    },
+  )
+
+  it('with maxCells Infinity a sheet within the bound gives the same output as with the default limits', () => {
+    const result = (opts: ExtractOptions) => {
+      const { out, sb } = setup(opts)
+      for (let row = 1; row <= 20; row++)
+        for (let column = 1; column <= 8; column++) put(sb, row, column, `${row}.${column}`)
+      sb.cells(21, 1, 8, 'r', 'r')
+      sb.repeatRow(21, 4)
+      for (let row = 1; row <= 25; row += 3) sb.merge(row, 2, row + 1, 4)
+      sb.merge(10, 8, 1, 6)
+      sb.merge(23, 1, 30, 8)
       sb.end()
-      return tableOf(out.finish({}))?.rows[0]
+      return out.finish({})
     }
-    expect(lastRow(16484 - 7)).toEqual(['x'])
-    expect(lastRow(16484 - 6)).toEqual(['x', ...Array<null>(10).fill(null), 'z'])
+    const r = result({ limits: { maxCells: Number.POSITIVE_INFINITY } })
+    expect(r).toEqual(result({}))
+    expect([r.status, tableOf(r)?.rows[0], tableOf(r)?.rowNumbers?.at(-1)]).toEqual([
+      'ok',
+      ['1.1', '1.2', null, null, '1.5', '1.6', null, null],
+      23,
+    ])
   })
 
   it('drops the half row of the cut before it applies the merges', () => {
@@ -688,17 +727,39 @@ describe('merge: rules the tests above leave open', () => {
     ])
   })
 
-  it('time stays proportional to the cells held: 409,600 merges left to right over full rows, 100,000 of the sheet', () => {
-    // Each small merge empties one cell of a row of 16,384 runs: changing a row's runs in place would move the cells
-    // after it every time.
+  it('100,000 overlapping merges of the whole sheet leave the top-left cell', () => {
     const { out, sb } = setup()
-    for (let row = 1; row <= 50; row++) for (let column = 1; column <= 16384; column++) put(sb, row, column, 'v')
-    const t0 = performance.now()
-    for (let row = 1; row <= 50; row++)
-      for (let column = 1; column < 16384; column += 2) sb.merge(row, column, row, column + 1)
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 2, 'b')
+    put(sb, 2, 1, 'c')
     for (let k = 0; k < 100_000; k++) sb.merge(1, 1, 1048576, 16384)
     sb.end()
-    expect([tableOf(out.finish({}))?.rows, performance.now() - t0 < 1000]).toEqual([[['v']], true])
+    expect(tableOf(out.finish({}))?.rows).toEqual([['a']])
+  })
+
+  it('merges take time in proportion to the cells held, not to the runs on either side of the cells they empty', () => {
+    // Rows 1, 3, 5…: 'a' in column A. Rows 2, 4, 6…: 16,384 cells, each its own run. Each merge (r − 1, c, r, c)
+    // empties cell c of row r, taken from the middle of the row outwards: changing a row's runs in place would move
+    // half of them each time, some 15 times the baseline. The baseline: the same merges without the full rows.
+    const middleOut = Array.from({ length: 16384 }, (_, k) => 8193 + (k % 2 === 0 ? k / 2 : -(k + 1) / 2))
+    const timed = (full: boolean, rows: number) => {
+      const { out, sb } = setup()
+      for (let row = 1; row <= rows; row++) {
+        if (row % 2 === 1) put(sb, row, 1, 'a')
+        else if (full) for (let column = 1; column <= 16384; column++) put(sb, row, column, 'v')
+      }
+      const started = performance.now()
+      for (let row = 2; row <= rows; row += 2) for (const column of middleOut) sb.merge(row - 1, column, row, column)
+      sb.end()
+      const ms = performance.now() - started
+      expect(tableOf(out.finish({}))?.rows).toEqual(Array.from({ length: rows / 2 }, () => ['a']))
+      return ms
+    }
+    // Compiles both paths first.
+    timed(false, 4)
+    timed(true, 4)
+    const baseline = timed(false, 120)
+    expect(timed(true, 120)).toBeLessThan(5 * baseline + 50)
   })
 
   it('a merge after end() does nothing', () => {
