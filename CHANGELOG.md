@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.1.2
+
 ### Fixed
 
 - PPTX and DOCX files with many relationships to missing parts (slides, SmartArt diagrams, footnotes, endnotes,
