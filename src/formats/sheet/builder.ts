@@ -1,3 +1,4 @@
+import { DEFAULT_LIMITS } from '../../api/limits'
 import type { Cell } from '../../api/types'
 import { Int32List } from '../../core/int32-list'
 import {
@@ -24,6 +25,9 @@ export const MAX_ROWS = 1_048_576
 
 /** The largest column number of a sheet (XLSX: column XFD). */
 export const MAX_COLUMNS = 16_384
+
+/** The merge bound of the default limits: DEFAULT_LIMITS.maxCells + MAX_COLUMNS (see SheetBuilder.#visitBound). */
+const DEFAULT_VISITS = DEFAULT_LIMITS.maxCells + MAX_COLUMNS
 
 export interface SheetInfo {
   readonly name: string
@@ -80,9 +84,11 @@ interface Drawing {
  * never larger than maxCells + MAX_COLUMNS cells, and addTable usually sees the cut itself and reports it. When it does
  * not, end() stops the output at the limit that cut the sheet, so that no row is lost without a warning.
  *
- * Merged ranges (merge) are recorded as four integers each, at most maxCells + MAX_COLUMNS of them, and end() applies
- * them to the held rows within as many visits, or within the held rows and runs + MAX_COLUMNS visits when maxCells is
- * Infinity (see #applyMerges), never materializing a range.
+ * Merged ranges (merge) are recorded as four integers each, and end() applies them to the held rows, never
+ * materializing a range, within a bound on the visits (see #applyMerges): maxCells + MAX_COLUMNS, but past the default
+ * limits' (DEFAULT_LIMITS.maxCells + MAX_COLUMNS) no more than the held rows and runs + MAX_COLUMNS, and that alone when
+ * maxCells is Infinity (see #visitBound). No more merges are recorded than that bound, except with maxCells Infinity,
+ * where every merge is.
  */
 export class SheetBuilder {
   readonly #out: ResultBuilder
@@ -90,9 +96,6 @@ export class SheetBuilder {
   /** limits.maxCells and limits.maxOutputChars: the bounds on what is held (see the class). */
   readonly #maxCells: number
   readonly #maxChars: number
-  /** maxCells + MAX_COLUMNS: the bound on the merges held and on the visits that apply them (see #applyMerges);
-   *  Infinity when maxCells is. */
-  readonly #maxVisits: number
   /** source.sheet of every block: the name as written, capped like a path element (it repeats in every block). */
   readonly #sheetName: string
   /** The path of the sheet's blocks other than its heading: the normalized name, or none when it is blank. */
@@ -103,6 +106,8 @@ export class SheetBuilder {
   readonly #excludedSheet: boolean
   /** The held rows, ascending. */
   #rows: Row[] = []
+  /** The runs of the held rows, those a repeated row shares counted for each row. */
+  #runs = 0
   /** The first and last column held; MAX_COLUMNS + 1 and 0 while nothing is. */
   #first = MAX_COLUMNS + 1
   #last = 0
@@ -153,7 +158,6 @@ export class SheetBuilder {
     this.#sheet = sheet
     this.#maxCells = out.limits.maxCells
     this.#maxChars = out.limits.maxOutputChars
-    this.#maxVisits = this.#maxCells + MAX_COLUMNS
     this.#sheetName = detach(capElement(sheet.name))
     const title = normalizeText(sheet.name)
     this.#path = title === '' ? [] : [capElement(title)]
@@ -258,6 +262,7 @@ export class SheetBuilder {
       const limit = this.#rowLimit()
       if (limit !== undefined) return this.#cutAt(limit, false)
       rows.push({ row: row + k, hidden: repeated.hidden, runs: repeated.runs })
+      this.#runs += repeated.runs.length
       this.#heldChars += this.#rowChars
       this.#shared = true
     }
@@ -270,7 +275,8 @@ export class SheetBuilder {
    *  range that starts before row 1 or column 1 is dropped (as cells outside the sheet are); the part past MAX_ROWS
    *  and MAX_COLUMNS is clipped. A range of one cell after that is not recorded and costs no visit. A coordinate that
    *  is not an integer drops the merge, as do a call after end(), a stopped output and an excluded hidden sheet. At
-   *  most maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
+   *  most as many merges are recorded as #visitBound gives for the rows and runs held so far: end() could apply no
+   *  more (see #applyMerges); with maxCells Infinity there is no such bound. */
   merge(firstRow: number, firstColumn: number, lastRow: number, lastColumn: number): void {
     if (this.#ended || this.#out.stopped || this.#excludedSheet) return
     const integers =
@@ -287,7 +293,10 @@ export class SheetBuilder {
     if (top > bottom || left > right || (top === bottom && left === right)) return
     this.#merges ??= new Int32List()
     const merges = this.#merges
-    if (merges.length >= 4 * this.#maxVisits) return
+    if (this.#maxCells !== Number.POSITIVE_INFINITY) {
+      const bound = this.#visitBound(this.#rows.length + this.#runs + MAX_COLUMNS)
+      if (merges.length >= 4 * bound) return
+    }
     merges.push(top)
     merges.push(left)
     merges.push(bottom)
@@ -361,9 +370,9 @@ export class SheetBuilder {
    *  (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held follows the
    *  table, unless the sheet was cut.
    *
-   *  Synchronous: its one pass is bounded by what is held and by the merge visits: maxCells + MAX_COLUMNS, or when
-   *  maxCells is Infinity the held rows and runs + MAX_COLUMNS, so that the pass stays linear in what is held (see
-   *  #applyMerges). The reader yields just before it. A second call does nothing. */
+   *  Synchronous: its one pass is bounded by what is held and by the merge visits, which never pass the default
+   *  limits' bound or the held rows and runs + MAX_COLUMNS, whichever is larger, so that the pass stays linear in what
+   *  is held (see #visitBound). The reader yields just before it. A second call does nothing. */
   end(): void {
     if (this.#ended) return
     this.#ended = true
@@ -420,16 +429,13 @@ export class SheetBuilder {
    * The rows changed get new runs at the end, so the runs that repeatRow shares are never changed.
    *
    * CPU bound: a visit is each held row in a merge's rows and each run (or part of one left by an earlier merge) it
-   * changes, and a merge is at least one. Once maxCells + MAX_COLUMNS visits are reached, the merges left are not
-   * applied, with no warning: a merge is formatting, not data. When maxCells is Infinity the bound is the held rows and
-   * runs (counted here, before the merges) + MAX_COLUMNS, so that end() stays linear in what is held (spec §5.2, §9).
+   * changes, and a merge is at least one. Once #visitBound visits are reached, for the held rows and runs (counted
+   * here, before the merges), the merges left are not applied, with no warning: a merge is formatting, not data.
    */
   #applyMerges(rows: readonly Row[], merges: Int32List): Row[] {
-    let maxVisits = this.#maxVisits
-    if (maxVisits === Number.POSITIVE_INFINITY) {
-      maxVisits = rows.length + MAX_COLUMNS
-      for (const { runs } of rows) maxVisits += runs.length
-    }
+    let held = rows.length + MAX_COLUMNS
+    for (const { runs } of rows) held += runs.length
+    const maxVisits = this.#visitBound(held)
     const filled: (Int32Array | undefined)[] = new Array(rows.length)
     let visits = 0
     for (let k = 0; k < merges.length && visits < maxVisits; k += 4) {
@@ -599,6 +605,7 @@ export class SheetBuilder {
     if (rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
 
     const run: Run = { column, count: n, value, display }
+    this.#runs++
     if (fresh) {
       rows.push({ row, hidden, runs: [run] })
       this.#shared = false
@@ -614,6 +621,19 @@ export class SheetBuilder {
     this.#rowChars = rowChars
     this.#heldChars += chars
     return true
+  }
+
+  /**
+   * The bound on the merge visits (see #applyMerges) and on the merges recorded (see merge), where `held` is the held
+   * rows and runs + MAX_COLUMNS (spec §5.2, §9). With maxCells Infinity it is `held`. Otherwise it is maxCells +
+   * MAX_COLUMNS, but no more than the default limits' bound or `held`, whichever is larger: at or below the default
+   * limits that is maxCells + MAX_COLUMNS, and a larger finite maxCells never lets end() take more visits than either
+   * the default limits or what is held allow (with maxCells 1e12, merges × rows would otherwise be unbounded).
+   */
+  #visitBound(held: number): number {
+    const maxCells = this.#maxCells
+    if (maxCells === Number.POSITIVE_INFINITY) return held
+    return Math.min(maxCells + MAX_COLUMNS, Math.max(DEFAULT_VISITS, held))
   }
 
   /** Whether no more cells of the sheet are taken (see cells): cut, ended, output stopped, or an excluded hidden sheet

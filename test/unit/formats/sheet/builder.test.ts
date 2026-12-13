@@ -668,11 +668,15 @@ describe('merge: rules the tests above leave open', () => {
   it.each([
     [100, 100 + 16384],
     [Number.POSITIVE_INFINITY, 1 + 3 + 16384],
+    // Past the default limits' bound (5,000,000 + 16,384), at most the held rows and runs + 16,384: here fewer.
+    [6_000_000, 5_000_000 + 16384],
+    [1e12, 5_000_000 + 16384],
   ])(
     'counts a visit per held row and per run, or part of one, that a merge changes (maxCells %s: %i visits)',
     (maxCells, bound) => {
-      // Row 1: 'x' in columns 1–10, 'y' in 11, 'z' in 12: 1 held row, 3 runs. The bound is maxCells + 16384, or with
-      // maxCells Infinity the held rows and runs + 16384. Each merge of row 5 (not held) is 1 visit; (1,3,1,4) is 2 (row 1
+      // Row 1: 'x' in columns 1–10, 'y' in 11, 'z' in 12: 1 held row, 3 runs. The bound is maxCells + 16384, but past
+      // 5,016,384 no more than the held rows and runs + 16384, and that alone with maxCells Infinity. Each merge of row 5
+      // (not held) is 1 visit, and is recorded only within the bound; (1,3,1,4) is 2 (row 1
       // and the run it splits); (1,1,1,11) is 4 (row 1, the two parts of that run and the run 'y' right after the second
       // part); a range of one cell is not recorded and is none. The last merge empties 'z' only while the visits before
       // it are fewer than the bound.
@@ -770,6 +774,33 @@ describe('merge: rules the tests above leave open', () => {
     timed(true, 4)
     const baseline = timed(false, 120)
     expect(timed(true, 120)).toBeLessThan(5 * baseline + 50)
+  })
+
+  it('with maxCells 1e12, the merges of a sheet that fits the default limits take the visits they take there', () => {
+    // 20,000 rows of 'a' and 'b', and 20,000 merges of column B over all of them: the first empties B in rows 2–20,000,
+    // and each later one still visits every row, 400M visits in all. The bound is the default limits' (5,016,384), as
+    // the held rows and runs are fewer; with maxCells + 16,384 as the bound, end() would take some 15 times as long.
+    const timed = (opts: ExtractOptions) => {
+      const { out, sb } = setup(opts)
+      for (let row = 1; row <= 20_000; row++) {
+        put(sb, row, 1, 'a')
+        put(sb, row, 2, 'b')
+      }
+      const started = performance.now()
+      for (let k = 0; k < 20_000; k++) sb.merge(1, 2, 20_000, 2)
+      sb.end()
+      return { r: out.finish({}), ms: performance.now() - started }
+    }
+    // Compiles the path first.
+    timed({})
+    const baseline = timed({})
+    const large = timed({ limits: { maxCells: 1e12 } })
+    expect(large.r).toEqual(baseline.r)
+    expect(tableOf(large.r)?.rows.slice(0, 2)).toEqual([
+      ['a', 'b'],
+      ['a', null],
+    ])
+    expect(large.ms).toBeLessThan(5 * baseline.ms + 50)
   })
 
   it('a merge after end() does nothing', () => {
