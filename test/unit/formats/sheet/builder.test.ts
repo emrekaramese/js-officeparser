@@ -1255,7 +1255,9 @@ describe('hidden content and drawing text: rules the tests above leave open', ()
     put(sb, 1, 2, 'x')
     expect(counts(out.finish({}))).toEqual([0, 0, 0])
     sb.end()
-    expect(counts(out.finish({}))).toEqual([0, 1, 1])
+    // A visible sheet whose only filled cell is hidden adds nothing and is empty.
+    const r = out.finish({})
+    expect([counts(r), r.status, r.blocks, r.stats.sheets]).toEqual([[0, 1, 1], 'empty', [], 0])
   })
 
   it('the formula warning names the first part given and counts the formulas end() has seen', () => {

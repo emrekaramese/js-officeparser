@@ -78,6 +78,10 @@ describe('classifyNumFmt', () => {
     ['_(* #,##0_)', 'number', 0],
     ['0.00;[Red]-0.00%', 'number', 0],
     ['"Q"0;yyyy', 'number', 0],
+    // East Asian era and Buddhist year codes: e, g and b are date codes.
+    ['[$-ja-JP]ggge"年"m"月"d"日"', 'date', 0],
+    ['bbbb', 'date', 0],
+    ['[$-411]e.m.d', 'date', 0],
   ] as const)('custom code %j is %s (XLSX-06)', (code, kind, decimals) => {
     expect(classifyNumFmt(164, code)).toEqual({ kind, decimals })
   })
@@ -160,6 +164,22 @@ describe('serialToIso (XLSX-30)', () => {
     [2957004, true],
   ])('out of range: %d (1904: %s) → undefined', (serial, date1904) => {
     expect(serialToIso(serial, date1904, 'date')).toBeUndefined()
+  })
+  it('a serial that rounds to the second into the year 10000 is out of range as a date; its time is midnight', () => {
+    // Below the first serial out of range (2,958,466; 2,957,004 in the 1904 system), but 10000-01-01 once rounded.
+    expect([
+      serialToIso(2958465.99999999, false, 'date'),
+      serialToIso(2957003.99999999, true, 'date'),
+      serialToIso(2958465.99999999, false, 'time'),
+      numberCell(2958465.99999999, fmt('date'), false),
+      numberCell(2957003.99999999, fmt('date'), true),
+    ]).toEqual([
+      undefined,
+      undefined,
+      '00:00:00',
+      { value: 2958465.99999999, display: '2958465.99999999' },
+      { value: 2957003.99999999, display: '2957003.99999999' },
+    ])
   })
   it('a negative or huge time is out of range', () => {
     expect([
