@@ -1,4 +1,5 @@
 import type { Cell } from '../../api/types'
+import { Int32List } from '../../core/int32-list'
 import { capElement, cellHasText, type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import { detach } from '../../core/strings'
 import { normalizeText } from '../../text/normalize'
@@ -56,6 +57,9 @@ interface Row {
  * repeatRow return false from then on. So at most one row past what maxCells allows is held: the table end() builds is
  * never larger than maxCells + MAX_COLUMNS cells, and addTable usually sees the cut itself and reports it. When it does
  * not, end() stops the output at the limit that cut the sheet, so that no row is lost without a warning.
+ *
+ * Merged ranges (merge) are recorded as four integers each, at most maxCells + MAX_COLUMNS of them, and end() applies
+ * them to the held rows within as many visits (see #applyMerges), never materializing a range.
  */
 export class SheetBuilder {
   readonly #out: ResultBuilder
@@ -63,6 +67,8 @@ export class SheetBuilder {
   /** limits.maxCells and limits.maxOutputChars: the bounds on what is held (see the class). */
   readonly #maxCells: number
   readonly #maxChars: number
+  /** maxCells + MAX_COLUMNS: the bound on the merges held and on the visits that apply them (see #applyMerges). */
+  readonly #maxVisits: number
   /** source.sheet of every block: the name as written, capped like a path element (it repeats in every block). */
   readonly #sheetName: string
   /** The path of the sheet's blocks other than its heading: the normalized name, or none when it is blank. */
@@ -79,6 +85,8 @@ export class SheetBuilder {
   #heldChars = 0
   /** The last held row shares its runs with the row it repeats (repeatRow). */
   #shared = false
+  /** The merged ranges, corrected and clipped: first row, first column, last row, last column of each; none yet. */
+  #merges: Int32List | undefined = undefined
   /** The limit that cut the sheet, once cut. */
   #cut: OutputLimit | undefined = undefined
   /** The sheet was cut within its last held row, which is then not output. */
@@ -90,6 +98,7 @@ export class SheetBuilder {
     this.#sheet = sheet
     this.#maxCells = out.limits.maxCells
     this.#maxChars = out.limits.maxOutputChars
+    this.#maxVisits = this.#maxCells + MAX_COLUMNS
     this.#sheetName = detach(capElement(sheet.name))
     const title = normalizeText(sheet.name)
     this.#path = title === '' ? [] : [capElement(title)]
@@ -187,10 +196,32 @@ export class SheetBuilder {
     return true
   }
 
-  /** XLSX-08: value top-left, the other filled cells of the range become null; never materializes the range. */
-  // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
+  /** XLSX-08: value top-left, the other filled cells of the range become null; never materializes the range.
+   *
+   *  Only records the range: end() applies it, to the rows held then. The corners of a reversed range are swapped and
+   *  the part outside rows 1…MAX_ROWS and columns 1…MAX_COLUMNS is clipped; a range of one cell after that does
+   *  nothing. A coordinate that is not an integer drops the merge, as do a call after end() and a stopped output. At
+   *  most maxCells + MAX_COLUMNS merges are recorded: end() could apply no more (see #applyMerges). */
   merge(firstRow: number, firstColumn: number, lastRow: number, lastColumn: number): void {
-    // Merges are not applied yet.
+    if (this.#ended || this.#out.stopped) return
+    const integers =
+      Number.isInteger(firstRow) &&
+      Number.isInteger(firstColumn) &&
+      Number.isInteger(lastRow) &&
+      Number.isInteger(lastColumn)
+    if (!integers) return
+    const top = Math.max(Math.min(firstRow, lastRow), 1)
+    const bottom = Math.min(Math.max(firstRow, lastRow), MAX_ROWS)
+    const left = Math.max(Math.min(firstColumn, lastColumn), 1)
+    const right = Math.min(Math.max(firstColumn, lastColumn), MAX_COLUMNS)
+    if (top > bottom || left > right || (top === bottom && left === right)) return
+    this.#merges ??= new Int32List()
+    const merges = this.#merges
+    if (merges.length >= 4 * this.#maxVisits) return
+    merges.push(top)
+    merges.push(left)
+    merges.push(bottom)
+    merges.push(right)
   }
 
   /** XLSX-16: one FORMULA_RESULT_MISSING warning per sheet, with count, on `part`. */
@@ -208,14 +239,17 @@ export class SheetBuilder {
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
-   *  Synchronous: its one pass is bounded by what is held (see the class); the reader yields just before it. A second
-   *  call does nothing. */
+   *  Synchronous: its one pass is bounded by what is held and by the merge visits (see the class); the reader yields
+   *  just before it. A second call does nothing. */
   end(): void {
     if (this.#ended) return
     this.#ended = true
-    const rows = this.#rows
+    let rows = this.#rows
     this.#rows = []
     if (this.#half) rows.pop()
+    const merges = this.#merges
+    this.#merges = undefined
+    if (merges !== undefined && rows.length > 0) rows = this.#applyMerges(rows, merges)
     // The column range of what is left.
     let first = MAX_COLUMNS + 1
     let last = 0
@@ -238,6 +272,70 @@ export class SheetBuilder {
   // biome-ignore lint/correctness/noUnusedFunctionParameters: the roadmap §3.3 signature; the body is not written yet
   excludes(row: number, column: number): boolean {
     return false
+  }
+
+  /**
+   * Applies `merges` to `rows` (not empty) in their order and returns the rows left with a filled cell (XLSX-08).
+   *
+   * A merge empties the filled cells of its range but the top-left one. Its rows are found among the held rows by
+   * binary search. A row it empties cells of gets, once, next-filled pointers over the row's own columns (see
+   * filledColumns), so a merge skips the cells already empty and each cell is emptied once; no range is materialized.
+   * The rows changed get new runs at the end, so the runs that repeatRow shares are never changed.
+   *
+   * CPU bound: a visit is each held row in a merge's rows and each run (or part of one left by an earlier merge) it
+   * changes, and a merge is at least one. Once maxCells + MAX_COLUMNS visits are reached, the merges left are not
+   * applied, with no warning: a merge is formatting, not data.
+   */
+  #applyMerges(rows: readonly Row[], merges: Int32List): Row[] {
+    const filled: (Int32Array | undefined)[] = new Array(rows.length)
+    let visits = 0
+    for (let k = 0; k < merges.length && visits < this.#maxVisits; k += 4) {
+      const top = merges.at(k)
+      const left = merges.at(k + 1)
+      const bottom = merges.at(k + 2)
+      const right = merges.at(k + 3)
+      let visited = 0
+      for (let i = search(rows.length, (j) => (rows[j] as Row).row < top); i < rows.length; i++) {
+        const { row, runs } = rows[i] as Row
+        if (row > bottom) break
+        visited++
+        // The cells the merge empties in this row (all of its columns but the top-left cell), as indexes from the
+        // row's first column.
+        const base = (runs[0] as Run).column
+        const tail = runs[runs.length - 1] as Run
+        const from = Math.max(row === top ? left + 1 : left, base) - base
+        const to = Math.min(right, tail.column + tail.count - 1) - base
+        if (from > to) continue
+        let next = filled[i]
+        if (next === undefined) {
+          // A row gets its pointers when a merge first empties a cell of it: skip it while no run meets those cells.
+          const met = search(runs.length, (j) => {
+            const run = runs[j] as Run
+            return run.column + run.count - 1 < base + from
+          })
+          if (met === runs.length || (runs[met] as Run).column > base + to) continue
+          next = filledColumns(runs)
+          filled[i] = next
+        }
+        for (let c = find(next, from), last = -2; c <= to; last = c, c = find(next, c + 1)) {
+          // A run changes: counted at the first of its cells emptied here.
+          if (c !== last + 1 || startsRun(runs, base + c)) visited++
+          next[c] = c + 1
+        }
+      }
+      visits += Math.max(visited, 1)
+    }
+    const kept: Row[] = []
+    for (let i = 0; i < rows.length; i++) {
+      const held = rows[i] as Row
+      const next = filled[i]
+      if (next === undefined) kept.push(held)
+      else {
+        const runs = filledRuns(held.runs, next)
+        if (runs.length > 0) kept.push({ row: held.row, hidden: held.hidden, runs })
+      }
+    }
+    return kept
   }
 
   /** The heading and the table of `rows` (not empty) over columns `first`…`last`; the sheet is counted if one stays. */
@@ -313,4 +411,63 @@ export class SheetBuilder {
     this.#half = half
     return false
   }
+}
+
+/** The first index below `n` for which `before` is false; `before` holds for a prefix of the indexes. */
+function search(n: number, before: (i: number) => boolean): number {
+  let low = 0
+  let high = n
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (before(middle)) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/**
+ * The next-filled pointers of a row (see #applyMerges), its first column at index 0: a filled column points to itself,
+ * an empty one to the column after it, and the index past the row's last column to itself. One entry per column of
+ * the row: within the held area.
+ */
+function filledColumns(runs: readonly Run[]): Int32Array {
+  const base = (runs[0] as Run).column
+  const tail = runs[runs.length - 1] as Run
+  const width = tail.column + tail.count - base
+  const next = new Int32Array(width + 1)
+  for (let c = 0; c < width; c++) next[c] = c + 1
+  for (const { column, count } of runs) for (let c = column - base, end = c + count; c < end; c++) next[c] = c
+  next[width] = width
+  return next
+}
+
+/** The first filled column at or after `c` (or the index past the row); halves the paths it follows. */
+function find(next: Int32Array, c: number): number {
+  while (next[c] !== c) {
+    const after = next[next[c] as number] as number
+    next[c] = after
+    c = after
+  }
+  return c
+}
+
+/** Whether a run of `runs` starts at `column`. */
+function startsRun(runs: readonly Run[], column: number): boolean {
+  return runs[search(runs.length, (j) => (runs[j] as Run).column < column)]?.column === column
+}
+
+/** The runs of a row left with the cells `next` marks filled: the parts of each run, or the run itself when it is whole. */
+function filledRuns(runs: readonly Run[], next: Int32Array): Run[] {
+  const base = (runs[0] as Run).column
+  const parts: Run[] = []
+  for (const run of runs) {
+    const end = run.column - base + run.count
+    for (let c = find(next, run.column - base); c < end; ) {
+      let d = c + 1
+      while (d < end && next[d] === d) d++
+      parts.push(d - c === run.count ? run : { column: base + c, count: d - c, value: run.value, display: run.display })
+      c = find(next, d)
+    }
+  }
+  return parts
 }
