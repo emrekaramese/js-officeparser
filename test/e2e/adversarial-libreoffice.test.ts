@@ -97,6 +97,14 @@ describe.skipIf(process.platform === 'win32')('convertWithLibreOffice (roadmap Â
     const cause = (err as Error).cause as string
     expect([cause.length, cause.endsWith('TAIL')]).toEqual([2048, true])
   })
+  it.each([
+    ['an empty output', 'big 0', 0],
+    ['an output', `ok ${b64(minimalDocx())}`, minimalDocx().length],
+  ])('returns %s with no other memory behind it', async (_, command, length) => {
+    const out = await run(scratchDir(), command)
+    // .buffer is reachable by the caller: it must hold the output and nothing else (no uninitialised heap).
+    expect([out.byteLength, out.byteOffset, out.buffer.byteLength]).toEqual([length, 0, length])
+  })
   it('accepts output of exactly maxBytes and rejects one byte more', async () => {
     const t = scratchDir()
     expect(await run(t, 'big 1000', { maxBytes: 1000 })).toHaveLength(1000)

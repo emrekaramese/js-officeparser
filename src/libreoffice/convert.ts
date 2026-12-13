@@ -1,7 +1,7 @@
 // One LibreOffice conversion: a private folder and a fresh profile per file, the output checked before it is read,
 // and the folder removed on every path.
-import type { Stats } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants, type Stats } from 'node:fs'
+import { lstat, mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -64,18 +64,50 @@ async function lstatIfPresent(path: string): Promise<Stats | undefined> {
   }
 }
 
+// O_NOFOLLOW: a symbolic link put in place after the lstat fails to open (ELOOP) instead of being followed.
+// O_NONBLOCK: a FIFO opens at once instead of waiting for a writer. Windows has neither; the lstat checks stand there.
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+
+/**
+ * Reads the output through one handle, so that the checks hold for the file actually read: it must still be a regular
+ * file of at most maxBytes, and no more than the size it had then is read.
+ */
+async function readOutput(path: string, maxBytes: number): Promise<Uint8Array> {
+  const handle = await open(path, OPEN_FLAGS).catch((e: unknown) => {
+    throw (e as NodeJS.ErrnoException).code === 'ELOOP' ? new Error(notRegular) : e
+  })
+  try {
+    const stats = await handle.stat()
+    if (!stats.isFile()) throw new Error(notRegular)
+    if (stats.size > maxBytes) throw new Error(tooLarge(maxBytes))
+    // Zeroed and sized from the handle, so nothing but the bytes read can reach the caller, not even through .buffer.
+    const data = new Uint8Array(stats.size)
+    let length = 0
+    while (length < data.length) {
+      const { bytesRead } = await handle.read(data, length, data.length - length, length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    return length === data.length ? data : data.slice(0, length)
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Converts `bytes` with soffice in a new folder under job.tempDir (mode 0700), which holds the hardened profile, the
  * input (in/, mode 0600) and the output (out/). Each input filter is tried until one leaves an output file. Success is
- * a clean exit and a regular output file of at most maxBytes; the folder is removed whatever happens. Rejects with
- * signal.reason on abort, with LibreOfficeError for an unclean exit, the timeout or no output, and with Error for an
- * output that is too large or not a regular file, or when soffice cannot be started.
+ * a clean exit and a regular output file of at most maxBytes. Rejects with signal.reason on abort, with
+ * LibreOfficeError for an unclean exit, the timeout or no output, and with Error for an output that is too large or not
+ * a regular file, or when soffice cannot be started. The folder is removed whatever happens; an error in removing it
+ * is the outcome only after a success, never in place of the conversion's own error.
  */
 export async function convertFile(bytes: Uint8Array, job: ConvertJob): Promise<Uint8Array> {
   const { signal } = job
   if (signal?.aborted) throw signal.reason
   // Absolute, because soffice runs inside the folder and its arguments must not depend on its working directory.
   const dir = await mkdtemp(join(resolve(job.tempDir), 'js-officeparser-'))
+  let failed = false
   try {
     const profile = join(dir, 'profile')
     await mkdir(join(profile, 'user'), { recursive: true })
@@ -118,13 +150,19 @@ export async function convertFile(bytes: Uint8Array, job: ConvertJob): Promise<U
       if (!cleanExit(run)) throw exitError(run)
       if (!stats.isFile()) throw new Error(notRegular)
       if (stats.size > job.maxBytes) throw new Error(tooLarge(job.maxBytes))
-      const data = await readFile(output)
-      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      // `return await`: the catch and finally below must see how the read ends.
+      return await readOutput(output, job.maxBytes)
     }
     if (last !== undefined && !cleanExit(last)) throw exitError(last)
     throw new LibreOfficeError('no-output', noOutput, last?.stderrTail ?? '')
+  } catch (e) {
+    failed = true
+    throw e
   } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+    const removed = rm(dir, { recursive: true, force: true, maxRetries: 5 })
+    // After a failure its own error wins (signal.reason, a timeout): a folder that will not go then (EBUSY or EPERM,
+    // most likely just after a kill) must not hide it.
+    await (failed ? removed.catch(() => {}) : removed)
   }
 }
 
