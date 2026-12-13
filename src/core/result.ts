@@ -738,10 +738,11 @@ const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normaliz
  * Whether a table cell holds text: null never does, a number or a boolean always does, a string does when its
  * normalized text is not empty. The one test of table text: addTable, the probe and the table readers (hidden-table
  * counts, TableReader.rows()) all use it, so they agree on which tables produce text. A normalized cell gives the same
- * answer (normalizeText is idempotent).
+ * answer (normalizeText is idempotent). It stops at the first kept character (hasText), so that a cell left out
+ * unread, such as a hidden cell referencing a long shared string, costs no time in proportion to its length.
  */
 export function cellHasText(cell: Cell): boolean {
-  return cell !== null && (typeof cell !== 'string' || normalizeText(cell) !== '')
+  return cell !== null && (typeof cell !== 'string' || hasText(cell))
 }
 
 /** Whether a row holds a cell with text. */

@@ -3,7 +3,7 @@ import type { TableBlock } from '../../src/api/types.ts'
 import { extract } from '../../src/index.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { heldWhileReading, MiB } from '../helpers/heap.ts'
-import { buildXlsx, type XlsxSpec } from '../helpers/xlsx.ts'
+import { buildXlsx, colName, type XlsxSpec } from '../helpers/xlsx.ts'
 
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const read = async (spec: XlsxSpec, opts = {}) => asSuccess(await extract(buildXlsx(spec), opts))
@@ -84,6 +84,44 @@ it('a 1M-character shared string referenced by 20,000 cells is cut at maxOutputC
   ])
   expect(checks).toBeGreaterThan(64 * 4)
   expect(held).toBeLessThan(32 * MiB)
+})
+
+it('hidden rows and columns that reference a 4M-character shared string cost no time per character (default options)', {
+  timeout: 120_000,
+}, async () => {
+  // Shared string 0 has 4,000,000 characters, 1 is 'x' and 2 is 'v'. Row 1 is hidden and has 150 cells; column B is
+  // hidden and has a cell in each of rows 2–151, whose column A is 'v'. Every hidden cell references `ref`. A hidden
+  // cell is left out without being charged to any limit, so testing whether it is filled must not read the whole
+  // string (normalizing it costs some 300 × 4M characters). The baseline: the same workbook referencing 'x'.
+  const sst = `<sst xmlns="${NS}"><si><t>${'a'.repeat(4_000_000)}</t></si><si><t>x</t></si><si><t>v</t></si></sst>`
+  const workbook = (ref: number) => {
+    const cells = Array.from({ length: 150 }, (_, k) => `<c r="${colName(k + 1)}1" t="s"><v>${ref}</v></c>`)
+    const rows = Array.from(
+      { length: 150 },
+      (_, k) => `<row r="${k + 2}"><c r="A${k + 2}" t="s"><v>2</v></c><c r="B${k + 2}" t="s"><v>${ref}</v></c></row>`,
+    )
+    const cols = '<cols><col min="2" max="2" hidden="1"/></cols>'
+    const xml = sheetXml(`<row r="1" hidden="1">${cells.join('')}</row>${rows.join('')}`, '', cols)
+    return buildXlsx({ sst, sheets: [{ name: 'S', xml }] })
+  }
+  const timed = async (bytes: Uint8Array) => {
+    const started = performance.now()
+    const r = asSuccess(await extract(bytes))
+    return { r, ms: performance.now() - started }
+  }
+  const small = workbook(1)
+  const large = workbook(0)
+  // Compiles the path first.
+  await timed(small)
+  const baseline = await timed(small)
+  const probe = await timed(large)
+  expect(probe.r).toEqual(baseline.r)
+  expect([probe.r.status, tableOf(probe.r)?.rows.length, probe.r.hidden]).toMatchObject([
+    'ok',
+    150,
+    { rows: 1, columns: 1 },
+  ])
+  expect(probe.ms).toBeLessThan(5 * baseline.ms + 50)
 })
 
 it('a lying sst@count and out-of-range indexes give null cells and General formats', async () => {
