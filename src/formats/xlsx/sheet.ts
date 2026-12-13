@@ -2,6 +2,7 @@ import type { Cell } from '../../api/types'
 import { type ResultBuilder, StopReading } from '../../core/result'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import { isTrue } from '../../xml/xsd'
 import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
 import { GENERAL, type NumFmt, numberCell } from '../sheet/numfmt'
 import { CellText, TEXTLESS } from './strings'
@@ -20,14 +21,40 @@ export function columnOf(letters: string): number | undefined {
 }
 
 /**
+ * Letters then digits (`B3`, `b3`), row 1…1,048,576, column A…XFD; anything else → undefined: no letter or no digit,
+ * anything after the digits, a sign, `$` or white space. Leading zeros are digits like any other (`A01` is A1).
+ */
+export function parseRef(ref: string): { readonly row: number; readonly column: number } | undefined {
+  const letters = leadingLetters(ref)
+  const column = columnOf(ref.slice(0, letters))
+  if (column === undefined) return undefined
+  let row = 0
+  for (let i = letters; i < ref.length; i++) {
+    const c = ref.charCodeAt(i)
+    if (c < 0x30 || c > 0x39) return undefined
+    row = row * 10 + (c - 0x30)
+    if (row > MAX_ROWS) return undefined
+  }
+  return row === 0 ? undefined : { row, column }
+}
+
+/**
  * The column of a cell ref (`B3`, `b3`): columnOf its leading ASCII letters; MAX_COLUMNS + 1 when they name a column
  * past XFD (`XFE1`, `AAAA1`), which puts the cell outside the sheet; undefined when it has none (`1A`, `Ç1`, '').
  */
 function refColumn(ref: string): number | undefined {
+  const letters = leadingLetters(ref)
+  return letters === 0 ? undefined : (columnOf(ref.slice(0, letters)) ?? MAX_COLUMNS + 1)
+}
+
+/**
+ * How many ASCII letters `ref` starts with, counted up to four: a fourth already makes it a column past XFD, so the
+ * rest is not scanned.
+ */
+function leadingLetters(ref: string): number {
   let end = 0
-  // A fourth letter already makes it a column past XFD: the rest is not scanned.
   while (end < 4 && end < ref.length && isLetter(ref.charCodeAt(end))) end++
-  return end === 0 ? undefined : (columnOf(ref.slice(0, end)) ?? MAX_COLUMNS + 1)
+  return end
 }
 
 function isLetter(c: number): boolean {
@@ -92,7 +119,18 @@ export interface CellCtx {
  * Reads a worksheet part (`x:worksheet`) into `sb` (XLSX-03, -07): the cells of `x:sheetData/x:row/x:c`, in document
  * order, each with its value. A root element other than `x:worksheet` is CORRUPT (the sheet is skipped). Nothing is
  * read ahead or allocated by `<dimension>`: rows are streamed and an empty cell is never given. Formulas are never
- * evaluated or expanded; only the cells are read, nothing else of the part (data validations, headers, extLst).
+ * evaluated or expanded; only the cells, the hidden rows and columns and the merged ranges are read, nothing else of
+ * the part (data validations, headers, extLst).
+ *
+ * Hidden rows and columns (XLSX-25, -36) and merged ranges (XLSX-08) are given to `sb`, which applies them. A row whose
+ * `@hidden` is true (isTrue: `1`, or `true` as LibreOffice writes it) is given to sb.hideRow before its first cell, so
+ * that sb.excludes sees it for every cell of the row. An `x:cols/x:col` whose `@hidden` is true is given to
+ * sb.hideColumns when its `@min` and `@max` are both positive integers (one past XFD reads as the column after it, so
+ * that sb.hideColumns clips the range, or ignores it when it lies wholly past XFD), and only before the first `x:c` of
+ * `x:sheetData`: a later one, which the schema does not allow, is ignored. `[Plan kararı]` `x:sheetFormatPr@zeroHeight`
+ * is not read: Excel still writes `hidden="1"` on each row it hides. An `x:mergeCells/x:mergeCell@ref` of two refs
+ * `FIRST:LAST`, each one that parseRef reads, is given to sb.merge; any other (one ref, three, a ref outside the sheet)
+ * is ignored.
  *
  * A row's number is its `@r` when that is a positive integer, else the row before plus one (the first row 1). A cell's
  * column is that of the leading letters of its `@r` (columnOf), else, when `@r` is missing or starts with no ASCII
@@ -141,12 +179,13 @@ export class WorksheetReader implements XmlHandler {
   readonly #text: CellText
   #depth = 0
   /**
-   * Whether the open element at depth 2 is an `x:sheetData`, the one at depth 3 an `x:row` in it, and the one at depth
-   * 4 an `x:c` in that; whether the one at depth 5 is an `x:v` of that cell whose text is read, or an `x:is` of an
-   * inline string. Each is set when an element of its depth starts: whatever opens at a depth is inside the one open at
-   * the depth above, which started after the last one there ended.
+   * What the open element at depth 2 is: an `x:sheetData`, `x:cols` or `x:mergeCells`, or none of them (''). Whether
+   * the one at depth 3 is an `x:row` in an `x:sheetData`, and the one at depth 4 an `x:c` in that; whether the one at
+   * depth 5 is an `x:v` of that cell whose text is read, or an `x:is` of an inline string. Each is set when an element
+   * of its depth starts: whatever opens at a depth is inside the one open at the depth above, which started after the
+   * last one there ended.
    */
-  #inData = false
+  #section: 'sheetData' | 'cols' | 'mergeCells' | '' = ''
   #inRow = false
   #inCell = false
   #inValue = false
@@ -160,6 +199,8 @@ export class WorksheetReader implements XmlHandler {
   /** The number of the row read last, and the column of the cell read last in it; 0 before the first. */
   #row = 0
   #column = 0
+  /** An `x:c` of `x:sheetData` has started: an `x:col` no longer hides columns. */
+  #cellSeen = false
   /** The open cell is not read: the sheet was cut, or the cell is outside the sheet. Its text is not even joined. */
   #skip = false
   /** The open cell's `@t` (trimmed) and `@s`, and whether it has a `@vm`. */
@@ -226,6 +267,7 @@ export class WorksheetReader implements XmlHandler {
     } else if (depth === 4) {
       this.#inCell = this.#inRow && x && name.local === 'c'
       if (!this.#inCell) return
+      this.#cellSeen = true
       const r = attrs.get('r')
       const column = (r === undefined ? undefined : refColumn(r)) ?? this.#column + 1
       this.#column = column
@@ -236,13 +278,22 @@ export class WorksheetReader implements XmlHandler {
       this.#richValue = attrs.get('vm') !== undefined
       this.#formula = this.#cached = this.#inlineText = false
     } else if (depth === 3) {
-      this.#inRow = this.#inData && x && name.local === 'row'
-      if (!this.#inRow) return
-      const r = unsignedInt(attrs.get('r'), MAX_ROWS)
-      this.#row = r !== undefined && r > 0 ? r : this.#row + 1
-      this.#column = 0
+      const section = x ? this.#section : ''
+      this.#inRow = section === 'sheetData' && name.local === 'row'
+      if (this.#inRow) {
+        const r = unsignedInt(attrs.get('r'), MAX_ROWS)
+        this.#row = r !== undefined && r > 0 ? r : this.#row + 1
+        this.#column = 0
+        // Before the row's first cell: sb.excludes then sees it hidden (see the class).
+        if (isTrue(attrs.get('hidden'))) this.#sb.hideRow(this.#row)
+      } else if (section === 'cols' && name.local === 'col' && !this.#cellSeen) {
+        this.#col(attrs)
+      } else if (section === 'mergeCells' && name.local === 'mergeCell') {
+        this.#mergeCell(attrs.get('ref'))
+      }
     } else if (depth === 2) {
-      this.#inData = x && name.local === 'sheetData'
+      const local = x ? name.local : ''
+      this.#section = local === 'sheetData' || local === 'cols' || local === 'mergeCells' ? local : ''
     } else if (!x || name.local !== 'worksheet') {
       throw unexpectedRoot(name, this.#part)
     }
@@ -264,6 +315,25 @@ export class WorksheetReader implements XmlHandler {
     const depth = this.#depth
     // #tDepth is 0 while no x:t is open, and text comes only inside the root (depth 1 and deeper).
     if (depth === 5 ? this.#inValue : depth === this.#tDepth) this.#text.append(text)
+  }
+
+  /** An `x:col` (before the first cell): hides its columns when it is hidden and its bounds are valid (see the class). */
+  #col(attrs: XmlAttrs): void {
+    if (!isTrue(attrs.get('hidden'))) return
+    const min = unsignedInt(attrs.get('min'), MAX_COLUMNS)
+    const max = unsignedInt(attrs.get('max'), MAX_COLUMNS)
+    if (min !== undefined && max !== undefined && min > 0 && max > 0) this.#sb.hideColumns(min, max)
+  }
+
+  /** An `x:mergeCell@ref`: merges its range when it is `FIRST:LAST`, two refs parseRef reads (see the class). */
+  #mergeCell(ref: string | undefined): void {
+    const colon = ref?.indexOf(':') ?? -1
+    if (ref === undefined || colon < 0) return
+    const first = parseRef(ref.slice(0, colon))
+    if (first === undefined) return
+    // A third ref leaves a colon in the second part, which parseRef does not read.
+    const last = parseRef(ref.slice(colon + 1))
+    if (last !== undefined) this.#sb.merge(first.row, first.column, last.row, last.column)
   }
 
   /** Gives the cell just read to the sheet builder and warns on what it does not extract, unless it is not read. */
