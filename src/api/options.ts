@@ -139,7 +139,7 @@ export function typeName(x: unknown): string {
  * be detached. Creating a view of a detached buffer throws a TypeError in every engine, while the ES2024 getter
  * `ArrayBuffer.prototype.detached` is not available everywhere.
  */
-function isDetached(buffer: ArrayBufferLike): boolean {
+export function isDetached(buffer: ArrayBufferLike): boolean {
   if (!isArrayBuffer(buffer)) return false
   try {
     new Uint8Array(buffer, 0, 0)

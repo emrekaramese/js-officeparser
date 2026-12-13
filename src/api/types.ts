@@ -32,7 +32,10 @@ export type Converter = (file: {
   to: OfficeFormat
   /** Equals limits.maxInputBytes; the converter should not produce a larger file. */
   maxBytes: number
+  /** The extract call's signal. When it aborts, extract rejects with signal.reason at once, even if the converter keeps running. */
   signal?: AbortSignal
+  /** True when this entry point reads the file natively, so returning null makes it read it without conversion. */
+  native?: boolean
 }) => Promise<Uint8Array | null>
 
 export type ConvertibleFormat = 'doc' | 'xls' | 'ppt' | 'xlsb' | 'odt' | 'ods' | 'odp' | 'rtf'

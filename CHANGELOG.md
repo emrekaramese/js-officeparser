@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- `native` on the converter argument: whether the entry point could read the file without the converter (always
+  `false` in 2.3.0).
+
+### Changed
+
+- Aborting `signal` rejects `extract` at once, even when the converter ignores the signal.
+- A converter that returns a Uint8Array over a detached buffer gives `CONVERSION_FAILED` instead of `INTERNAL`.
+
 ## 2.2.0
 
 ### Added

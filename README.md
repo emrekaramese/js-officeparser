@@ -615,7 +615,7 @@ Every document problem resolves to a result with `status: 'error'` and an `error
 | `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                      |
 | `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                              |
 | `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                         |
-| `CONVERSION_FAILED`  | The convert hook threw, or returned a file of the wrong format.                                                                                                                                                                  |
+| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format, or returned a detached buffer.                                                                                                                                      |
 | `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs. |
 
 - The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
@@ -756,7 +756,9 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   larger than `maxBytes` (equal to `limits.maxInputBytes`).
 - **`result.conversion`.** It holds `{ from, to }` whenever the converter was called and did not return `null`, on
   success and on failure.
-- **Cancellation.** The `signal` passed to `extract` is passed on to the converter.
+- **Cancellation.** The `signal` passed to `extract` is passed on to the converter. If it aborts, `extract` rejects with
+  `signal.reason` at once, even when the converter ignores the signal; the converter also receives `native`, which is
+  `false` in 2.3.0.
 
 An official LibreOffice converter, `js-officeparser/libreoffice`, is planned for 2.3.0.
 

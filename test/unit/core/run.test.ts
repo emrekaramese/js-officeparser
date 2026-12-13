@@ -335,15 +335,66 @@ describe('convert hook', () => {
     expect(convert.mock.calls[0]?.[0]).toMatchObject({ from: 'ppt', to: 'pptx', maxBytes: 104857600 })
     expect(r).toMatchObject({ status: 'ok', format: 'pptx', conversion: { from: 'ppt', to: 'pptx' } })
   })
-  it('passes the original bytes, and the signal only when one is given', async () => {
+  it('passes the original bytes, native: false always, and the signal only when one is given', async () => {
     const input = ppt()
     const convert = vi.fn<Converter>(async () => null)
     await runExtract(input, { convert }, R, 'js-officeparser')
     const signal = new AbortController().signal
     await runExtract(input, { convert, signal }, R, 'js-officeparser')
-    expect(convert.mock.calls[0]?.[0].bytes).toEqual(input)
-    expect(convert.mock.calls[0]?.[0]).not.toHaveProperty('signal')
-    expect(convert.mock.calls[1]?.[0].signal).toBe(signal)
+    const [first, second] = convert.mock.calls.map(([file]) => file)
+    expect(Object.keys(first ?? {})).toEqual(['bytes', 'from', 'to', 'maxBytes', 'native'])
+    expect(Object.keys(second ?? {})).toEqual(['bytes', 'from', 'to', 'maxBytes', 'signal', 'native'])
+    expect(first).toMatchObject({ bytes: input, native: false })
+    expect(second?.signal).toBe(signal)
+  })
+  describe('D04: the converter races the signal', () => {
+    it('rejects with signal.reason while a converter that ignores the signal still runs', async () => {
+      const c = new AbortController()
+      const reason = new Error('stop')
+      const convert = vi.fn<Converter>(() => {
+        setTimeout(() => c.abort(reason), 10)
+        return new Promise<never>(() => {})
+      })
+      await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+      expect(convert).toHaveBeenCalledTimes(1)
+    })
+    it('leaves no unhandled rejection when the converter fails after the abort', async () => {
+      const c = new AbortController()
+      const reason = new Error('stop')
+      let fail = () => {}
+      const convert: Converter = () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('late'))
+          setTimeout(() => c.abort(reason), 10)
+        })
+      await expect(runExtract(ppt(), { convert, signal: c.signal }, R, 'js-officeparser')).rejects.toBe(reason)
+      fail()
+      await new Promise((r) => setTimeout(r, 20)) // vitest fails the run on an unhandled rejection
+    })
+    it('still maps a converter that throws synchronously to CONVERSION_FAILED', async () => {
+      const boom = new Error('sync')
+      const convert = (() => {
+        throw boom
+      }) as Converter
+      const signal = new AbortController().signal
+      const r = asFailure(await runExtract(ppt(), { convert, signal }, R, 'js-officeparser'))
+      expect(r.error.code).toBe('CONVERSION_FAILED')
+      expect(r.error.cause).toBe(boom)
+    })
+  })
+  it('D19: a converter returning a view of a detached buffer gives CONVERSION_FAILED, not INTERNAL', async () => {
+    const convert: Converter = async () => {
+      const out = buildPptx({ slides: [{ shapes: '' }] })
+      const buffer = out.buffer as ArrayBuffer
+      structuredClone(buffer, { transfer: [buffer] })
+      return out
+    }
+    const r = asFailure(await runExtract(ppt(), { convert }, R, 'js-officeparser'))
+    expect(r).toMatchObject({
+      format: 'ppt',
+      conversion: { from: 'ppt', to: 'pptx' },
+      error: { code: 'CONVERSION_FAILED', message: 'The converter returned a detached buffer.' },
+    })
   })
   it.each([
     ['null', async () => null, { code: 'UNSUPPORTED_FORMAT' }, 'ppt'],

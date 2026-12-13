@@ -1,6 +1,6 @@
 // Type-level checks: tsc verifies them (pnpm typecheck); at runtime vitest only sees no-op assertions.
 import { expectTypeOf } from 'vitest'
-import type { HiddenKind, HiddenSummary, InflateRaw, Warning, WarningKind } from '../../src/api/types.ts'
+import type { Converter, HiddenKind, HiddenSummary, InflateRaw, Warning, WarningKind } from '../../src/api/types.ts'
 import type * as root from '../../src/index.ts'
 import type { Block, ExtractOptions, ExtractResult } from '../../src/index.ts'
 import type * as pptx from '../../src/pptx.ts'
@@ -20,6 +20,7 @@ it('keeps the internal helper types in step with the public ones', () => {
   expectTypeOf<InflateRaw>().toEqualTypeOf<NonNullable<ExtractOptions['inflateRaw']>>()
   expectTypeOf<WarningKind>().toEqualTypeOf<NonNullable<Warning['kind']>>()
   expectTypeOf<HiddenKind>().toEqualTypeOf<Exclude<keyof HiddenSummary, 'found' | 'included' | 'complete'>>()
+  expectTypeOf<Parameters<Converter>[0]['native']>().toEqualTypeOf<boolean | undefined>()
 })
 
 it('gives js-officeparser/pptx the signatures and types of the root entry point', () => {

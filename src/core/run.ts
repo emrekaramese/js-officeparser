@@ -1,5 +1,5 @@
 import { DocError, ExtractError, InputReadError } from '../api/errors'
-import { assertInput, isUint8Array, resolveOptions, typeName } from '../api/options'
+import { assertInput, isDetached, isUint8Array, resolveOptions, typeName } from '../api/options'
 import type {
   Conversion,
   Converter,
@@ -222,11 +222,12 @@ class Run {
       maxBytes: limits.maxInputBytes,
     }
     if (opts.signal !== undefined) file.signal = opts.signal
+    file.native = false
     // An abort while the input was read never starts the converter.
     scheduler.check()
     let output: unknown
     try {
-      output = await convert(file)
+      output = await raceAbort(convert(file), opts.signal)
     } catch (err) {
       // After an abort, the converter's failure (its own AbortError, say) reports the abort.
       scheduler.check()
@@ -242,6 +243,11 @@ class Run {
     if (!isUint8Array(output)) {
       const message = 'The converter returned neither a file nor null.'
       const cause = new TypeError(`The converter must return a Uint8Array or null, got ${typeName(output)}`)
+      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
+    }
+    if (isDetached(output.buffer)) {
+      const message = 'The converter returned a detached buffer.'
+      const cause = new TypeError('The converter returned a Uint8Array whose buffer was transferred')
       return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
     }
     // The converted file is untrusted input: the same limits, detection and part policy, with a fresh byte budget.
@@ -285,6 +291,33 @@ class Run {
     if (this.#conversion !== undefined) result.conversion = this.#conversion
     return result
   }
+}
+
+/**
+ * Settles with `value`, or rejects with `signal.reason` the moment the signal aborts, whichever comes first. A value
+ * that loses the race is abandoned, and its later rejection is swallowed so it cannot go unhandled.
+ */
+function raceAbort<T>(value: PromiseLike<T> | T, signal: AbortSignal | undefined): Promise<T> {
+  const work = Promise.resolve(value)
+  if (signal === undefined) return work
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason)
+    if (signal.aborted) {
+      work.catch(() => {})
+      return onAbort()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(v)
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(e)
+      },
+    )
+  })
 }
 
 const isOffice = (format: DetectedFormat): format is OfficeFormat =>
