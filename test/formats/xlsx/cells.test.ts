@@ -485,6 +485,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
 
   it('a cell outside the sheet gives no value and no warning', async () => {
     const cells =
+      '<c r="A1" t="inlineStr"><is><t>a</t></is></c>' +
       '<c r="XFE1"><f>1</f></c><c r="AAAA1" vm="1"><v>1</v></c><c><f>1</f></c><c r="XFD1" vm="1"><f>1</f></c>'
     const far = '<row r="1048577"><c r="A1048577"><f>1</f></c><c r="B1048577" vm="1"><v>2</v></c></row>'
     const r = await book({
@@ -495,6 +496,9 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
         },
       ],
     })
+    const t = r.blocks.find((b): b is TableBlock => b.kind === 'table')
+    // Neither AAAA1's 1 nor B1048577's 2 is a value of the sheet.
+    expect([r.status, r.text, t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual(['ok', 'S\n\na', [['a']], [1], [1]])
     expect(r.warnings.map((w) => [w.code, w.count])).toEqual([
       ['UNSUPPORTED_CONTENT', 1],
       ['FORMULA_RESULT_MISSING', 1],
@@ -506,5 +510,36 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     const rows = [['a', 'b'], ['c', 'd'], ['e', 'f'], [{ vm: 1, v: 'g' }], [{ f: 'X' }, { vm: 1, v: '1' }]]
     const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 4 } })
     expect([r.text, r.warnings.map((w) => w.code)]).toEqual(['S\n\na | b\nc | d', ['OUTPUT_TRUNCATED']])
+  })
+
+  it('a row cut in its middle gives no warning for its cells read before the cut', async () => {
+    // 'g' widens the table to four columns, past maxCells for the two rows held: it cuts the sheet, and row 3,
+    // half read, is dropped whole with its formula and rich-value cells.
+    const rows = [
+      ['a', 'b'],
+      ['c', 'd'],
+      [{ f: 'X' }, { vm: 1, v: 'e' }, 'f', 'g'],
+    ]
+    const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 6 } })
+    expect([r.status, r.text, r.warnings.map((w) => w.code)]).toEqual([
+      'partial',
+      'S\n\na | b\nc | d',
+      ['OUTPUT_TRUNCATED'],
+    ])
+  })
+
+  it('a row held past maxCells, dropped when the sheet is cut later, still gives its warnings (the remaining case)', async () => {
+    // Row 3 is held whole; row 4's first filled cell finds the rows held past maxCells and cuts the sheet, and the
+    // table leaves row 3 out. Its formula was counted when the row ended: the sheet is partial, with OUTPUT_TRUNCATED.
+    const rows = [['a', 'b'], ['c', 'd'], ['e', { f: 'X' }], ['g']]
+    const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 4 } })
+    expect([r.status, r.text, r.warnings.map((w) => [w.code, w.count ?? w.limit])]).toEqual([
+      'partial',
+      'S\n\na | b\nc | d',
+      [
+        ['FORMULA_RESULT_MISSING', 1],
+        ['OUTPUT_TRUNCATED', 'maxCells'],
+      ],
+    ])
   })
 })

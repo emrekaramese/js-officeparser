@@ -121,7 +121,11 @@ export interface CellCtx {
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
  * (rich value: a picture in the cell, IMAGE(), a linked data type) gives an UNSUPPORTED_CONTENT warning of kind
  * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. Neither is
- * given for a cell that sb.excludes leaves out, nor for one that is cut.
+ * counted for a cell that sb.excludes leaves out. Both are counted per row and given when the row ends, so that a row
+ * cut in its middle (its cell refused, the row dropped whole) gives neither, nor do the cells after the cut. A row the
+ * builder holds whole and leaves out later still gives them: the one row held past maxCells that the table drops once
+ * the next row's first filled cell cuts the sheet, and the rows end() drops; the sheet is then partial, with
+ * OUTPUT_TRUNCATED.
  *
  * When `sb.cells` refuses a cell: once the output has stopped, reading stops (StopReading); in an excluded hidden
  * sheet (`excludedHidden`) that was its first filled cell, which counts the sheet, so reading stops too and probeFound
@@ -170,6 +174,12 @@ export class WorksheetReader implements XmlHandler {
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
+  /**
+   * The formulas without a cached result and the rich-value cells of the row being read, not left out by sb.excludes:
+   * given when the row ends (see #endRow), dropped when the sheet is cut in it.
+   */
+  #rowFormulas = 0
+  #rowRichValues = 0
   /** The sheet was cut: the later cells are skipped. */
   #cut = false
   #probeFound = false
@@ -245,6 +255,8 @@ export class WorksheetReader implements XmlHandler {
     else if (depth === 4 && this.#inCell) {
       this.#inCell = false
       this.#endCell()
+    } else if (depth === 3 && this.#inRow) {
+      this.#endRow()
     }
   }
 
@@ -268,14 +280,25 @@ export class WorksheetReader implements XmlHandler {
         this.#probeFound = true
         throw new StopReading()
       }
+      // The row is dropped whole: so are its warnings.
       this.#cut = true
+      this.#rowFormulas = this.#rowRichValues = 0
       return
     }
     const missing = this.#formula && !this.#cached
     if ((missing || this.#richValue) && !sb.excludes(row, column)) {
-      if (missing) sb.formulaResultMissing(this.#part)
-      if (this.#richValue) this.#out.warnUnsupported(this.#part, 'richvalue')
+      if (missing) this.#rowFormulas++
+      if (this.#richValue) this.#rowRichValues++
     }
+  }
+
+  /** Gives the warnings counted in the row just read, whose cells the builder took (see #rowFormulas). */
+  #endRow(): void {
+    const part = this.#part
+    for (; this.#rowFormulas > 0; this.#rowFormulas--) this.#sb.formulaResultMissing(part)
+    if (this.#rowRichValues === 0) return
+    this.#out.warnUnsupported(part, 'richvalue', this.#rowRichValues)
+    this.#rowRichValues = 0
   }
 
   /** Sets #value and #display from the open cell's text `raw` (not empty) by its type; false when it gives no cell. */
