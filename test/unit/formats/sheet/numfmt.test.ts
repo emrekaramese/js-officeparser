@@ -1,0 +1,225 @@
+import {
+  classifyNumFmt,
+  GENERAL,
+  type NumFmt,
+  numberCell,
+  numberText,
+  percentText,
+  serialToIso,
+} from '../../../../src/formats/sheet/numfmt.ts'
+
+const fmt = (kind: NumFmt['kind'], decimals = 0): NumFmt => ({ kind, decimals })
+
+describe('classifyNumFmt', () => {
+  it.each([
+    [0, 'number', 0],
+    [1, 'number', 0],
+    [3, 'number', 0],
+    [49, 'number', 0],
+    [59, 'number', 0],
+    [9, 'percent', 0],
+    [10, 'percent', 2],
+    [67, 'percent', 0],
+    [68, 'percent', 2],
+    [14, 'date', 0],
+    [15, 'date', 0],
+    [16, 'date', 0],
+    [17, 'date', 0],
+    [22, 'date', 0],
+    [27, 'date', 0],
+    [31, 'date', 0],
+    [36, 'date', 0],
+    [50, 'date', 0],
+    [58, 'date', 0],
+    [71, 'date', 0],
+    [81, 'date', 0],
+    [18, 'time', 0],
+    [21, 'time', 0],
+    [32, 'time', 0],
+    [33, 'time', 0],
+    [45, 'time', 0],
+    [47, 'time', 0],
+    [75, 'time', 0],
+    [46, 'duration', 0],
+    [79, 'duration', 0],
+  ] as const)('built-in id %i is %s (XLSX-05, X5)', (id, kind, decimals) => {
+    expect(classifyNumFmt(id, undefined)).toEqual({ kind, decimals })
+  })
+  it('a built-in id is classified by the table even when a code is written for it', () => {
+    expect(classifyNumFmt(14, '0.00')).toEqual(fmt('date'))
+  })
+  it.each([
+    ['yyyy-mm-dd', 'date', 0],
+    ['d/m/yy h:mm', 'date', 0],
+    ['mmm', 'date', 0],
+    ['[$-41F]dd mmmm yyyy', 'date', 0],
+    ['YYYY\\-MM\\-DD', 'date', 0],
+    ['h:mm:ss AM/PM', 'time', 0],
+    ['mm:ss', 'time', 0],
+    ['hh:mm', 'time', 0],
+    ['[h]:mm:ss', 'duration', 0],
+    ['[mm]:ss', 'duration', 0],
+    ['[SS]', 'duration', 0],
+    ['0%', 'percent', 0],
+    ['0.00%', 'percent', 2],
+    ['#,##0.0%', 'percent', 1],
+    ['0.0#%', 'percent', 2],
+    ['"Year "0', 'number', 0],
+    ['"d"0', 'number', 0],
+    ['0"%"', 'number', 0],
+    ['0\\%', 'number', 0],
+    ['[Red]0.00', 'number', 0],
+    ['[>=100]0;0.00', 'number', 0],
+    ['0.00E+00', 'number', 0],
+    ['#,##0 "₺"', 'number', 0],
+    ['General', 'number', 0],
+    ['@', 'number', 0],
+    ['', 'number', 0],
+    ['_(* #,##0_)', 'number', 0],
+    ['0.00;[Red]-0.00%', 'number', 0],
+    ['"Q"0;yyyy', 'number', 0],
+  ] as const)('custom code %j is %s (XLSX-06)', (code, kind, decimals) => {
+    expect(classifyNumFmt(164, code)).toEqual({ kind, decimals })
+  })
+  it('an id outside the table without a code is a number', () => {
+    expect([classifyNumFmt(23, undefined), classifyNumFmt(200, undefined), GENERAL]).toEqual([
+      fmt('number'),
+      fmt('number'),
+      fmt('number'),
+    ])
+  })
+  it('caps the decimals of a percent at 30', () => {
+    expect(classifyNumFmt(164, `0.${'0'.repeat(500)}%`)).toEqual(fmt('percent', 30))
+  })
+  it.each([
+    ['"a;b"0%', 'percent', 0],
+    ['\\;0%', 'percent', 0],
+    ['0."x"00%', 'percent', 2],
+    ['0"%', 'number', 0],
+    ['0\\', 'number', 0],
+    ['[h', 'number', 0],
+    ['0%[h;mm', 'percent', 0],
+    ['[h;]:mm', 'number', 0],
+  ] as const)('custom code %j is %s: quotes, escapes and unclosed groups (XLSX-06)', (code, kind, decimals) => {
+    expect(classifyNumFmt(164, code)).toEqual({ kind, decimals })
+  })
+  it('returns shared frozen formats', () => {
+    const f = classifyNumFmt(164, '0.0%')
+    expect([
+      Object.isFrozen(f),
+      Object.isFrozen(GENERAL),
+      f === classifyNumFmt(164, '#,##0.0%'),
+      classifyNumFmt(9, undefined) === classifyNumFmt(164, '0%'),
+      classifyNumFmt(14, undefined) === classifyNumFmt(164, 'yyyy'),
+    ]).toEqual([true, true, true, true, true])
+  })
+})
+
+describe('serialToIso (XLSX-30)', () => {
+  it.each([
+    [1, '1900-01-01'],
+    [59, '1900-02-28'],
+    [60, '1900-02-29'],
+    [61, '1900-03-01'],
+    [25569, '1970-01-01'],
+    [45292, '2024-01-01'],
+    [2958465, '9999-12-31'],
+    [45292.75, '2024-01-01T18:00:00'],
+    [45292.5000001, '2024-01-01T12:00:00'],
+    [45292.999999999, '2024-01-02'],
+    [60.5, '1900-02-29T12:00:00'],
+  ])('1900 system: %d → %s', (serial, iso) => {
+    expect(serialToIso(serial, false, 'date')).toBe(iso)
+  })
+  it.each([
+    [0, '1904-01-01'],
+    [1, '1904-01-02'],
+    [43830, '2024-01-01'],
+    [43830.25, '2024-01-01T06:00:00'],
+    [2957003, '9999-12-31'],
+  ])('1904 system: %d → %s', (serial, iso) => {
+    expect(serialToIso(serial, true, 'date')).toBe(iso)
+  })
+  it.each([
+    [0.5, '12:00:00'],
+    [0, '00:00:00'],
+    [45292.75, '18:00:00'],
+    [0.999999999, '00:00:00'],
+    [1 / 86400, '00:00:01'],
+  ])('time: %d → %s', (serial, text) => {
+    expect(serialToIso(serial, false, 'time')).toBe(text)
+  })
+  it.each([
+    [0, false],
+    [0.5, false],
+    [-1, false],
+    [2958466, false],
+    [Number.NaN, false],
+    [Number.POSITIVE_INFINITY, false],
+    [-0.5, true],
+    [2957004, true],
+  ])('out of range: %d (1904: %s) → undefined', (serial, date1904) => {
+    expect(serialToIso(serial, date1904, 'date')).toBeUndefined()
+  })
+  it('a negative or huge time is out of range', () => {
+    expect([
+      serialToIso(-0.25, false, 'time'),
+      serialToIso(1e308, false, 'time'),
+      serialToIso(1e308, true, 'date'),
+    ]).toEqual([undefined, undefined, undefined])
+  })
+})
+
+it.each([
+  [0.30000000000000004, '0.3'],
+  [0.1 + 0.2, '0.3'],
+  [1, '1'],
+  [-2.5, '-2.5'],
+  // biome-ignore lint/correctness/noPrecisionLoss: more digits than a double holds, as a document may write
+  [123456789.123456789, '123456789.123457'],
+  [1 / 3, '0.333333333333333'],
+  [1e21, '1e+21'],
+  [-0, '0'],
+  // biome-ignore lint/correctness/noPrecisionLoss: more digits than a double holds, as a document may write
+  [1234567890123456789, '1234567890123460000'],
+  [1e-7, '1e-7'],
+  [Number.MAX_VALUE, '1.7976931348623157e+308'],
+  [5e-324, '5e-324'],
+])('numberText(%d) is %s (XLSX-28, X1)', (n, text) => {
+  expect(numberText(n)).toBe(text)
+})
+
+it.each([
+  [0.19, 0, '19%'],
+  [0.1234, 2, '12.34%'],
+  [0.125, 0, '13%'],
+  [-0.05, 0, '-5%'],
+  [1, 0, '100%'],
+  [0.07, 2, '7.00%'],
+  [0, 1, '0.0%'],
+  [Number.MAX_VALUE, 0, '1.7976931348623157e+308'],
+])('percentText(%d, %i) is %s (XLSX-31)', (n, decimals, text) => {
+  expect(percentText(n, decimals)).toBe(text)
+})
+
+it('numberCell gives the rows value and the text form together (XLSX-22, -30, -31, -32)', () => {
+  expect([
+    numberCell(0.30000000000000004, fmt('number'), false),
+    numberCell(0.19, fmt('percent'), false),
+    numberCell(45306, fmt('date'), false),
+    numberCell(43830, fmt('date'), true),
+    numberCell(0.75, fmt('time'), false),
+    numberCell(1.5, fmt('duration'), false),
+    numberCell(0.5, fmt('date'), false),
+    numberCell(-3, fmt('date'), false),
+  ]).toEqual([
+    { value: 0.30000000000000004, display: '0.3' },
+    { value: 0.19, display: '19%' },
+    { value: '2024-01-15', display: '2024-01-15' },
+    { value: '2024-01-01', display: '2024-01-01' },
+    { value: '18:00:00', display: '18:00:00' },
+    { value: 1.5, display: '1.5' },
+    { value: 0.5, display: '0.5' },
+    { value: -3, display: '-3' },
+  ])
+})
