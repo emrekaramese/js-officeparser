@@ -5,83 +5,169 @@ import { unexpectedRoot, type XmlHandler, type XmlName } from '../../xml/parse'
 
 // The text of spreadsheet cells (spec §8.4): the shared-string table and the raw text of one cell.
 
+const TAB = 0x09
 const LF = 0x0a
 const CR = 0x0d
 const UNDERSCORE = 0x5f
 const LOWER_X = 0x78
 
+const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd)
+
 /** The length of an escape `_xHHHH_`. */
 const ESCAPE_LENGTH = 7
 
+/** What escapeAt gives when the text ends before it is known whether an escape starts there. */
+const INCOMPLETE = -2
+
+/** Where decoded text goes: a StringJoiner or a TextBuffer. */
+interface TextSink {
+  append(text: string): void
+}
+
 /**
- * XLSX-02, XLSX-15: the text of a cell as written in the part, with its `_xHHHH_` escapes (ECMA-376 ST_Xstring: a
- * lowercase `x` and exactly four hexadecimal digits, of either case) decoded to the UTF-16 code unit they name, then
- * each CRLF and lone CR made a LF. One pass over the code units: decoded text is not scanned again, so `_x005F_x0041_`
- * (an escaped `_` before `x0041_`) is `_x0041_`, and a CR decoded from `_x000D_` makes one line break with a LF right
- * after it, written or decoded. No regular expression runs over the text (spec §5.2 memory model). The result owns
- * its memory (detach).
+ * XLSX-02, XLSX-15: the text of a cell as written in the part, decoded (see CellDecoder): `_xHHHH_` escapes become the
+ * code unit they name, each CRLF and lone CR a LF, and characters XML does not allow U+FFFD. One pass over the code
+ * units: decoded text is not scanned again, so `_x005F_x0041_` (an escaped `_` before `x0041_`) is `_x0041_`. No
+ * regular expression runs over the text (spec §5.2 memory model). The result owns its memory (detach).
  */
 export function decodeCellText(raw: string): string {
   const out = new StringJoiner()
-  let pieces = 0
-  /** Where the current run of characters copied as they are starts; 0 until a character is changed. */
-  let run = 0
-  /** The last character written is a CR, written as LF: a LF right after it is dropped. */
-  let afterCr = false
-  const length = raw.length
-  let i = 0
-  while (i < length) {
-    let c = raw.charCodeAt(i)
-    let next = i + 1
-    let escaped = false
-    if (c === UNDERSCORE) {
-      const code = escapeAt(raw, i)
-      if (code !== -1) {
-        c = code
-        next = i + ESCAPE_LENGTH
-        escaped = true
-      }
-    }
-    /** What the character becomes when it is not copied as it is: '' dropped, undefined copied. */
-    let replacement: string | undefined
-    if (c === CR) replacement = '\n'
-    else if (c === LF && afterCr) replacement = ''
-    else if (escaped) replacement = String.fromCharCode(c)
-    afterCr = c === CR
-    if (replacement !== undefined) {
-      if (run < i) {
-        out.append(raw.slice(run, i))
-        pieces++
-      }
-      if (replacement !== '') {
-        out.append(replacement)
-        pieces++
-      }
-      run = next
-    }
-    i = next
-  }
-  if (run === 0) return detach(raw)
-  if (run < length) {
-    out.append(raw.slice(run))
-    pieces++
-  }
+  const decoder = new CellDecoder(false)
+  decoder.write(raw, out)
+  decoder.end(out)
   const text = out.take()
-  // A lone piece may be a view of `raw`; anything joined is a new flat string.
-  return pieces === 1 ? detach(text) : text
+  // Unchanged, the text is `raw` itself; changed, it is joined from pieces or a lone replacement, a new string.
+  return text === raw ? detach(raw) : text
 }
 
-/** The code unit the escape `_xHHHH_` at `raw[i]` names, or -1 when there is no escape there. */
-function escapeAt(raw: string, i: number): number {
-  if (i + ESCAPE_LENGTH > raw.length) return -1
-  if (raw.charCodeAt(i + 1) !== LOWER_X || raw.charCodeAt(i + ESCAPE_LENGTH - 1) !== UNDERSCORE) return -1
+/**
+ * Decodes the text of a cell as it comes, in pieces (text events, runs), and writes it to a sink; the pieces of one
+ * text are joined before they are decoded, so an escape split between two of them is decoded. One pass over the code
+ * units, with no regular expression; decoded text is never scanned again.
+ *
+ * - An escape `_xHHHH_` (ECMA-376 ST_Xstring: a lowercase `x` and exactly four hexadecimal digits, of either case)
+ *   becomes the UTF-16 code unit it names. Up to six code units at the end of a piece that may start one are carried
+ *   to the next piece.
+ * - Each CR, written or decoded, becomes a LF, and a LF right after it, written or decoded, is dropped: a CRLF is one
+ *   line break, also when `_x000D_` is followed by a written line feed.
+ * - Characters XML does not allow (spec §5.2) become U+FFFD: C0 controls other than tab, LF and CR (NUL included),
+ *   U+FFFE, U+FFFF, and a surrogate that is not half of a pair. A high surrogate followed by a low one, each written
+ *   or decoded, stays a pair. Text from the XML tokenizer has no such characters written, so only decoded ones change.
+ *
+ * `end` writes what is carried and starts again. With `owned`, every piece written owns its memory (detach): a sink
+ * that keeps pieces as they are (a TextBuffer) must not keep a larger text alive through them.
+ */
+class CellDecoder {
+  readonly #owned: boolean
+  /** The end of the last piece, which may start an escape (at most six code units, written). */
+  #carry = ''
+  /** The last character written is a CR, written as LF: a LF right after it is dropped. */
+  #afterCr = false
+  /** A high surrogate that waits for the next code unit, which decides whether it is half of a pair; -1 when none. */
+  #high = -1
+
+  constructor(owned: boolean) {
+    this.#owned = owned
+  }
+
+  write(text: string, sink: TextSink): void {
+    this.#decode(text, sink, false)
+  }
+
+  /** Writes what is carried, as the end of the text, and starts again. */
+  end(sink: TextSink): void {
+    this.#decode('', sink, true)
+  }
+
+  #decode(text: string, sink: TextSink, last: boolean): void {
+    const s = this.#carry === '' ? text : this.#carry + text
+    this.#carry = ''
+    let afterCr = this.#afterCr
+    let high = this.#high
+    /** Where the current run of characters written as they are starts. */
+    let run = 0
+    let end = s.length
+    let i = 0
+    while (i < end) {
+      let c = s.charCodeAt(i)
+      let next = i + 1
+      let decoded = false
+      if (c === UNDERSCORE) {
+        const code = escapeAt(s, i)
+        if (code >= 0) {
+          c = code
+          next = i + ESCAPE_LENGTH
+          decoded = true
+        } else if (code === INCOMPLETE && !last) {
+          // The next piece decides; at the end of the text it is written as it is.
+          this.#carry = s.slice(i)
+          end = i
+          break
+        }
+      }
+      if (!decoded && high === -1) {
+        if (isPlain(c) && !(c === LF && afterCr)) {
+          afterCr = false
+          i = next
+          continue
+        }
+        if (isHigh(c) && i + 1 < end && isLow(s.charCodeAt(i + 1))) {
+          afterCr = false
+          i += 2
+          continue
+        }
+      }
+      if (run < i) sink.append(this.#piece(s, run, i))
+      run = next
+      i = next
+      if (high !== -1) {
+        // The high surrogate cleared afterCr.
+        const pair = isLow(c)
+        sink.append(pair ? String.fromCharCode(high, c) : REPLACEMENT_CHARACTER)
+        high = -1
+        if (pair) continue
+      }
+      const wasCr = afterCr
+      afterCr = c === CR
+      if (c === CR || (c === LF && !wasCr)) sink.append('\n')
+      else if (isHigh(c)) high = c
+      else if (c !== LF) sink.append(isPlain(c) ? String.fromCharCode(c) : REPLACEMENT_CHARACTER)
+    }
+    if (run < end) sink.append(this.#piece(s, run, end))
+    if (last) {
+      if (high !== -1) sink.append(REPLACEMENT_CHARACTER)
+      high = -1
+      afterCr = false
+    }
+    this.#afterCr = afterCr
+    this.#high = high
+  }
+
+  /** s[from, to), written as it is. */
+  #piece(s: string, from: number, to: number): string {
+    if (from === 0 && to === s.length) return s
+    const piece = s.slice(from, to)
+    return this.#owned ? detach(piece) : piece
+  }
+}
+
+/**
+ * The code unit the escape `_xHHHH_` at `s[i]` (an underscore) names; -1 when no escape starts there, INCOMPLETE when
+ * `s` ends before that is known.
+ */
+function escapeAt(s: string, i: number): number {
+  const length = s.length
+  if (i + 1 === length) return INCOMPLETE
+  if (s.charCodeAt(i + 1) !== LOWER_X) return -1
   let code = 0
   for (let k = i + 2; k < i + ESCAPE_LENGTH - 1; k++) {
-    const digit = hexDigit(raw.charCodeAt(k))
+    if (k === length) return INCOMPLETE
+    const digit = hexDigit(s.charCodeAt(k))
     if (digit === -1) return -1
     code = code * 16 + digit
   }
-  return code
+  if (i + ESCAPE_LENGTH - 1 === length) return INCOMPLETE
+  return s.charCodeAt(i + ESCAPE_LENGTH - 1) === UNDERSCORE ? code : -1
 }
 
 /** The value of the hexadecimal digit `c` (0-9, A-F, a-f), or -1 when it is not one. */
@@ -92,17 +178,34 @@ function hexDigit(c: number): number {
 }
 
 /**
+ * Whether the code unit `c` is written as it is: an XML character on its own (XML 1.0 §2.2) other than CR, so not a
+ * surrogate, U+FFFE, U+FFFF or a C0 control other than tab and LF.
+ */
+function isPlain(c: number): boolean {
+  return c >= 0x20 ? c < 0xd800 || (c >= 0xe000 && c <= 0xfffd) : c === TAB || c === LF
+}
+
+function isHigh(c: number): boolean {
+  return c >= 0xd800 && c <= 0xdbff
+}
+
+function isLow(c: number): boolean {
+  return c >= 0xdc00 && c <= 0xdfff
+}
+
+/**
  * Joins the text of one cell as it is read, in pieces (its text events). The raw text is held as it is (StringJoiner)
- * up to `maxChars + 1` code units, so a text that fits the output keeps every character for `rows` (XLSX-15). Past
- * that, the whole text moves into a TextBuffer of `maxChars` (kind 'cell') and goes on there, so what is held stays
- * bounded: its normalized text is the raw text's up to where no output can show it (TextBuffer counts an escape at
- * its written length), and `rows` gets that held form, as a text that long rarely fits an output.
+ * up to `maxChars + 1` code units and decoded by `take`, so a text that fits the output keeps every character for
+ * `rows` (XLSX-15). Past that, the whole text goes on, decoded as it comes (CellDecoder), into a TextBuffer of
+ * `maxChars` (kind 'cell'), so what is held stays bounded and is cut only where no output can show it; `rows` then
+ * gets that held form (runs of blanks as one space), as a text that long rarely fits an output.
  */
 export class CellText {
   readonly #maxChars: number
   readonly #raw = new StringJoiner()
-  /** Where the text goes once it is longer than `maxChars + 1`. */
+  /** Where the text goes once it is longer than `maxChars + 1`, through #decoder. */
   readonly #buffer: TextBuffer
+  readonly #decoder = new CellDecoder(true)
   /** Whether the text since the last `take` is in #buffer. */
   #buffered = false
   #empty = true
@@ -121,7 +224,7 @@ export class CellText {
     if (text === '') return
     this.#empty = false
     if (this.#buffered) {
-      this.#buffer.append(text)
+      this.#decoder.write(text, this.#buffer)
       return
     }
     if (this.#raw.length + text.length <= this.#maxChars + 1) {
@@ -129,16 +232,17 @@ export class CellText {
       return
     }
     this.#buffered = true
-    this.#buffer.append(this.#raw.take())
-    this.#buffer.append(text)
+    this.#decoder.write(this.#raw.take(), this.#buffer)
+    this.#decoder.write(text, this.#buffer)
   }
 
-  /** Returns the text appended since the last `take`, decoded (decodeCellText), and starts again empty. */
+  /** Returns the text appended since the last `take`, decoded (see CellDecoder), and starts again empty. */
   take(): string {
-    const raw = this.#buffered ? this.#buffer.take() : this.#raw.take()
-    this.#buffered = false
     this.#empty = true
-    return decodeCellText(raw)
+    if (!this.#buffered) return decodeCellText(this.#raw.take())
+    this.#buffered = false
+    this.#decoder.end(this.#buffer)
+    return this.#buffer.take()
   }
 }
 
@@ -152,14 +256,16 @@ const SKIPPED: ReadonlySet<string> = new Set(['rPh', 'phoneticPr', 'rPr'])
  * unknown elements are descended into), but none inside `x:rPh`, `x:phoneticPr` or `x:rPr`.
  *
  * `[Plan kararı]` An entry is stored normalized (normalizeText of the decoded text), as only inline text keeps its raw
- * form in `rows` (XLSX-15): its text is held in a TextBuffer of `maxChars` while it is read, so what an entry holds is
- * bounded, and a whitespace-only entry is stored as '', which costs a cell that refers to it nothing to test for text.
- * A state machine over the element depth, holding no stack.
+ * form in `rows` (XLSX-15): its text is decoded as it comes (CellDecoder, so an escape split between runs is decoded)
+ * into a TextBuffer of `maxChars`, so what an entry holds is bounded and cut only where no output can show it, and a
+ * whitespace-only entry is stored as '', which costs a cell that refers to it nothing to test for text. A state
+ * machine over the element depth, holding no stack.
  */
 export class SharedStringsReader implements XmlHandler {
   readonly strings: string[] = []
   readonly #part: string
   readonly #text: TextBuffer
+  readonly #decoder = new CellDecoder(true)
   #depth = 0
   /** Whether an `x:si` child of the root (depth 2) is open. */
   #inEntry = false
@@ -193,13 +299,14 @@ export class SharedStringsReader implements XmlHandler {
     if (depth === this.#skipDepth) this.#skipDepth = 0
     else if (depth === this.#tDepth) this.#tDepth = 0
     else if (depth === 2 && this.#inEntry) {
+      this.#decoder.end(this.#text)
       // normalizeText returns a flat string that owns its memory.
-      this.strings.push(normalizeText(decodeCellText(this.#text.take())))
+      this.strings.push(normalizeText(this.#text.take()))
       this.#inEntry = false
     }
   }
 
   text(text: string): void {
-    if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#text.append(text)
+    if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#decoder.write(text, this.#text)
   }
 }

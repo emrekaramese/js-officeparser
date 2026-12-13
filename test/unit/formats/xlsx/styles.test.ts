@@ -111,3 +111,21 @@ describe('beyond the brief', () => {
     expect(first[0]).toBe(first[1])
   })
 })
+
+describe('fix round 1: namespaces', () => {
+  it.each([
+    [
+      'a prefixed root',
+      '<x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:numFmts>' +
+        '<x:numFmt numFmtId="164" formatCode="yyyy"/></x:numFmts><x:cellXfs><x:xf numFmtId="164"/><x:xf numFmtId="10"/>' +
+        '</x:cellXfs></x:styleSheet>',
+    ],
+    [
+      'the Strict namespace (XLSX-39)',
+      '<styleSheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"><numFmts><numFmt numFmtId="164" formatCode="yyyy"/>' +
+        '</numFmts><cellXfs><xf numFmtId="164"/><xf numFmtId="10"/></cellXfs></styleSheet>',
+    ],
+  ])('reads %s', async (_, xml) => {
+    expect(await styles(xml)).toEqual([f('date'), f('percent', 2)])
+  })
+})
