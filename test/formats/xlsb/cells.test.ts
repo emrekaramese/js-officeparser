@@ -4,6 +4,7 @@ import { SheetBuilder } from '../../../src/formats/sheet/builder.ts'
 import { serialToIso } from '../../../src/formats/sheet/numfmt.ts'
 import { readSheet } from '../../../src/formats/xlsb/sheet.ts'
 import { GENERAL_STYLES } from '../../../src/formats/xlsb/styles.ts'
+import { detectFormat, extract, extractText } from '../../../src/index.ts'
 import { asSuccess, concat, minimalXlsb } from '../../helpers/common.ts'
 import { CORE } from '../../helpers/pptx.ts'
 import {
@@ -512,4 +513,31 @@ describe('readSheet', () => {
     ] as const)
       await expect(read(concat(...records), false)).rejects.toMatchObject({ code: 'CORRUPT', message, part: 's.bin' })
   })
+})
+
+it('the root entry point reads XLSB natively; detectFormat still says xlsb', async () => {
+  const b = buildXlsb({
+    sheets: [
+      {
+        name: 'Sayfa1',
+        rows: [
+          {
+            r: 1,
+            cells: [
+              { c: 1, t: 'st', v: 'Merhaba' },
+              { c: 2, t: 'rk', v: 42 },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  expect(await extract(b)).toMatchObject({
+    status: 'ok',
+    format: 'xlsx',
+    inputFormat: 'xlsb',
+    text: 'Sayfa1\n\nMerhaba | 42',
+  })
+  expect(await extractText(b)).toBe('Sayfa1\n\nMerhaba | 42')
+  expect(await detectFormat(b)).toBe('xlsb')
 })

@@ -5,6 +5,7 @@ import { createCtx } from './core/context'
 import { opcReader, type Readers, runExtract, runExtractText } from './core/run'
 import { readDocx } from './formats/docx/read'
 import { readPptx } from './formats/pptx/read'
+import { xlsbReader } from './formats/xlsb/read'
 import { readXlsx } from './formats/xlsx/read'
 import { toSource } from './io/source'
 import { detect } from './sniff/detect'
@@ -40,7 +41,12 @@ export type {
 export { EXTRACTOR_VERSION } from './api/version'
 
 /** The formats the root entry point reads. */
-const READERS: Readers = { docx: opcReader(readDocx), xlsx: opcReader(readXlsx), pptx: opcReader(readPptx) }
+const READERS: Readers = {
+  docx: opcReader(readDocx),
+  xlsx: opcReader(readXlsx),
+  pptx: opcReader(readPptx),
+  xlsb: xlsbReader,
+}
 
 /**
  * Extracts the text, blocks and metadata of a DOCX, XLSX or PPTX file (spec §6). A broken, encrypted, unsupported or

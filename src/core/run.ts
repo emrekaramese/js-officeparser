@@ -87,8 +87,7 @@ const PLANNED: Readonly<Partial<Record<OfficeFormat, string>>> = Object.freeze({
 
 /** The release planned to read each legacy and OpenDocument format natively (roadmap §5.2); each plan removes its own. */
 export type NativePlan = Readonly<Partial<Record<ConvertibleFormat, string>>>
-const NATIVE_PLANNED: NativePlan = Object.freeze({
-  xlsb: '2.4.0',
+export const NATIVE_PLANNED: NativePlan = Object.freeze({
   xls: '2.5.0',
   doc: '2.6.0',
   ppt: '2.7.0',
@@ -268,6 +267,13 @@ class Run {
       // neither a converter nor a native reader.
       if (target === undefined)
         return this.#fail(from, 'UNSUPPORTED_FORMAT', targetUnreadableMessage(from, this.#entry))
+      // A subpath entry point whose format the root reads natively already says so (case a3).
+      if (this.#entry !== ROOT && NATIVE_PLANNED[from] === undefined)
+        return this.#fail(
+          from,
+          'UNSUPPORTED_FORMAT',
+          `This entry point (${this.#entry}) reads ${upper(from)} files only through options.convert; the js-officeparser entry point reads them natively.`,
+        )
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',

@@ -6,6 +6,7 @@ import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import {
   type DocumentReader,
   type FormatReader,
+  NATIVE_PLANNED,
   NATURAL_TARGET,
   nativeHint,
   opcReader,
@@ -13,14 +14,27 @@ import {
   runExtractText,
   targetUnreadableMessage,
 } from '../../../src/core/run.ts'
+import { extract as viaDocx } from '../../../src/docx.ts'
 import { extract, extractText } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { Rels } from '../../../src/opc/rels.ts'
+import { extract as viaPptx } from '../../../src/pptx.ts'
 import { detect } from '../../../src/sniff/detect.ts'
+import { extract as viaXlsx } from '../../../src/xlsx.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
-import { asFailure, ctFor, ctx, DOCX_MAIN, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
+import {
+  asFailure,
+  ctFor,
+  ctx,
+  DOCX_MAIN,
+  enc,
+  encryptedOdf,
+  minimalDocx,
+  minimalXlsb,
+  minimalXlsx,
+} from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx, CORE } from '../../helpers/pptx.ts'
 import { zip } from '../../helpers/zip.ts'
@@ -432,7 +446,7 @@ describe('convert hook', () => {
     expect(convert.mock.calls[0]?.[0]).toMatchObject({ from: 'ppt', to: 'pptx', maxBytes: 104857600 })
     expect(r).toMatchObject({ status: 'ok', format: 'pptx', conversion: { from: 'ppt', to: 'pptx' } })
   })
-  it('passes the original bytes, native: false always, and the signal only when one is given', async () => {
+  it('passes the original bytes, native: false when the format has no native reader, and the signal only when one is given', async () => {
     const input = ppt()
     const convert = vi.fn<Converter>(async () => null)
     await runExtract(input, { convert }, R, 'js-officeparser')
@@ -747,7 +761,6 @@ it('parallel calls share no state', async () => {
 
 describe('native support hints (roadmap §5.2)', () => {
   it.each([
-    ['xlsb', ' Native XLSB support is planned for 2.4.0.'],
     ['xls', ' Native XLS support is planned for 2.5.0.'],
     ['doc', ' Native DOC support is planned for 2.6.0.'],
     ['ppt', ' Native PPT support is planned for 2.7.0.'],
@@ -788,4 +801,52 @@ it.each([
 ] as const)('a2 (2.3.0): %s at %s without convert', async (f, input, entry, native) => {
   const r = asFailure(await runExtract(input(), {}, ALL, entry))
   expect(r.error).toMatchObject({ code: 'UNSUPPORTED_FORMAT', message: A2(f) + native })
+})
+
+describe('native XLSB at the root (a3)', () => {
+  const XLSB = minimalXlsb()
+  const XLS = cfb({ Workbook: xlsWb(false) })
+  it.each([
+    [
+      viaXlsx,
+      XLSB,
+      undefined,
+      'This entry point (js-officeparser/xlsx) reads XLSB files only through options.convert; the js-officeparser entry point reads them natively.',
+    ],
+    [
+      viaPptx,
+      XLSB,
+      undefined,
+      'XLSB files are converted to XLSX, which this entry point cannot read. The js-officeparser entry point reads them natively.',
+    ],
+    [
+      viaDocx,
+      XLSB,
+      undefined,
+      'XLSB files are converted to XLSX, which this entry point cannot read. The js-officeparser entry point reads them natively.',
+    ],
+    [viaXlsx, XLSB, async () => null, 'The converter could not convert the XLSB file.'],
+    [
+      viaXlsx,
+      XLS,
+      undefined,
+      'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.',
+    ],
+    [
+      extract,
+      XLS,
+      undefined,
+      'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice. Native XLS support is planned for 2.5.0.',
+    ],
+    [viaPptx, XLS, undefined, 'XLS files are converted to XLSX, which this entry point cannot read.'],
+  ] as const)('message %#', async (fn, input, convert, message) => {
+    const r = asFailure(await fn(input, convert === undefined ? {} : { convert }))
+    expect(r.error).toEqual({ code: 'UNSUPPORTED_FORMAT', message })
+  })
+  it('the root PDF message still names only DOCX, XLSX and PPTX', async () => {
+    expect(asFailure(await extract(enc('%PDF-1.4'))).error.message).toBe(
+      'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
+    )
+  })
+  it('NATIVE_PLANNED no longer lists xlsb', () => expect('xlsb' in NATIVE_PLANNED).toBe(false))
 })
