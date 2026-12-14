@@ -20,7 +20,7 @@ import { Rels } from '../../../src/opc/rels.ts'
 import { detect } from '../../../src/sniff/detect.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
-import { asFailure, ctx, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
+import { asFailure, ctFor, ctx, DOCX_MAIN, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import { buildPptx, CORE } from '../../helpers/pptx.ts'
 import { zip } from '../../helpers/zip.ts'
@@ -203,6 +203,56 @@ it('every result after detection names the input format', async () => {
 it('names the original input when a converter is used', async () => {
   const r = await extract(cfb({ WordDocument: fib(false) }), { convert: async () => minimalDocx() })
   expect(r).toMatchObject({ status: 'ok', format: 'docx', inputFormat: 'doc', conversion: { from: 'doc', to: 'docx' } })
+})
+describe('inputFormat on failures after detection', () => {
+  const doc = () => cfb({ WordDocument: fib(false) })
+  it('keeps the original input format when the converter throws, returns junk or a detached buffer', async () => {
+    const detached = new Uint8Array(8)
+    structuredClone(detached.buffer, { transfer: [detached.buffer] })
+    for (const convert of [
+      (async () => {
+        throw new Error('boom')
+      }) as Converter,
+      (async () => 'nope') as unknown as Converter,
+      (async () => detached) as Converter,
+    ]) {
+      const r = asFailure(await extract(doc(), { convert }))
+      expect(r).toMatchObject({ format: 'doc', inputFormat: 'doc', error: { code: 'CONVERSION_FAILED' } })
+      expect(Object.keys(r).slice(0, 3)).toEqual(['status', 'format', 'inputFormat'])
+    }
+  })
+  it('keeps the original input format when the converter returns a file of the wrong format', async () => {
+    const convert: Converter = async () => buildPptx({ slides: [{ shapes: '' }] })
+    const r = asFailure(await extract(doc(), { convert }))
+    expect(r).toMatchObject({
+      format: 'doc',
+      inputFormat: 'doc',
+      conversion: { from: 'doc', to: 'docx' },
+      error: { code: 'CONVERSION_FAILED' },
+    })
+  })
+  it('keeps the original input format when the converter returns null', async () => {
+    const r = asFailure(await extract(doc(), { convert: async () => null }))
+    expect(r).toMatchObject({ format: 'doc', inputFormat: 'doc', error: { code: 'UNSUPPORTED_FORMAT' } })
+  })
+  it('names the input format on a CORRUPT or LIMIT_EXCEEDED result of a native read', async () => {
+    const bad = zip({
+      '[Content_Types].xml': ctFor('word/document.xml', DOCX_MAIN.replace('document.main', 'template.main')),
+      'word/document.xml': '<w:document',
+    })
+    expect(asFailure(await extract(bad))).toMatchObject({
+      format: 'docx',
+      inputFormat: 'dotx',
+      error: { code: 'CORRUPT' },
+    })
+    const limited = await extract(minimalDocx(), { limits: { maxXmlDepth: 2 } })
+    expect(limited).toMatchObject({ status: 'error', error: { code: 'LIMIT_EXCEEDED', limit: 'maxXmlDepth' } })
+    expect(limited).toHaveProperty('inputFormat', 'docx')
+  })
+  it('gives pdf, a plain zip and unknown bytes no inputFormat key', async () => {
+    for (const bytes of [enc('%PDF-1.4'), zip({ a: 'b' }), enc('plain text')])
+      expect('inputFormat' in (await extract(bytes))).toBe(false)
+  })
 })
 it('A5: the result never reflects options or hooks', async () => {
   const r = await runExtract(
