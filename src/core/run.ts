@@ -195,7 +195,7 @@ class Run {
       if (reader === undefined) return this.#fail(format, 'UNSUPPORTED_FORMAT', this.#unreadable(format))
       return this.#readWith(reader, source, detection, format, this.#ctx)
     }
-    if (isConvertible(format)) return this.#convert(source, format)
+    if (isConvertible(format)) return this.#convert(source, detection, format)
     if (format === 'pdf')
       return this.#fail(
         format,
@@ -245,21 +245,52 @@ class Run {
     return out.finish(metadata, this.#conversion, this.#inputFormat)
   }
 
-  /** Hands a convertible file to the converter, at most once, and reads what it returns (spec §6.1). */
-  async #convert(source: ByteSource, from: ConvertibleFormat): Promise<ExtractResult> {
+  /**
+   * Reads a convertible file (roadmap §5.1). With T the natural target and N the native reader of the file's own format:
+   * the converter goes first when there is one and the entry point reads T; its `null` hands the file to N; without a
+   * converter N reads it directly; otherwise the file is unsupported.
+   */
+  async #convert(source: ByteSource, detection: Detection, from: ConvertibleFormat): Promise<ExtractResult> {
     const to = NATURAL_TARGET[from]
-    if (this.#readers[to] === undefined) {
-      return this.#fail(from, 'UNSUPPORTED_FORMAT', targetUnreadableMessage(from, this.#entry))
-    }
-    const { opts, limits, scheduler } = this.#ctx
+    // A file of an old version of its format is never read natively (set from Plan 6 on).
+    const nativeReader = detection.oldVersion === undefined ? this.#readers[from] : undefined
     // Read into a local: the hook is called as a plain function, never as a method of the options.
-    const convert = opts.convert
-    if (convert === undefined)
+    const convert = this.#ctx.opts.convert
+    const target = this.#readers[to]
+    if (convert !== undefined && target !== undefined) {
+      const result = await this.#viaConverter(convert, target, source, from, to, nativeReader !== undefined)
+      if (result !== undefined) return result
+      // The converter declined: without a native reader there is nothing left to try.
+      if (nativeReader === undefined)
+        return this.#fail(from, 'UNSUPPORTED_FORMAT', `The converter could not convert the ${upper(from)} file.`)
+    } else if (nativeReader === undefined || convert !== undefined) {
+      // The entry point cannot read the target (the converter is not called, even beside a native reader), or there is
+      // neither a converter nor a native reader.
+      if (target === undefined)
+        return this.#fail(from, 'UNSUPPORTED_FORMAT', targetUnreadableMessage(from, this.#entry))
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',
         `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.${nativeHint(from, this.#entry)}`,
       )
+    }
+    // The native reader's result is the file's own, with no conversion field.
+    return this.#readWith(nativeReader as DocumentReader, source, detection, to, this.#ctx)
+  }
+
+  /**
+   * Hands the file to the converter, once, and reads what it returns with `target`. Undefined when the converter
+   * returned null.
+   */
+  async #viaConverter(
+    convert: Converter,
+    target: DocumentReader,
+    source: ByteSource,
+    from: ConvertibleFormat,
+    to: OfficeFormat,
+    native: boolean,
+  ): Promise<ExtractResult | undefined> {
+    const { opts, limits, scheduler } = this.#ctx
     const file: Parameters<Converter>[0] = {
       bytes: await source.read(0, source.size),
       from,
@@ -267,7 +298,7 @@ class Run {
       maxBytes: limits.maxInputBytes,
     }
     if (opts.signal !== undefined) file.signal = opts.signal
-    file.native = false
+    file.native = native
     // An abort while the input was read never starts the converter.
     scheduler.check()
     let output: unknown
@@ -282,8 +313,7 @@ class Run {
     }
     // An abort while the converter ran rejects, whatever it returned.
     scheduler.check()
-    if (output === null)
-      return this.#fail(from, 'UNSUPPORTED_FORMAT', `The converter could not convert the ${upper(from)} file.`)
+    if (output === null) return undefined
     this.#conversion = { from, to }
     if (!isUint8Array(output)) {
       const message = 'The converter returned neither a file nor null.'
@@ -306,8 +336,7 @@ class Run {
         'CONVERSION_FAILED',
         `The converter returned a file that is not ${upper(to)} (detected format: '${detection.format}').`,
       )
-    // `to` has a reader: #convert checked it before calling the converter.
-    return this.#readWith(this.#readers[to] as DocumentReader, converted, detection, to, ctx)
+    return this.#readWith(target, converted, detection, to, ctx)
   }
 
   /** Why this entry point does not read a `format` file. */

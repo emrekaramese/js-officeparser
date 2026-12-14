@@ -1,0 +1,144 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DocError } from '../../../src/api/errors.ts'
+import { DEFAULT_LIMITS } from '../../../src/api/limits.ts'
+import type { Converter, ExtractOptions } from '../../../src/api/types.ts'
+import { StopReading, type TextBlock } from '../../../src/core/result.ts'
+import { type DocumentReader, type EntryName, opcReader, type Readers, runExtract } from '../../../src/core/run.ts'
+import { asFailure, asSuccess, minimalXlsb, minimalXlsx } from '../../helpers/common.ts'
+
+const PARA = (text: string): TextBlock =>
+  ({
+    kind: 'paragraph',
+    text,
+    path: [],
+    source: { format: 'xlsx', sheet: 'S', sheetNumber: 1, hidden: false, part: 'drawing' },
+  }) as TextBlock
+
+const order: string[] = []
+const native: DocumentReader = {
+  async metadata() {
+    order.push('metadata')
+    return { title: 'yerel' }
+  },
+  async content(_input, out) {
+    order.push('content')
+    out.add(PARA('yerel okuma'))
+  },
+}
+const xlsx = opcReader(async (_pkg, main, out) => {
+  out.add(PARA(`dönüştürülmüş ${main}`))
+})
+const ROOT: Readers = { xlsx, xlsb: native }
+const SUB: Readers = { xlsx }
+const run = (readers: Readers, opts?: ExtractOptions, entry: EntryName = 'js-officeparser') =>
+  runExtract(minimalXlsb(), opts, readers, entry)
+
+beforeEach(() => {
+  order.length = 0
+})
+
+describe('D5: converter first, null falls back to the native reader', () => {
+  it('reads natively without a converter: metadata first, no conversion field', async () => {
+    const r = asSuccess(await run(ROOT))
+    expect(order).toEqual(['metadata', 'content'])
+    expect(r).toMatchObject({
+      status: 'ok',
+      format: 'xlsx',
+      inputFormat: 'xlsb',
+      text: 'yerel okuma',
+      metadata: { title: 'yerel' },
+    })
+    expect('conversion' in r).toBe(false)
+  })
+
+  it('calls the converter first, once, with native: true, and reads natively when it returns null', async () => {
+    const convert = vi.fn<Converter>(async () => null)
+    const r = await run(ROOT, { convert })
+    expect(convert).toHaveBeenCalledOnce()
+    expect(convert.mock.calls[0]?.[0]).toMatchObject({
+      from: 'xlsb',
+      to: 'xlsx',
+      native: true,
+      maxBytes: DEFAULT_LIMITS.maxInputBytes,
+    })
+    expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'yerel okuma' })
+    expect('conversion' in r).toBe(false)
+  })
+
+  it('reads the converted file with the conversion field and never calls the native reader', async () => {
+    const r = await run(ROOT, { convert: async () => minimalXlsx() })
+    expect(r).toMatchObject({
+      status: 'ok',
+      format: 'xlsx',
+      inputFormat: 'xlsb',
+      text: 'dönüştürülmüş xl/workbook.xml',
+      conversion: { from: 'xlsb', to: 'xlsx' },
+    })
+    expect(order).toEqual([])
+  })
+
+  it.each([
+    [
+      'throws',
+      async () => {
+        throw new Error('soffice')
+      },
+    ],
+    ['returns neither a file nor null', async () => 42],
+  ])('a converter that %s fails with CONVERSION_FAILED, never reaching the native reader', async (_, convert) => {
+    const r = await run(ROOT, { convert: convert as unknown as Converter })
+    expect(r).toMatchObject({
+      status: 'error',
+      format: 'xlsb',
+      inputFormat: 'xlsb',
+      error: { code: 'CONVERSION_FAILED' },
+      conversion: { from: 'xlsb', to: 'xlsx' },
+    })
+    expect(order).toEqual([])
+  })
+
+  it('without a native reader the converter gets native: false and null gives message d', async () => {
+    const convert = vi.fn<Converter>(async () => null)
+    const r = await run(SUB, { convert }, 'js-officeparser/xlsx')
+    expect(convert.mock.calls[0]?.[0]).toMatchObject({ native: false })
+    expect(r).toMatchObject({
+      status: 'error',
+      format: 'xlsb',
+      inputFormat: 'xlsb',
+      error: { code: 'UNSUPPORTED_FORMAT', message: 'The converter could not convert the XLSB file.' },
+    })
+  })
+
+  it('an entry point that cannot read the target never calls the converter, even with a native reader (§5.2 b)', async () => {
+    const convert = vi.fn<Converter>(async () => minimalXlsx())
+    const r = asFailure(await run({ xlsb: native }, { convert }))
+    expect([convert.mock.calls.length, order, r.error.code]).toEqual([0, [], 'UNSUPPORTED_FORMAT'])
+    // the tail is native(F), which a later task changes
+    expect(r.error.message.startsWith('XLSB files are converted to XLSX, which this entry point cannot read.')).toBe(
+      true,
+    )
+  })
+
+  it('StopReading from the native reader is a normal end; other errors pass through with format xlsb', async () => {
+    const stops: DocumentReader = {
+      ...native,
+      async content(_i, out) {
+        out.add(PARA('ilk'))
+        throw new StopReading()
+      },
+    }
+    expect(await run({ xlsx, xlsb: stops })).toMatchObject({ status: 'ok', text: 'ilk' })
+    const fails: DocumentReader = {
+      ...native,
+      async content() {
+        throw new DocError('CORRUPT', 'bozuk', { part: 'xl/workbook.bin' })
+      },
+    }
+    expect(await run({ xlsx, xlsb: fails })).toMatchObject({
+      status: 'error',
+      format: 'xlsb',
+      inputFormat: 'xlsb',
+      error: { code: 'CORRUPT', part: 'xl/workbook.bin' },
+    })
+  })
+})
