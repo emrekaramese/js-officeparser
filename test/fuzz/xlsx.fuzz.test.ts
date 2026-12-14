@@ -93,7 +93,7 @@ it('number formats: classification and dates stay in range; number text round-tr
         expect(f.decimals >= 0 && f.decimals <= 30 && Number.isInteger(f.decimals)).toBe(true)
       },
     ),
-    { numRuns: 1000 },
+    { ...FUZZ, numRuns: Math.max(1000, FUZZ.numRuns) },
   )
   fc.assert(
     fc.property(fc.double(), fc.boolean(), fc.constantFrom('date' as const, 'time' as const), (n, date1904, kind) => {
@@ -101,14 +101,14 @@ it('number formats: classification and dates stay in range; number text round-tr
       if (s !== undefined)
         expect(s).toMatch(kind === 'time' ? /^\d{2}:\d{2}:\d{2}$/ : /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2})?$/)
     }),
-    { numRuns: 1000 },
+    { ...FUZZ, numRuns: Math.max(1000, FUZZ.numRuns) },
   )
   fc.assert(
     fc.property(fc.double({ noNaN: true, noDefaultInfinity: true }), (n) => {
       const back = Number(numberText(n))
       expect(n === 0 ? back === 0 : Math.abs(back - n) <= Math.abs(n) * 1e-14).toBe(true)
     }),
-    { numRuns: 1000 },
+    { ...FUZZ, numRuns: Math.max(1000, FUZZ.numRuns) },
   )
 })
 

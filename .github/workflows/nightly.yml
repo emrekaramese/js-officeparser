@@ -1,0 +1,31 @@
+# Every night (and on demand): the whole fuzz suite (test/fuzz) with 20,000 runs per property instead of the 300 of a
+# pull request (roadmap §9.5, G2). Read-only: no secrets, nothing is published.
+name: Nightly fuzz
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Before setup-node, so that its pnpm cache finds pnpm. The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The fuzz tests set no time limit of their own, and the global testTimeout (20 s) is too short for 20,000 runs.
+      - run: pnpm test:fuzz --testTimeout=3600000
+        env:
+          JS_OFFICEPARSER_FUZZ_RUNS: '20000'

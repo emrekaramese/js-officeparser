@@ -1,7 +1,18 @@
 import { detectFormat, EDGE_LIMITS, type ExtractResult, extract } from '../../src/index.ts'
 
-/** The short per-PR run (spec §9): a run whose predicate takes over 2 s (a hang) fails the property. */
-export const FUZZ = { numRuns: 300, timeout: 2000 }
+/**
+ * How many runs each fuzz property makes: 300 (the short per-PR run, spec §9), or JS_OFFICEPARSER_FUZZ_RUNS when set
+ * (the nightly job uses 20,000). Empty or unset means 300; anything but a positive integer throws.
+ */
+export function fuzzRuns(env: Record<string, string | undefined>): number {
+  const v = env.JS_OFFICEPARSER_FUZZ_RUNS
+  if (v === undefined || v === '') return 300
+  if (!/^[1-9]\d*$/.test(v)) throw new RangeError(`JS_OFFICEPARSER_FUZZ_RUNS must be a positive integer, got "${v}"`)
+  return Number(v)
+}
+
+/** The fast-check options of every fuzz property: a run whose predicate takes over 2 s (a hang) fails the property. */
+export const FUZZ = { numRuns: fuzzRuns(process.env), timeout: 2000 }
 
 /**
  * The fuzz rule (spec §9, Ek A A4): extract resolves (never rejects) to a result of a known status, never INTERNAL;
