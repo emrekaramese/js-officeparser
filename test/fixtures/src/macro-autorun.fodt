@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A hardening probe for test/oracle/hardening.test.ts: an embedded Basic macro bound to the document's load event
+     (dom:load, LibreOffice's OnLoad). The test replaces __MARKER__ with a path in a scratch folder; the macro writes a
+     file there, and nothing else. -->
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:ooo="http://openoffice.org/2004/office"
+  xmlns:dom="http://www.w3.org/2001/xml-events"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+ <office:scripts>
+  <office:script script:language="ooo:Basic">
+   <ooo:libraries>
+    <ooo:library-embedded ooo:name="Standard">
+     <ooo:module ooo:name="Module1">
+      <ooo:source-code>Sub Main
+  Dim n As Integer
+  n = FreeFile()
+  Open "__MARKER__" For Output As #n
+  Print #n, "fired"
+  Close #n
+End Sub
+</ooo:source-code>
+     </ooo:module>
+    </ooo:library-embedded>
+   </ooo:libraries>
+  </office:script>
+  <office:event-listeners>
+   <script:event-listener script:language="ooo:script" script:event-name="dom:load" xlink:type="simple" xlink:href="vnd.sun.star.script:Standard.Module1.Main?language=Basic&amp;location=document"/>
+  </office:event-listeners>
+ </office:scripts>
+ <office:body>
+  <office:text>
+   <text:p>Macro probe.</text:p>
+  </office:text>
+ </office:body>
+</office:document>

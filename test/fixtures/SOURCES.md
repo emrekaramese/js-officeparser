@@ -81,6 +81,9 @@ carries a Turkish region.
 | `src/legacy-word.fodt` | The hand-written source of the five `legacy-word` files. Hidden text has an automatic text style with `text:display="none"`; as in `src/libreoffice-features.fodt`, `Standard` has no `style:display-name` | `63957c833de09895d5111def8ec7a0a44b0847f8578127deeb53a93dbccf3a79` |
 | `src/legacy-calc.fods` | The hand-written source of the four `legacy-calc` files. The hidden sheet's table style has `table:display="false"` | `70259c9562ca4d8c1f859fd9d52f1cebc55819ea865fbc5eb35429890b5dd25b` |
 | `src/legacy-impress.fodp` | The hand-written source of the five `legacy-impress` files. The hidden slide's drawing-page style has `presentation:visibility="hidden"`; every `presentation:class` frame has a `presentation:style-name` | `1a2e69feb9c63342825086467cb5faab5d3cabe22257f7a212a39c0a2cc560e8` |
+| `src/macro-autorun.fodt` | A hardening probe for `test/oracle/hardening.test.ts`, not a document to read: an embedded Basic macro (`Standard.Module1.Main`) bound to the load event (`dom:load`). The test replaces `__MARKER__` with a path in a scratch folder, and the macro writes a file there, nothing else. LibreOffice 26.8 runs no document macro during a conversion, so the test pins that no file appears, with the unhardened and the hardened profile alike | `bc74fed7c377705c3d19c2b9d63770136143f5ad449819273e8a646d2b251cb6` |
+| `src/linked-section.fodt` | A hardening probe for `test/oracle/hardening.test.ts`: a section linked to `http://127.0.0.1:__PORT__/linked.odt`; the test replaces `__PORT__` with the port of a server it runs on 127.0.0.1 and counts the requests it gets | `ce29ec2dee7d92ad322911f30975421bf9ab28e01ca23e1fa4aec7104105f984` |
+| `src/linked-image.fodt` | A hardening probe for `test/oracle/hardening.test.ts`: a `draw:frame` whose `draw:image` links `http://127.0.0.1:__PORT__/x.png` (`xlink:show="embed"`, `xlink:actuate="onLoad"`); the port and the request count as in `src/linked-section.fodt` | `b7326feb6804d85686ec892c2d68e442bab758eaf025390cf32dba44a9dfadf8` |
 
 ## Licenses
 
@@ -95,3 +98,5 @@ carries a Turkish region.
   `src/libreoffice-features.fods` are licensed like this repository (`../../LICENSE`).
 - The `legacy-word`, `legacy-calc` and `legacy-impress` files and their sources `src/legacy-word.fodt`,
   `src/legacy-calc.fods` and `src/legacy-impress.fodp` are licensed like this repository (`../../LICENSE`).
+- The hardening probes `src/macro-autorun.fodt`, `src/linked-section.fodt` and `src/linked-image.fodt` are licensed
+  like this repository (`../../LICENSE`).
