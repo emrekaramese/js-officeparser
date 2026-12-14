@@ -4,6 +4,7 @@ import { runCli } from '../../src/cli/run.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
+import { resolveLibreOfficeOptions } from '../../src/libreoffice/options.ts'
 import { asSuccess, enc } from '../helpers/common.ts'
 import { buildFiles, shape } from '../helpers/pptx.ts'
 import { rawZip } from '../helpers/raw-zip.ts'
@@ -125,8 +126,8 @@ describe('README and types: XLSX in 2.2.0', () => {
     expect(formats).toMatch(/^\| PPTX +\| Supported +\|$/m)
     expect(flat(section('Known limitations'))).not.toMatch(/\bXLSX\b[^.]*\bUNSUPPORTED_FORMAT\b/)
     expect(flat(section('Versioning and changelog'))).toContain(
-      '- **Planned:** the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0), DOC ' +
-        '(2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).',
+      '- **Planned:** native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP ' +
+        '(2.9.0) and RTF (2.10.0).',
     )
   })
 
@@ -341,4 +342,63 @@ describe('2.3.0 messages', () => {
     const section = sections.find((s) => s.startsWith('2.3.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n'))
     expect(section).toMatch(/^- (?:.|\n {2})*?`UNSUPPORTED_FORMAT`(?:.|\n {2})*?js-officeparser\/libreoffice/m)
   })
+})
+
+describe('README: LibreOffice converter', () => {
+  const converter = README.split(/^## /m).find((s) => s.startsWith('LibreOffice converter\n')) ?? ''
+  it('says where it runs and where it does not', () => {
+    for (const phrase of [
+      'installed on the machine',
+      'Node.js',
+      'browsers',
+      'edge runtimes',
+      'Windows',
+      'snap',
+      'sandbox',
+    ])
+      expect(converter, phrase).toContain(phrase)
+  })
+  it('lists every format the converter reads in 2.3.0', () => {
+    for (const f of [
+      'DOC',
+      'DOT',
+      'RTF',
+      'ODT',
+      'OTT',
+      'XLS',
+      'XLT',
+      'XLSB',
+      'ODS',
+      'OTS',
+      'PPT',
+      'PPS',
+      'POT',
+      'ODP',
+      'OTP',
+    ])
+      expect(converter).toMatch(new RegExp(`\\b${f}\\b`))
+  })
+  it('documents exactly the options of LibreOfficeOptions', () => {
+    const names = [...converter.matchAll(/^\| `(\w+)` +\|/gm)].map((m) => m[1])
+    expect(names).toEqual(Object.keys(resolveLibreOfficeOptions(undefined)))
+  })
+  it('imports the converter from js-officeparser/libreoffice in its example', () => {
+    const code = codeBlock('LibreOffice converter')
+    expect(code).toContain("import { libreOffice } from 'js-officeparser/libreoffice'")
+    // `.*`, not `[^)]*`: the example's first argument, await readFile('report.doc'), holds parentheses.
+    expect(code).toMatch(/extract\(.*, \{ convert \}\)/)
+  })
+  it('is in the contents, and the known limitations say encrypted files never reach the converter', () => {
+    expect(README).toContain('- [Convert hook](#convert-hook)\n- [LibreOffice converter](#libreoffice-converter)\n')
+    const limits = README.split(/^## /m).find((s) => s.startsWith('Known limitations\n')) ?? ''
+    expect(limits).toContain('are never passed to the converter')
+  })
+})
+
+it('the changelog lists the converter and the CLI flag for 2.3.0', () => {
+  const sections = CHANGELOG.split(/^## /m)
+  const found =
+    sections.find((s) => s.startsWith('2.3.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n')) ?? ''
+  expect(found).toContain('`js-officeparser/libreoffice`')
+  expect(found).toContain('`--libreoffice[=path]`')
 })

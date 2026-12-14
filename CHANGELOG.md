@@ -9,8 +9,8 @@
   for files the hook never sees.
 - `native` on the converter argument: whether the entry point could read the file without the converter (always
   `false` in 2.3.0).
-- CLI: `--libreoffice[=path]` reads legacy and OpenDocument files through the LibreOffice converter; Ctrl-C stops the
-  conversion and cleans up.
+- CLI: `--libreoffice[=path]` reads legacy and OpenDocument files through the LibreOffice converter; Ctrl-C (SIGINT),
+  SIGTERM and SIGHUP stop the conversion, remove its temporary folder, and end the command by that signal.
 
 ### Changed
 

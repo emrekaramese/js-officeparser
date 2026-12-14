@@ -133,6 +133,7 @@ the document properties.
 - [Per-sheet text](#per-sheet-text)
 - [Runtimes without DecompressionStream: `inflateRaw`](#runtimes-without-decompressionstream-inflateraw)
 - [Convert hook](#convert-hook)
+- [LibreOffice converter](#libreoffice-converter)
 - [Supported environments](#supported-environments)
 - [Known limitations](#known-limitations)
 - [CLI](#cli)
@@ -771,6 +772,116 @@ The official converter, `js-officeparser/libreoffice`, is described in [LibreOff
 **A converter that calls a remote service sends the whole document to that service.** Whether the files of your users
 may leave your system is your decision; make it deliberately.
 
+## LibreOffice converter
+
+`js-officeparser/libreoffice` runs LibreOffice as a child process and turns legacy and OpenDocument files into OOXML,
+for the [`convert` hook](#convert-hook). It works in Node.js only (the `node` export condition). **LibreOffice must be
+installed on the machine that runs your code, such as your server.** It is not available in browsers or edge runtimes;
+there, use a converter that calls your own server, as described in [Convert hook](#convert-hook).
+
+```js
+import { readFile } from 'node:fs/promises'
+import { extract } from 'js-officeparser'
+import { libreOffice } from 'js-officeparser/libreoffice'
+
+const convert = libreOffice() // finds LibreOffice at the first conversion
+const result = await extract(await readFile('report.doc'), { convert })
+```
+
+Files that need LibreOffice in 2.3.0:
+
+| Files                                        | How                                                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Word: DOC, DOT, RTF, ODT                     | Through the hook.                                                                                      |
+| Word: OTT                                    | With `convertWithLibreOffice`, as in [the two-step recipe](#reading-other-files-in-two-steps).         |
+| Excel: XLS, XLT, XLSB, ODS                   | Through the hook.                                                                                      |
+| Excel: OTS                                   | In two steps.                                                                                          |
+| PowerPoint: PPT, PPS, POT, ODP               | Through the hook.                                                                                      |
+| PowerPoint: OTP                              | In two steps.                                                                                          |
+| Word 6.0/95 and earlier                      | Through the hook: the converter tries the Word 97, Word 95 and Word 6.0 import filters in turn.        |
+| Excel 5.0/95 and earlier                     | Through the hook (the Excel 97, Excel 95 and Excel 5.0/95 filters are tried in turn), or in two steps. |
+| Works, WordPerfect, Word 2.0, BIFF2 to BIFF4 | In two steps.                                                                                          |
+| PowerPoint 95 and earlier                    | LibreOffice does not read them either.                                                                 |
+
+Native reading is planned: XLSB in 2.4.0, XLS 2.5.0, DOC 2.6.0, PPT 2.7.0, ODS 2.8.0, ODT and ODP 2.9.0, RTF 2.10.0.
+
+`libreOffice(options)` checks its options at once and throws a `TypeError` or `RangeError` for a wrong one. All are
+optional:
+
+| Option        | Default                   | Meaning                                                                                                                 |
+| ------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `path`        | found at first conversion | The `soffice` to run; when given, no search is made.                                                                    |
+| `timeoutMs`   | `120000`                  | The time one conversion may take, in milliseconds; after it the whole process tree is killed.                           |
+| `concurrency` | `1`                       | How many conversions run at once.                                                                                       |
+| `maxQueue`    | `16`                      | How many conversions may wait for a free slot; one more is rejected at once.                                            |
+| `tempDir`     | `os.tmpdir()`             | The folder that holds the temporary folder of each conversion.                                                          |
+| `mode`        | `'always'`                | `'always'` converts every file the hook gets; `'fallback'` returns `null` for a file the entry point can read natively. |
+
+### Behavior
+
+- **Failures.** A conversion that fails gives `CONVERSION_FAILED`; the reason is the `cause` of the error. It is one of:
+  "LibreOffice was not found. Install it, pass options.path or set JS_OFFICEPARSER_SOFFICE.", "The LibreOffice queue is
+  full (maxQueue 16).", "LibreOffice did not finish within 120000 ms; the process tree was killed.", "LibreOffice
+  exited with code 1." (or "LibreOffice was stopped by SIGKILL.", for a signal) and "LibreOffice produced no output
+  file." For these, the `cause` of that error holds the end of LibreOffice's stderr. A converted file larger than `maxBytes` or not a regular file fails too.
+- **`'always'` and `'fallback'`.** The hook gets `native`, which says whether the entry point could read the file
+  without a converter. In `'fallback'` mode the converter returns `null` for such a file, and a LibreOffice failure on
+  it also returns `null`, so the file is read natively. In 2.3.0 `native` is always `false`, so both modes behave the
+  same.
+- **Cancellation.** Aborting the `signal` of `extract` kills the LibreOffice process tree and removes its temporary
+  folder; `extract` rejects with `signal.reason`.
+
+### Where LibreOffice is searched
+
+`findLibreOffice()` resolves to the path of `soffice`, or to `undefined`. It looks, in this order, at:
+
+1. the `JS_OFFICEPARSER_SOFFICE` environment variable;
+2. the folders of `PATH` (`soffice` and `libreoffice`; on Windows `soffice.exe` and `libreoffice.exe`), leaving out
+   `/snap/` folders;
+3. the usual install paths: on macOS `/Applications/LibreOffice.app/Contents/MacOS/soffice`; on Windows
+   `LibreOffice\program\soffice.exe` under `ProgramFiles` and `ProgramFiles(x86)`; on Linux `/usr/bin/soffice`,
+   `/usr/bin/libreoffice`, then the newest `/opt/libreoffice*/program/soffice`.
+
+`options.path` skips the search.
+
+### Reading other files in two steps
+
+Files the hook never sees, such as Works, WordPerfect, Word 2.0 and damaged files, can be converted first. The
+conversion lets LibreOffice detect the file type; `extension` is a hint for it.
+
+```js
+import { readFile } from 'node:fs/promises'
+import { extract } from 'js-officeparser'
+import { convertWithLibreOffice } from 'js-officeparser/libreoffice'
+
+const docx = await convertWithLibreOffice(await readFile('letter.wps'), { to: 'docx', extension: 'wps' })
+const result = await extract(docx)
+```
+
+`convertWithLibreOffice` rejects when the conversion fails. It takes `path`, `timeoutMs` and `tempDir` like the hook,
+and `to` (`'docx'`, `'xlsx'` or `'pptx'`), `extension`, `signal` and `maxBytes`.
+
+### Security
+
+- Each conversion runs in its own temporary folder, with its own LibreOffice profile; the folder is removed afterwards.
+- Macros are turned off, and links and linked content are not updated.
+- The environment is minimal: the environment variables of your application do not reach LibreOffice.
+- No shell is used.
+- LibreOffice is a large attack surface. For files you do not trust, run it in a container or sandbox, as a separate,
+  unprivileged operating-system user.
+
+### Platforms
+
+- On Linux, CI tests the converter with a real LibreOffice. On macOS it is tested with a stand-in `soffice` written in
+  Node.js.
+- On Windows the code path exists (`taskkill` ends the process tree) but is not tested. A LibreOffice process left
+  behind after a successful conversion is not killed there, because Node.js has no Job Objects and killing by pid
+  after the exit could hit an unrelated process; timeouts and aborts still kill the tree.
+- Bun and Deno are expected to work through their Node.js compatibility layer; this is not tested.
+- LibreOffice installed with snap is not found automatically; pass `path` and a `tempDir` under `$HOME`.
+
+On the command line, [`--libreoffice[=path]`](#cli) does the same.
+
 ## Supported environments
 
 | Environment                                                                 | Status                                                                                                                                                           |
@@ -782,12 +893,19 @@ may leave your system is your decision; make it deliberately.
 | Chromium, Cloudflare Workers                                                | Expected to work; tests are planned.                                                                                                                             |
 | Firefox 113+, Safari 16.4+                                                  | Expected to work; not tested.                                                                                                                                    |
 | Runtimes without `DecompressionStream('deflate-raw')`, such as React Native | Through the [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) option.                                                                             |
+| `js-officeparser/libreoffice`                                               | Node.js 22.12+ on Linux (tested in CI with LibreOffice) and macOS (tested with a stand-in soffice); Windows not tested.                                          |
 
 ## Known limitations
 
 In this release:
 
-- **DOCX, XLSX and PPTX.** Legacy and OpenDocument files need a [converter](#convert-hook).
+- **DOCX, XLSX and PPTX natively.** Legacy and OpenDocument files are read through the
+  [LibreOffice converter](#libreoffice-converter) or another [converter](#convert-hook); native reading is planned.
+- **Encrypted files.** Password-protected files, including XLS files that Excel protected with its built-in default
+  password, give `ENCRYPTED` and are never passed to the converter; native reading of default-password XLS files is
+  planned for 2.11.0.
+- **Damaged legacy files.** A damaged legacy file can come back as `empty` instead of `CONVERSION_FAILED`: LibreOffice
+  may accept it and produce an empty document. It never returns garbage text.
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
   reading order. A text box drawn last comes last, even when it sits at the top of the slide. The shapes of a sheet's
   drawing come in the same order, after the sheet's table.
@@ -879,8 +997,8 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
   release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
   never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
-- **Planned:** the LibreOffice converter in 2.3.0, then native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT
-  (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF (2.10.0).
+- **Planned:** native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0)
+  and RTF (2.10.0).
 
 ## Security
 
