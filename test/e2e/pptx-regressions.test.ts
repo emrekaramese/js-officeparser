@@ -332,18 +332,28 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
         return false
       },
     }
-    const r = asSuccess(await extract(bytes, { limits: EDGE_LIMITS, signal: signal as unknown as AbortSignal }))
-    const kept = retainedBytes() - base
+    /** Reads the deck and checks the result; gives what is retained while the result is. */
+    const read = async (): Promise<number> => {
+      const r = asSuccess(await extract(bytes, { limits: EDGE_LIMITS, signal: signal as unknown as AbortSignal }))
+      expect(checks).toBeGreaterThan(512 * 4)
+      expect(r.status).toBe('partial')
+      expect(r.warnings).toHaveLength(1001)
+      expect(r.warnings[0]?.part).toBe(`ppt/diagrams/${'x'.repeat(1011)}…`)
+      expect(r.warnings[1000]).toEqual({
+        code: 'PART_SKIPPED',
+        message: 'More parts could not be read and were skipped; only the first 1,000 are named',
+      })
+      expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
+      return retainedBytes()
+    }
+    // What the result keeps is what letting it go frees: `read` returns, and its frame, which holds the result, is
+    // garbage. A difference with `base` also counted what V8 keeps of the extraction outside the result: optimized
+    // code may hold a function it called (a package's `has`, say), and through it the package with this deck's rels
+    // text, until that code is dropped (Node 22 in CI: 14 MiB, now and then).
+    const withResult = await read()
+    const kept = withResult - retainedBytes()
     expect(spec.slides.length).toBe(1) // the deck spec stays reachable to the end
-    expect(checks).toBeGreaterThan(512 * 4)
-    expect(r.status).toBe('partial')
-    expect(r.warnings).toHaveLength(1001)
-    expect(r.warnings[0]?.part).toBe(`ppt/diagrams/${'x'.repeat(1011)}…`)
-    expect(r.warnings[1000]).toEqual({
-      code: 'PART_SKIPPED',
-      message: 'More parts could not be read and were skipped; only the first 1,000 are named',
-    })
-    expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
+    expect(bytes.length).toBeGreaterThan(0) // and so does the file
     expect(kept).toBeLessThan(6 * MiB)
     expect(held).toBeLessThan(30 * MiB)
   })
