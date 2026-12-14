@@ -1,5 +1,6 @@
 # Every night (and on demand): the whole fuzz suite (test/fuzz) with 20,000 runs per property instead of the 300 of a
-# pull request (roadmap §9.5, G2). Read-only: no secrets, nothing is published.
+# pull request (roadmap §9.5, G2), with a new seed every night. A failed night keeps its report and the input it was
+# on as an artifact and opens an issue (or adds to the open one). No secrets, nothing is published.
 name: Nightly fuzz
 
 on:
@@ -14,6 +15,9 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,6 +30,23 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The fuzz tests set no time limit of their own, and the global testTimeout (20 s) is too short for 20,000 runs.
-      - run: pnpm test:fuzz --testTimeout=3600000
+      # The step's own limit ends a run that hangs, so that the steps below still run.
+      - run: pnpm test:fuzz --testTimeout=3600000 --reporter=default --reporter=junit --outputFile.junit=.tmp/fuzz/junit.xml
         env:
           JS_OFFICEPARSER_FUZZ_RUNS: '20000'
+        timeout-minutes: 100
+      # junit.xml names the failing property with the seed, the path and the counterexample fast-check printed;
+      # last-input-<pid>.bin is the input of a run that hung or died.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-fuzz
+          path: .tmp/fuzz
+          if-no-files-found: ignore
+          include-hidden-files: true
+      - if: failure()
+        run: node scripts/nightly-report.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

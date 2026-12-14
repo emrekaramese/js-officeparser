@@ -22,13 +22,24 @@ function inOrder(text: string, parts: readonly string[]): boolean {
 }
 
 const nightly = readFileSync('.github/workflows/nightly.yml', 'utf8')
-it('runs the long fuzz every night with 20,000 runs (roadmap §9.5, G2)', () => {
+it('runs the long fuzz every night with 20,000 runs, and reports a failed night (roadmap §9.5, G2; TEST-22)', () => {
   expect(nightly).toMatch(/^on:\n {2}schedule:\n {4}- cron: '[^']+'\n {2}workflow_dispatch:$/m)
   expect(nightly).toMatch(/^permissions:\n {2}contents: read$/m)
   expect(nightly).toContain('persist-credentials: false')
-  expect(nightly).toMatch(
-    /- run: pnpm test:fuzz --testTimeout=3600000\n {8}env:\n {10}JS_OFFICEPARSER_FUZZ_RUNS: '20000'/,
-  )
+  const fuzz = jobsOf('nightly.yml').get('fuzz') ?? ''
+  expect(fuzz).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}issues: write$/m)
+  expect(
+    inOrder(fuzz, [
+      "- run: pnpm test:fuzz --testTimeout=3600000 --reporter=default --reporter=junit --outputFile.junit=.tmp/fuzz/junit.xml\n        env:\n          JS_OFFICEPARSER_FUZZ_RUNS: '20000'\n        timeout-minutes: 100\n",
+      '- if: failure()\n        uses: actions/upload-artifact@v7\n',
+      'path: .tmp/fuzz\n',
+      'include-hidden-files: true\n',
+      '- if: failure()\n        run: node scripts/nightly-report.mjs\n',
+      'GH_TOKEN:',
+      'GH_REPO:',
+      'RUN_URL:',
+    ]),
+  ).toBe(true)
 })
 
 it('runs the oracle against a real LibreOffice on Ubuntu (roadmap §9.6)', () => {
