@@ -131,13 +131,17 @@
  },
  "poifs/protect.xlsx": {
   "outcome": "error:ENCRYPTED",
-  "class": "encrypted",
-  "reason": "The file is encrypted; no reader decrypts it."
+  "class": "finding",
+  "id": "KOR-16",
+  "plan": "26",
+  "reason": "LibreOffice reads 59 words from it with the default password; decrypting OOXML is Plan 26."
  },
  "poifs/protected_agile.docx": {
   "outcome": "error:ENCRYPTED",
-  "class": "encrypted",
-  "reason": "The file is encrypted; no reader decrypts it."
+  "class": "finding",
+  "id": "KOR-17",
+  "plan": "26",
+  "reason": "LibreOffice reads 3 words from it with the default password; decrypting OOXML is Plan 26."
  },
  "poifs/protected_sha512.xlsx": {
   "outcome": "error:ENCRYPTED",
@@ -236,8 +240,10 @@
  },
  "spreadsheet/58616.xlsx": {
   "outcome": "error:ENCRYPTED",
-  "class": "encrypted",
-  "reason": "The file is encrypted; no reader decrypts it."
+  "class": "finding",
+  "id": "KOR-15",
+  "plan": "26",
+  "reason": "LibreOffice reads 4,969 words from it with the default password; decrypting OOXML is Plan 26."
  },
  "spreadsheet/Simple.xlsb": {
   "outcome": "error:CORRUPT",
@@ -338,12 +344,12 @@
  "spreadsheet/poc-xmlbomb-empty.xlsx": {
   "outcome": "error:CORRUPT",
   "class": "broken",
-  "reason": "LibreOffice gives no text for it either (ok)."
+  "reason": "Written by a fuzzer or as an attack (its name says so); SheetJS still reads 50001 words from it."
  },
  "spreadsheet/poc-xmlbomb.xlsx": {
   "outcome": "error:CORRUPT",
   "class": "broken",
-  "reason": "LibreOffice gives no text for it either (ok)."
+  "reason": "Written by a fuzzer or as an attack (its name says so); SheetJS still reads 50001 words from it."
  },
  "spreadsheet/protected_passtika.xlsb": {
   "outcome": "error:ENCRYPTED",
