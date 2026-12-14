@@ -1,6 +1,6 @@
 {
   "name": "js-officeparser",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Extracts plain text and structured blocks from Word, Excel and PowerPoint files (legacy and OpenDocument formats being added) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.",
   "type": "module",
   "sideEffects": false,
@@ -136,7 +136,7 @@
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "55 kB",
+      "limit": "59 kB",
       "gzip": true
     },
     {
@@ -146,7 +146,7 @@
     },
     {
       "path": "dist/pptx.js",
-      "limit": "32 kB",
+      "limit": "33 kB",
       "gzip": true
     },
     {

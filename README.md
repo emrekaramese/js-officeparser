@@ -86,7 +86,7 @@ one table of its cells and the text of its drawing; see [Per-sheet text](#per-sh
 - **Limits on every call.** By default, every call caps the input size, the number of ZIP entries, the decompressed
   bytes per part and in total, the XML nesting depth and the size of the output. For untrusted files, pass the lower
   `EDGE_LIMITS` and an `AbortSignal` timeout; see [Limits and untrusted input](#limits-and-untrusted-input).
-- **Small and typed.** At most 54 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
+- **Small and typed.** At most 58 kB minified and gzipped per entry point, shipped as ES modules and CommonJS with
   TypeScript types.
 - **A command-line tool.** `npx js-officeparser report.docx` prints the text; `--json` prints the whole result.
 
@@ -174,22 +174,22 @@ Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-of
 or later is required.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
-package takes 1,259.6 kB unpacked, in 35 files (a 371.3 kB download), as `npm pack` reports: both builds, unminified
+package takes 1,362.9 kB unpacked, in 35 files (a 402.5 kB download), as `npm pack` reports: both builds, unminified
 and with their types, the command-line tool, this README and the changelog.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
 
 | Import                        | Size     |
 | ----------------------------- | -------- |
-| `js-officeparser`             | 53.39 kB |
-| `js-officeparser/docx`        | 40.39 kB |
-| `js-officeparser/pptx`        | 30.56 kB |
-| `js-officeparser/xlsx`        | 35.26 kB |
+| `js-officeparser`             | 57.09 kB |
+| `js-officeparser/docx`        | 40.85 kB |
+| `js-officeparser/pptx`        | 31.01 kB |
+| `js-officeparser/xlsx`        | 35.71 kB |
 | `js-officeparser/libreoffice` | 4.77 kB  |
 
 (Node.js only; the size leaves out the Node.js built-in modules it imports)
 
-The command-line tool adds 3.06 kB on top of the root and libreoffice entries it imports.
+The command-line tool adds 3.08 kB on top of the root and libreoffice entries it imports.
 
 ## Quick start
 

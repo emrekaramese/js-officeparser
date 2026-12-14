@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.4.0
+
 ### Added
 
 - XLSB files are read natively by `js-officeparser`: sheets, shared strings, dates from number formats, hidden sheets,
