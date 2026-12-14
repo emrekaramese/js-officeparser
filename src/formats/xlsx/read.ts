@@ -112,8 +112,11 @@ async function readSheetsAgain(pkg: OpcPackage, part: string, spent: number, loo
   await readFound()
 }
 
-/** Yields the chunks of `chunks`; when the next one is asked for, awaits `fn` before it asks `chunks` for it. */
-async function* between(chunks: AsyncIterable<Uint8Array>, fn: () => Promise<void>): AsyncGenerator<Uint8Array> {
+/**
+ * Yields the chunks of `chunks`; when the next one is asked for, awaits `fn` before it asks `chunks` for it. XLSB's
+ * reader walks its sheet list again with it too.
+ */
+export async function* between(chunks: AsyncIterable<Uint8Array>, fn: () => Promise<void>): AsyncGenerator<Uint8Array> {
   for await (const chunk of chunks) {
     yield chunk
     await fn()
@@ -121,9 +124,13 @@ async function* between(chunks: AsyncIterable<Uint8Array>, fn: () => Promise<voi
 }
 
 /** The relationship kinds that name a sheet. */
-type SheetKind = Extract<RelKind, 'worksheet' | 'chartsheet' | 'dialogsheet' | 'xlMacrosheet' | 'xlIntlMacrosheet'>
+export type SheetKind = Extract<
+  RelKind,
+  'worksheet' | 'chartsheet' | 'dialogsheet' | 'xlMacrosheet' | 'xlIntlMacrosheet'
+>
 
-function isSheetKind(kind: RelKind | undefined): kind is SheetKind {
+/** Whether `kind` names a sheet: a workbook's relationship of any other kind, or none, leads to no sheet. */
+export function isSheetKind(kind: RelKind | undefined): kind is SheetKind {
   return (
     kind === 'worksheet' ||
     kind === 'chartsheet' ||

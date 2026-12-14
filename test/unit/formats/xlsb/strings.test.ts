@@ -31,7 +31,7 @@ it('reads only the base text of rich and phonetic items', async () => {
   ).toEqual(['漢字', 'kalın'])
 })
 
-it('lf turns CRLF and a lone CR into LF and nothing else', () => {
+it('lf turns CRLF and a lone CR into LF, characters XML does not allow into U+FFFD, and nothing else', () => {
   expect(lf('a\r\nb\rc\n_x000D_')).toBe('a\nb\nc\n_x000D_')
   expect(['', '\r', '\r\n', '\r\r\n\n', 'a\n\rb', '  x\t\u2028'].map(lf)).toEqual([
     '',
@@ -41,6 +41,42 @@ it('lf turns CRLF and a lone CR into LF and nothing else', () => {
     'a\n\nb',
     '  x\t\u2028',
   ])
+  // C0 controls other than tab, LF and CR, U+FFFE, U+FFFF and a surrogate that is not half of a pair, as XLSX's
+  // decoding gives them; a pair, U+FFFD, U+E000 and U+0085 stay.
+  expect(
+    [
+      '\u0000',
+      'a\u0001b',
+      '\u000b\u000c',
+      '\u001f\r\n\u0008',
+      '\ufffe\uffff',
+      '\ud800',
+      'x\udc00',
+      '\ud800\r\n',
+      '\udbff',
+    ].map(lf),
+  ).toEqual([
+    '\ufffd',
+    'a\ufffdb',
+    '\ufffd\ufffd',
+    '\ufffd\n\ufffd',
+    '\ufffd\ufffd',
+    '\ufffd',
+    'x\ufffd',
+    '\ufffd\n',
+    '\ufffd',
+  ])
+  expect(['😀', '\ud83d\ude00\ud83d', '\ufffd\ue000\u0085\u00a0', '\udc00\ud800\udc00'].map(lf)).toEqual([
+    '😀',
+    '😀\ufffd',
+    '\ufffd\ue000\u0085\u00a0',
+    '\ufffd\ud800\udc00',
+  ])
+})
+
+it('stores items with the characters XML does not allow made U+FFFD before they are normalized, as XLSX does', async () => {
+  // normalizeText alone would delete the NUL and make the vertical tab a space.
+  expect(await sstOf(item('a\u0000b'), item('a\u000bb'), item(' \u0001 '))).toEqual(['a\ufffdb', 'a\ufffdb', '\ufffd'])
 })
 
 it('keeps empty and blank items in their places, and trusts no count', async () => {

@@ -11,7 +11,8 @@ const CR = 0x0d
 const UNDERSCORE = 0x5f
 const LOWER_X = 0x78
 
-const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd)
+/** What a character XML does not allow becomes in a cell's text (see CellDecoder; XLSB's lf too). */
+export const REPLACEMENT_CHARACTER: string = String.fromCharCode(0xfffd)
 
 /** The length of an escape `_xHHHH_`. */
 const ESCAPE_LENGTH = 7
@@ -179,17 +180,18 @@ function hexDigit(c: number): number {
 
 /**
  * Whether the code unit `c` is written as it is: an XML character on its own (XML 1.0 §2.2) other than CR, so not a
- * surrogate, U+FFFE, U+FFFF or a C0 control other than tab and LF.
+ * surrogate, U+FFFE, U+FFFF or a C0 control other than tab and LF. XLSB's lf uses it too, so that both formats give
+ * the same text.
  */
-function isPlain(c: number): boolean {
+export function isPlain(c: number): boolean {
   return c >= 0x20 ? c < 0xd800 || (c >= 0xe000 && c <= 0xfffd) : c === TAB || c === LF
 }
 
-function isHigh(c: number): boolean {
+export function isHigh(c: number): boolean {
   return c >= 0xd800 && c <= 0xdbff
 }
 
-function isLow(c: number): boolean {
+export function isLow(c: number): boolean {
   return c >= 0xdc00 && c <= 0xdfff
 }
 

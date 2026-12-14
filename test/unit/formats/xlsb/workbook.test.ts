@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { readWorkbook, type XlsbSheetEntry } from '../../../../src/formats/xlsb/workbook.ts'
+import { readRecords } from '../../../../src/formats/xlsb/records.ts'
+import { readWorkbook, WorkbookRecords, type XlsbSheetEntry } from '../../../../src/formats/xlsb/workbook.ts'
 import { MAX_HELD_CHARS, MAX_HELD_SHEETS } from '../../../../src/formats/xlsx/workbook.ts'
 import { toSource } from '../../../../src/io/source.ts'
 import { openPackage } from '../../../../src/opc/package.ts'
@@ -103,6 +104,35 @@ it('reads the workbook part the helper builds', async () => {
   })
 })
 
+it('WorkbookRecords reads a walk that its caller drives, with chunks and a context of its own', async () => {
+  // As readXlsb walks the part again: readRecords over the caller's chunks, onSheet as each sheet is read.
+  const listed = concat(rec(131), rec(153, brt.u32(1)), rec(143), sh(0, 'rId1', 'A'), sh(2, undefined, 'B'))
+  async function* chunks(bytes: Uint8Array) {
+    for (let at = 0; at < bytes.length; at += 5) yield bytes.subarray(at, at + 5)
+  }
+  const seen: XlsbSheetEntry[] = []
+  const records = new WorkbookRecords('w.bin', (s) => seen.push(s))
+  await readRecords(chunks(concat(listed, rec(144), rec(132))), 'w.bin', ctx(), records.onRecord)
+  expect(records.finish()).toEqual({ sheets: undefined, count: 2, date1904: true })
+  expect(seen).toEqual([
+    { name: 'A', relId: 'rId1', hidden: false },
+    { name: 'B', relId: undefined, hidden: true },
+  ])
+  // Without onSheet the sheets are held; finish() throws while the sheet list is open.
+  const held = new WorkbookRecords('w.bin')
+  await readRecords(chunks(concat(rec(143), sh(0, 'rId1', 'A'), rec(144))), 'w.bin', ctx(), held.onRecord)
+  expect(held.finish().sheets).toEqual([{ name: 'A', relId: 'rId1', hidden: false }])
+  const open = new WorkbookRecords('w.bin', () => {})
+  await readRecords(chunks(listed), 'w.bin', ctx(), open.onRecord)
+  let error: unknown
+  try {
+    open.finish()
+  } catch (err) {
+    error = err
+  }
+  expect(error).toMatchObject({ code: 'CORRUPT', message: 'The part ends inside a BIFF12 block', part: 'w.bin' })
+})
+
 it('rejects a sheet record cut short with the record reader’s CORRUPT', async () => {
   await expect(book(rec(143), rec(156, brt.u32(0), brt.u32(1), brt.u32(4)), rec(144))).rejects.toMatchObject({
     code: 'CORRUPT',
@@ -166,7 +196,7 @@ describe('the sheets held (Plan 3 F8: as the XLSX WorkbookReader)', () => {
 
   it('20,000 long sheet entries are not held while the part is read', { timeout: 60_000 }, async () => {
     // Held one each (a name of 400 characters and an id of 300), they would take some 15 to 28 MiB. The twin of the
-    // XLSX test through the whole reader (heldWhileReading) needs the XLSB reader: Task 8.
+    // XLSX test through the whole reader (heldWhileReading) needs the root entry point to read XLSB: Task 12.
     const id = (i: number) => `rIdX${i}`.padEnd(300, 'x')
     const name = (i: number) => `Sayfa ${i}`.padEnd(400, 's')
     const part = () => concat(rec(131), rec(143), ...Array.from({ length: 20_000 }, (_, i) => sh(0, id(i), name(i))))

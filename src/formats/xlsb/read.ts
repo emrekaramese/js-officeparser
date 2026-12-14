@@ -1,0 +1,179 @@
+import { DocError } from '../../api/errors'
+import { ByteBudget } from '../../core/budget'
+import type { Ctx } from '../../core/context'
+import { claim, readSecondary } from '../../core/part-policy'
+import { type ResultBuilder, StopReading } from '../../core/result'
+import { type DocumentReader, type FormatReader, opcReader } from '../../core/run'
+import type { OpcPackage } from '../../opc/package'
+import { relsPartFor } from '../../opc/part-name'
+import type { Rels } from '../../opc/rels'
+import { clip } from '../../xml/tokenizer'
+import type { ZipEntry } from '../../zip/archive'
+import { inflateEntry } from '../../zip/inflate'
+import { SheetBuilder } from '../sheet/builder'
+import { between, isSheetKind } from '../xlsx/read'
+import { readRecords } from './records'
+import { readSheet, type SheetContext } from './sheet'
+import { readSst } from './strings'
+import { GENERAL_STYLES, readStyles, type XlsbStyles } from './styles'
+import { readWorkbook, WorkbookRecords, type XlsbSheetEntry } from './workbook'
+
+/**
+ * Reads an XLSB workbook (spec §8.4) as Plan 3's readXlsx reads an XLSX one, step for step, so that the same workbook
+ * gives the same result in both formats: its sheets in tab order (BrtBundleSh), each numbered by its 1-based position
+ * in that list, chart, dialog, macro and hidden sheets counted. The workbook part `mainPart`, its rels part and the
+ * shared strings part are the main part: their errors fail the document, as they come (CORRUPT when one is missing or
+ * broken, or when the rels part is missing while sheets are listed; ENCRYPTED or LIMIT_EXCEEDED as the archive gives
+ * them). The styles part and a worksheet that cannot be read are skipped with PART_SKIPPED: without styles every cell
+ * is General. Only the first internal `sharedStrings` and `styles` relationships are read; external ones never are.
+ *
+ * A sheet is followed only through an internal relationship of a sheet kind (isSheetKind); any other, and a sheet
+ * without a relationship id (the null string or ''), is skipped with a PART_SKIPPED warning on the workbook's rels part
+ * (one per part: ResultBuilder.skipPart). Dialog and macro sheets are passed over, and a chart sheet is not opened. A
+ * worksheet is read into a SheetBuilder (its heading and its one table, see readSheet). A chart sheet or worksheet part
+ * named again is not read again (spec §9, see claim): a read of an excluded hidden sheet, whose text is not output,
+ * only keeps later such reads from reading the part. Either way every sheet keeps its number.
+ *
+ * The sheets are held as the workbook part is walked while they are few and short (see WorkbookRecords); past that the
+ * part is walked again once the shared strings and styles are read, and each sheet is read as it comes (see
+ * readSheetsAgain), so a long list holds no more than a short one (spec §5.2). The parts are read in the same order
+ * either way (the workbook, its relationships, the shared strings, the styles, then the sheets), so that a byte limit
+ * or a broken part fails alike, and the output is the same. XLSB formulas always carry their value: no formula is
+ * counted as missing its result.
+ */
+export const readXlsb: FormatReader = async (pkg, mainPart, out) => {
+  const relsPart = relsPartFor(mainPart)
+  const spent = pkg.ctx.bytes.totalBytes
+  const { sheets, count, date1904 } = await readWorkbook(pkg, mainPart)
+  if (count > 0 && !pkg.has(relsPart))
+    throw new DocError('CORRUPT', 'The workbook has no relationships part', { part: relsPart })
+  const rels = await pkg.rels(mainPart)
+  const sst = await readSharedStrings(pkg, rels)
+  const styles = await readCellStyles(pkg, rels, out)
+  const loop = new SheetLoop(pkg, out, rels, relsPart, { out, sst, styles, date1904 })
+  if (sheets === undefined) await readSheetsAgain(pkg, mainPart, spent, loop)
+  else for (const sheet of sheets) if (!(await loop.read(sheet))) break
+}
+
+/** Reads the XLSB workbook of an OPC package (readXlsb); the core properties are the metadata. */
+export const xlsbReader: DocumentReader = opcReader(readXlsb)
+
+/**
+ * The shared strings of the first internal `sharedStrings` relationship in `rels`, the workbook's; none without one.
+ * The part is the main part: its errors pass (CORRUPT 'Part not found' when it is missing).
+ */
+async function readSharedStrings(pkg: OpcPackage, rels: Rels): Promise<readonly string[]> {
+  const rel = rels.first('sharedStrings')
+  return rel === undefined ? [] : readSst(pkg, rel.target)
+}
+
+/**
+ * The number format of each cell style, of the first internal `styles` relationship in `rels`, the workbook's; every
+ * cell General without one, or when the part cannot be read (PART_SKIPPED, see readSecondary).
+ */
+async function readCellStyles(pkg: OpcPackage, rels: Rels, out: ResultBuilder): Promise<XlsbStyles> {
+  const rel = rels.first('styles')
+  if (rel === undefined) return GENERAL_STYLES
+  let styles = GENERAL_STYLES
+  await readSecondary(out, rel.target, async () => {
+    styles = await readStyles(pkg, rel.target)
+  })
+  return styles
+}
+
+/**
+ * Walks the workbook part `part` of `pkg` again, giving each sheet to `loop` as it comes: the sheets the walk finds in a
+ * chunk of the part are read before the next chunk is walked, so only those are held. Once the output has stopped,
+ * StopReading ends the walk: no sheet is read after that, and the part's end is not checked.
+ *
+ * The signal is checked as usual, but the bytes are charged to a budget of their own that starts where the
+ * extraction's stood before the part was first walked (`spent`), as readXlsx does when it parses its sheet list again:
+ * the byte limits (spec §5.2) count the part once, and see it again as they first did, so the same bytes cannot cross
+ * them, and an `inflateRaw` option is called with the same arguments. The sheets' own parts are charged to the
+ * extraction's budget, as they are when the sheets were held.
+ */
+async function readSheetsAgain(pkg: OpcPackage, part: string, spent: number, loop: SheetLoop): Promise<void> {
+  let found: XlsbSheetEntry[] = []
+  const readFound = async (): Promise<void> => {
+    const batch = found
+    found = []
+    for (const sheet of batch) if (!(await loop.read(sheet))) throw new StopReading()
+  }
+  const entry = pkg.zip.get(part) as ZipEntry
+  const ctx: Ctx = { ...pkg.ctx, bytes: new ByteBudget(pkg.ctx.limits, spent) }
+  const records = new WorkbookRecords(part, (sheet) => found.push(sheet))
+  await readRecords(between(inflateEntry(pkg.zip, entry, ctx), readFound), entry.name, ctx, records.onRecord)
+  // A guard: a record is given once its last byte is read, so the last chunk's sheets were read above.
+  await readFound()
+  records.finish()
+}
+
+/** Reads the sheets of a workbook one by one, in tab order (see readXlsb), as Plan 3's SheetLoop does. */
+class SheetLoop {
+  readonly #pkg: OpcPackage
+  readonly #out: ResultBuilder
+  readonly #rels: Rels
+  readonly #relsPart: string
+  readonly #ctx: SheetContext
+  /** The parts read into the output, and those read only to count an excluded hidden sheet (see claim). */
+  readonly #seen = new Set<string>()
+  readonly #probed = new Set<string>()
+  /** The number of the sheet read last. */
+  #number = 0
+
+  constructor(pkg: OpcPackage, out: ResultBuilder, rels: Rels, relsPart: string, ctx: SheetContext) {
+    this.#pkg = pkg
+    this.#out = out
+    this.#rels = rels
+    this.#relsPart = relsPart
+    this.#ctx = ctx
+  }
+
+  /** Reads `sheet`, the next sheet of the workbook; resolves to false, reading nothing, once the output has stopped. */
+  async read(sheet: XlsbSheetEntry): Promise<boolean> {
+    const out = this.#out
+    if (out.stopped) return false
+    const number = ++this.#number
+    // A sheet that leads nowhere, or to a part read already, reads no part, so nothing else would yield or check the
+    // signal.
+    await this.#pkg.ctx.scheduler.tick()
+    const { relId, hidden } = sheet
+    if (relId === undefined || relId === '') {
+      out.skipPart(this.#relsPart, 'A sheet has no relationship id')
+      return true
+    }
+    const rels = this.#rels
+    const index = rels.indexOf(relId)
+    const kind = rels.kindAt(index)
+    if (!isSheetKind(kind)) {
+      out.skipPart(this.#relsPart, `Relationship ${clip(relId)} not found or not a sheet`)
+      return true
+    }
+    // Dialog and macro sheets are not read.
+    if (kind !== 'worksheet' && kind !== 'chartsheet') return true
+    const part = rels.targetAt(index)
+    const excluded = hidden && !out.includeHidden
+    if (!claim(this.#pkg, part, this.#seen, excluded ? this.#probed : undefined)) return true
+    // A chart sheet is not opened.
+    if (kind === 'chartsheet') return true
+    await this.#readWorksheet(part, sheet, number, excluded)
+    return true
+  }
+
+  /**
+   * Reads the worksheet part `part` of `sheet`, numbered `number`, into a SheetBuilder: skipped with PART_SKIPPED when
+   * it cannot be read, its blocks and counts with it (see readSecondary, whose rollback keeps the warnings given). The
+   * builder's end(), which gives the hidden counts, follows the walk even when it stopped early (the output stopped, or
+   * an excluded hidden sheet was counted).
+   */
+  async #readWorksheet(part: string, sheet: XlsbSheetEntry, number: number, excluded: boolean): Promise<void> {
+    const pkg = this.#pkg
+    const sb = new SheetBuilder(this.#out, { name: sheet.name, number, hidden: sheet.hidden })
+    await readSecondary(this.#out, part, async () => {
+      await readSheet(pkg, part, sb, this.#ctx, excluded)
+      // end() is synchronous and bounded by what is held (see SheetBuilder.end): the reading yields just before it.
+      await pkg.ctx.scheduler.tick()
+      sb.end()
+    })
+  }
+}

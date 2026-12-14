@@ -1,14 +1,17 @@
-import type { ExtractResult, TableBlock } from '../../src/api/types.ts'
+import type { ExtractOptions, ExtractResult, TableBlock } from '../../src/api/types.ts'
+import { opcReader, runExtract } from '../../src/core/run.ts'
+import { xlsbReader } from '../../src/formats/xlsb/read.ts'
+import { readXlsx } from '../../src/formats/xlsx/read.ts'
 import { type OpcPackage, openPackage } from '../../src/opc/package.ts'
 import { relsPartFor } from '../../src/opc/part-name.ts'
-import { concat, utf16le, XLSB_MAIN } from './common.ts'
+import { asSuccess, concat, utf16le, XLSB_MAIN } from './common.ts'
 import { CORE, relsXml, zipOf } from './pptx.ts'
 import { buildXlsx, colName, type SheetSpec, type XlsxCell, type XlsxSpec, xlsxFiles } from './xlsx.ts'
 import { zip } from './zip.ts'
 
 // XLSB workbooks for tests. The record numbers and layouts are written here from [MS-XLSB], never imported from src,
 // so that the helper is an oracle independent of the reader. Plan 3's XLSX helper writes the same workbook as XLSX
-// (asXlsx), so that both readers can be held to one result.
+// (asXlsx), so that both readers can be held to one result: readXlsbFile, expectSame and expectParity read them.
 
 export const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 const REL_MS = 'http://schemas.microsoft.com/office/2006/relationships/'
@@ -436,15 +439,30 @@ const ERROR_TEXTS: ReadonlyMap<number, string> = new Map([
 /**
  * XLSB text written as XLSX text that the XLSX reader reads back as the XLSB reader reads the XLSB text: `&`, `<` and
  * `>` escaped, CR as `&#13;` (the XML parser would make a written CR a LF), and each `_x` as `_x005F_x`, so that the
- * XLSX reader's `_xHHHH_` decoding gives back the literal text.
+ * XLSX reader's `_xHHHH_` decoding gives back the literal text. A code unit XML does not allow (a C0 control other than
+ * tab, LF and CR, U+FFFE, U+FFFF) is written as its `_xHHHH_` escape, which the XLSX reader decodes: it cannot be
+ * written as it is in an XML part.
  */
 function xmlText(s: string): string {
-  return s
-    .replaceAll('_x', '_x005F_x')
+  return escapeDisallowed(s.replaceAll('_x', '_x005F_x'))
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('\r', '&#13;')
+}
+
+/** `s` with each code unit XML does not allow written as `_xHHHH_` (see xmlText). */
+function escapeDisallowed(s: string): string {
+  let out = ''
+  let from = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    const allowed = c >= 0x20 ? c !== 0xfffe && c !== 0xffff : c === 0x09 || c === 0x0a || c === 0x0d
+    if (allowed) continue
+    out += `${s.slice(from, i)}_x${c.toString(16).toUpperCase().padStart(4, '0')}_`
+    from = i + 1
+  }
+  return from === 0 ? s : out + s.slice(from)
 }
 
 const STATES = ['visible', 'hidden', 'veryHidden'] as const
@@ -550,6 +568,33 @@ export function toXlsxSpec(spec: XlsbSpec): XlsxSpec {
 /** The workbook `spec` as XLSX: buildXlsx(toXlsxSpec(spec), { level: spec.level ?? 6 }). */
 export function asXlsx(spec: XlsbSpec): Uint8Array {
   return buildXlsx(toXlsxSpec(spec), { level: spec.level ?? 6 })
+}
+
+/**
+ * Extracts `bytes` through the root entry point's pipeline with the XLSX reader and the native XLSB reader registered:
+ * an XLSB file is read natively (format 'xlsx', inputFormat 'xlsb'), an XLSX file by Plan 3's reader.
+ */
+export function readXlsbFile(bytes: Uint8Array, opts?: ExtractOptions): Promise<ExtractResult> {
+  return runExtract(bytes, opts, { xlsx: opcReader(readXlsx), xlsb: xlsbReader }, 'js-officeparser')
+}
+
+/**
+ * Asserts that the XLSB file `xlsb` and the XLSX file `xlsx` give the same result with `opts`: both are read (neither
+ * may fail), their inputFormat is checked ('xlsb', 'xlsx') and left out, the part of each XLSB warning is named as the
+ * XLSX package names it (xlsxName), and every other field (status, format, text, blocks, stats, hidden, warnings,
+ * metadata) must be equal.
+ */
+export async function expectSame(xlsb: Uint8Array, xlsx: Uint8Array, opts?: ExtractOptions): Promise<void> {
+  const { inputFormat: fromXlsb, ...b } = asSuccess(await readXlsbFile(xlsb, opts))
+  const { inputFormat: fromXlsx, ...x } = asSuccess(await readXlsbFile(xlsx, opts))
+  expect([fromXlsb, fromXlsx]).toEqual(['xlsb', 'xlsx'])
+  const warnings = b.warnings.map((w) => (w.part === undefined ? w : { ...w, part: xlsxName(w.part) }))
+  expect({ ...b, warnings }).toEqual(x)
+}
+
+/** The workbook `spec` read as XLSB and as XLSX gives the same result (expectSame). */
+export function expectParity(spec: XlsbSpec, opts?: ExtractOptions): Promise<void> {
+  return expectSame(buildXlsb(spec), asXlsx(spec), opts)
 }
 
 /**

@@ -1,0 +1,204 @@
+import type { Cell } from '../../api/types'
+import type { ResultBuilder } from '../../core/result'
+import type { OpcPackage } from '../../opc/package'
+import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
+import { errorText } from '../sheet/errors'
+import { numberCell } from '../sheet/numfmt'
+import { decodeRk } from '../sheet/rk'
+import { BRT, type OnRecord, RecordBlock, type RecordData, readBinPart } from './records'
+import { lf } from './strings'
+import type { XlsbStyles } from './styles'
+
+/** What every worksheet of a workbook reads its cells with. */
+export interface SheetContext {
+  readonly out: ResultBuilder
+  /** The shared strings (stored as readSst stores them). */
+  readonly sst: readonly string[]
+  /** The number format of each cell style. */
+  readonly styles: XlsbStyles
+  readonly date1904: boolean
+}
+
+/** What a worksheet's walk found besides its cells, for the reader that reads the sheet's other parts. */
+export interface SheetExtras {
+  /** The relationship id of the first BrtDrawing after SheetData; undefined when there is none. */
+  readonly drawingRelId: string | undefined
+  /** True once an excluded hidden sheet showed its first filled cell; the walk stopped there (spec §8.6). */
+  readonly probeFound: boolean
+}
+
+/**
+ * Reads the worksheet part `part` of `pkg` (`sheet<n>.bin`) into `sb`, as Plan 3's WorksheetReader reads an XLSX one
+ * (see SheetRecords), and resolves to what it found besides the cells. Rejects with the errors of readBinPart (CORRUPT
+ * 'Part not found' when the part is missing) and with the CORRUPT of the SheetData block (RecordBlock), unless the walk
+ * stopped first.
+ */
+export async function readSheet(
+  pkg: OpcPackage,
+  part: string,
+  sb: SheetBuilder,
+  c: SheetContext,
+  excludedHidden: boolean,
+): Promise<SheetExtras> {
+  const records = new SheetRecords(part, sb, c, excludedHidden)
+  await readBinPart(pkg, part, records.onRecord)
+  return records.finish()
+}
+
+/**
+ * The records of a worksheet part, read as readRecords gives them to `onRecord` (spec §8.4): the cells inside the
+ * SheetData block (BrtBeginSheetData … BrtEndSheetData), in record order, each given to the sheet builder with its
+ * value. A cell record outside the block, and every record inside it that is neither a cell nor a
+ * BrtRowHdr (shared and array formulas, cell metadata, FRT records, unknown ones), gives nothing; AC blocks never reach
+ * it (readRecords). Nothing is read ahead or allocated by a declared size: the records are streamed, and an empty cell
+ * is never given. Formulas are never evaluated: a formula record carries its cached value, which is read as any cell's.
+ *
+ * A BrtRowHdr sets the row: its 0-based `rw` plus one, or none (0) past row 1,048,576, whose cells are dropped; and it
+ * starts the row's columns again. A long cell record (1–11, 62) names its 0-based column (`col`) and style (the low 24
+ * bits of `iStyleRef`), its value at offset 8; a short one (12–18) is in the column after the cell record before it in
+ * the row (column A after a BrtRowHdr), with its style first and its value at offset 4. Every cell record moves the
+ * column, one that gives no cell too. A cell before any BrtRowHdr, or past column XFD, is outside the sheet and is
+ * dropped, as the XLSX reader drops one past row 1,048,576 or column XFD. Cells and rows go to the builder in the order
+ * they come, out of order ones included: the builder drops those (decision 11), as it does for the XLSX reader.
+ *
+ * The value of a cell, by its record:
+ * - RK (2, 13): decodeRk of the RkNumber; a double (5, 16) and a formula's number (9): the double. Written by the
+ *   format of the cell's style (numberCell), unless it is not finite (an RK too: decodeRk may give Infinity or NaN),
+ *   which gives no cell: a double has no text to keep, as XLSX keeps the text `INF`;
+ * - shared string (7, 18): the entry at the index; no cell when there is none;
+ * - string (6, 17) and a formula's string (8): the XLWideString, with lf (an empty one is no cell, as XLSX's `<v></v>`);
+ *   rich string (62): the XLWideString of its RichStr after the flag byte, with lf: its runs and phonetic text are not
+ *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed;
+ * - Boolean (4, 15, 10): true when the byte is not 0, written `TRUE` and `FALSE`;
+ * - error (3, 14, 11): its text (errorText), as value and as text form;
+ * - blank (1, 12): no cell.
+ *
+ * When `sb.cells` refuses a cell: once the output has stopped, the walk stops; in an excluded hidden sheet
+ * (`excludedHidden`) that was its first filled cell, which counts the sheet, so the walk stops too and probeFound is
+ * set; otherwise the sheet was cut at a row (see SheetBuilder), and the later cells are ignored while the rest of the
+ * part is still walked. The SheetData block follows the rules of RecordBlock (a second one is CORRUPT, decision 15);
+ * its end is checked once a walk that did not stop ends (finish).
+ */
+class SheetRecords {
+  readonly #sb: SheetBuilder
+  readonly #c: SheetContext
+  readonly #excludedHidden: boolean
+  readonly #sheetData: RecordBlock
+  /** The 1-based row of the last BrtRowHdr, 0 before the first and past row 1,048,576. */
+  #row = 0
+  /** The 0-based column of the last cell record in the row, -1 before its first. */
+  #col = -1
+  /** The sheet was cut: the later cells are ignored. */
+  #cut = false
+  /** The walk was stopped: the end of the part is not checked. */
+  #stopped = false
+  #probeFound = false
+  /** The value of the cell just read and its text form (see #resolve). */
+  #value: Cell = null
+  #display = ''
+
+  constructor(part: string, sb: SheetBuilder, c: SheetContext, excludedHidden: boolean) {
+    this.#sb = sb
+    this.#c = c
+    this.#excludedHidden = excludedHidden
+    this.#sheetData = new RecordBlock(BRT.BEGIN_SHEET_DATA, BRT.END_SHEET_DATA, part)
+  }
+
+  readonly onRecord: OnRecord = (type, data) => {
+    const sheetData = this.#sheetData
+    if (sheetData.step(type) || !sheetData.open) return true
+    if (type === BRT.ROW_HDR) {
+      const rw = data.u32(0)
+      this.#row = rw < MAX_ROWS ? rw + 1 : 0
+      this.#col = -1
+      return true
+    }
+    const short = type >= BRT.SHORT_BLANK && type <= BRT.SHORT_ISST
+    if (!short && !(type >= BRT.CELL_BLANK && type <= BRT.FMLA_ERROR) && type !== BRT.CELL_RSTRING) return true
+    const col = short ? this.#col + 1 : data.u32(0)
+    this.#col = col
+    if (this.#cut || this.#row === 0 || col >= MAX_COLUMNS || !this.#resolve(type, data, short ? 4 : 8)) return true
+    if (this.#sb.cells(this.#row, col + 1, 1, this.#value, this.#display)) return true
+    if (this.#c.out.stopped) return this.#stop()
+    if (this.#excludedHidden) {
+      this.#probeFound = true
+      return this.#stop()
+    }
+    this.#cut = true
+    return true
+  }
+
+  /**
+   * What the walk found; call it once the walk ended. Throws DocError CORRUPT 'The part ends inside a BIFF12 block'
+   * when it was not stopped and the SheetData block is still open.
+   */
+  finish(): SheetExtras {
+    if (!this.#stopped) this.#sheetData.finish()
+    return { drawingRelId: undefined, probeFound: this.#probeFound }
+  }
+
+  #stop(): false {
+    this.#stopped = true
+    return false
+  }
+
+  /**
+   * Sets #value and #display from the cell record of `type` whose value is at `at` in `data` (its style right before
+   * it); false when it gives no cell (see the class).
+   */
+  #resolve(type: number, data: RecordData, at: number): boolean {
+    switch (type) {
+      case BRT.CELL_RK:
+      case BRT.SHORT_RK:
+        return this.#number(decodeRk(data.u32(at)), data, at)
+      case BRT.CELL_REAL:
+      case BRT.SHORT_REAL:
+      case BRT.FMLA_NUM:
+        return this.#number(data.f64(at), data, at)
+      case BRT.CELL_ISST:
+      case BRT.SHORT_ISST: {
+        const text = this.#c.sst[data.u32(at)]
+        return text !== undefined && this.#text(text)
+      }
+      case BRT.CELL_ST:
+      case BRT.SHORT_ST:
+      case BRT.FMLA_STRING:
+        return this.#text(lf(data.wideString(at).text))
+      case BRT.CELL_RSTRING:
+        return this.#text(lf(data.wideString(at + 1).text))
+      case BRT.CELL_BOOL:
+      case BRT.SHORT_BOOL:
+      case BRT.FMLA_BOOL: {
+        const b = data.u8(at) !== 0
+        this.#value = b
+        this.#display = b ? 'TRUE' : 'FALSE'
+        return true
+      }
+      case BRT.CELL_ERROR:
+      case BRT.SHORT_ERROR:
+      case BRT.FMLA_ERROR:
+        return this.#text(errorText(data.u8(at)))
+      default:
+        return false
+    }
+  }
+
+  /**
+   * Sets #value and #display to the number `n`, written by the format of the cell's style (the 4 bytes before `at`);
+   * false when `n` is not finite.
+   */
+  #number(n: number, data: RecordData, at: number): boolean {
+    if (!Number.isFinite(n)) return false
+    const c = this.#c
+    const cell = numberCell(n, c.styles.fmtOf(data.u32(at - 4) & 0xffffff), c.date1904)
+    this.#value = cell.value
+    this.#display = cell.display
+    return true
+  }
+
+  /** Sets #value and #display to `text`. */
+  #text(text: string): true {
+    this.#value = this.#display = text
+    return true
+  }
+}
