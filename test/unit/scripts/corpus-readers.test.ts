@@ -20,3 +20,19 @@ describe('sheetjs', () => {
     expect(['ok', 'failed']).toContain((await sheetjs(new Uint8Array([1, 2, 3]), 'xlsx')).status)
   })
 })
+
+describe('anydoc', () => {
+  const anydoc = READERS.anydoc as NonNullable<typeof READERS.anydoc>
+  it('reads Word, PowerPoint and Excel files to text', async () => {
+    const doc = await anydoc(real('sample.docx'), 'docx')
+    expect(doc.status).toBe('ok')
+    expect(missingWords(doc.text, 'Lorem ipsum dolor sit amet consectetuer adipiscing elit')).toEqual([])
+    expect(missingWords((await anydoc(real('sample.pptx'), 'pptx')).text, 'Lorem ipsum dolor sit amet')).toEqual([])
+    expect(
+      missingWords((await anydoc(real('libreoffice-features.xlsx'), 'xlsx')).text, 'Ürün Adet Kalem Birleşik'),
+    ).toEqual([])
+  })
+  it('never throws on bytes it cannot read', async () => {
+    expect(['ok', 'failed']).toContain((await anydoc(new Uint8Array([1, 2, 3]), 'docx')).status)
+  })
+})

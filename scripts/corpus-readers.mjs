@@ -120,6 +120,18 @@ export const READERS = {
       return FAILED
     }
   },
+  /**
+   * anydoc (the @firecrawl/anydoc dev dependency): its Markdown, whose marks count as no word. The format is left to
+   * the package to detect, and no options are given: a PDF that needs OCR is rejected, never sent anywhere.
+   */
+  async anydoc(bytes) {
+    try {
+      const { toMarkdownBytes } = await import('@firecrawl/anydoc')
+      return { status: 'ok', text: await toMarkdownBytes(bytes) }
+    } catch {
+      return FAILED
+    }
+  },
 }
 
 /**
