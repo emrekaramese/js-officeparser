@@ -149,6 +149,23 @@ jobs:
       - run: google-chrome --version
       - run: pnpm smoke:browser
 
+  # The built ES module in workerd, the Cloudflare Workers runtime.
+  workerd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm smoke:workerd
+
   # Real LibreOffice conversions; the oracle of roadmap §9.6. JS_OFFICEPARSER_ORACLE=1 (set by test:oracle) and CI=true
   # make a missing LibreOffice fail the run instead of skipping the gated tests.
   libreoffice:
