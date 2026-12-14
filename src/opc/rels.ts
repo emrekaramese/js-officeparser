@@ -67,7 +67,7 @@ export function relKind(type: string): string {
  * when it is followed (see FOLLOWED), its kind and its target as written. The texts are one string, about one byte
  * per character (two for all of them once one is not Latin-1), and the rest two Int32Arrays: 12 bytes per relationship
  * and 4 for the index by Id (see idKey). A target is resolved against the source part when it is asked for, the same
- * way each time (see targetAt). The Id of a relationship that is not followed is kept because it still hides a later
+ * way each time, and one asked for a second time is kept, within about twice the text (see targetAt). The Id of a relationship that is not followed is kept because it still hides a later
  * relationship with that Id from a lookup (see indexOf).
  */
 export class Rels {
@@ -80,6 +80,11 @@ export class Rels {
   readonly #has: (part: string) => boolean
   /** The relationships' indexes sorted by Id, then by index (see sortById). */
   readonly #order: Int32Array
+  /** 1 at the index of each relationship whose target was asked for (see targetAt); made when the first one is. */
+  #asked: Uint8Array | undefined = undefined
+  /** The resolved targets kept, by index (see targetAt), and their length in all. */
+  readonly #kept = new Map<number, string>()
+  #keptChars = 0
 
   /** See RelsReader.rels. */
   constructor(text: string, entries: Int32Array, source: string, has: (part: string) => boolean, order: Int32Array) {
@@ -157,12 +162,32 @@ export class Rels {
    * target), resolved against the source part: the decoded part name of the target as written (resolveTarget), unless
    * the archive has no such entry but has one under the undecoded name, as some producers (System.IO.Packaging) store
    * URI-escaped item names such as `ppt/notes%201.xml`.
+   *
+   * A document may name one relationship as often as it likes (the sheets of a workbook, the frames of a slide), so a
+   * target is not resolved again at each ask (spec §9): one asked for a second time is kept, and given as it is from
+   * then on. One asked for once is not kept: the relationships a document names once each, however many, hold nothing
+   * more (spec §5.2). Nor is one kept once the targets kept would pass twice the text and KEPT_SLACK characters, as the
+   * name of a short target in a long folder is far longer than the target; it is then resolved at each ask.
    */
   targetAt(index: number): string {
     if (this.kindAt(index) === undefined) throw new RangeError(`No followed relationship at ${index}`)
+    const kept = this.#kept.get(index)
+    if (kept !== undefined) return kept
     const e = this.#entries
     // A copy: a slice of #text would keep it alive after the extraction, as the subject of the last regular expression.
     const target = detach(this.#text.slice(e[3 * index], e[3 * index + 1]))
+    const part = this.#resolve(target)
+    this.#asked ??= new Uint8Array(this.length)
+    if (this.#asked[index] === 0) this.#asked[index] = 1
+    else if (this.#keptChars + part.length <= 2 * this.#text.length + KEPT_SLACK) {
+      this.#kept.set(index, part)
+      this.#keptChars += part.length
+    }
+    return part
+  }
+
+  /** The part the target `target`, as written, names from the source part (see targetAt). */
+  #resolve(target: string): string {
     const decoded = resolveTarget(this.#source, target)
     if (this.#has(decoded)) return decoded
     const undecoded = resolveTargetUndecoded(this.#source, target)
@@ -193,6 +218,12 @@ export class Rels {
     return { id: this.idAt(index), kind: this.kindAt(index) as RelKind, target: this.targetAt(index) }
   }
 }
+
+/**
+ * The resolved targets a Rels keeps may be this many characters longer, in all, than twice the text it holds: a part
+ * name longer than its target as written (the folder of the source part comes before it) is kept too, a few of them.
+ */
+const KEPT_SLACK = 4096
 
 /** Where the Id of the relationship at `index` of `entries` (see Rels) starts in the text: where the one before ends. */
 function idStart(entries: Int32Array, index: number): number {
