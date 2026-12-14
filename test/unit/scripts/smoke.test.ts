@@ -1,6 +1,6 @@
 // scripts/smoke.mjs --pack runs in a scratch copy of the repository layout against stand-in pnpm and npm: PATH holds
 // only shell stubs that log their arguments, so no package is downloaded or installed. Its pinned tools run beside
-// the dist/ that pnpm release publishes, so the install must come from the committed lockfiles.
+// the dist/ that the release workflow publishes, so the install must come from the committed lockfiles.
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,

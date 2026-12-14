@@ -113,3 +113,64 @@ it('runs the built ES module in headless Chrome, and builds before the oracle', 
   ).toBe(true)
   expect(inOrder(jobs.get('libreoffice') ?? '', ['- run: pnpm build\n', '- run: pnpm test:oracle\n'])).toBe(true)
 })
+it('publishes from a pushed tag through npm trusted publishing, and only the tarball the checks tested (DX-14, TEST-15)', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8')
+  const jobs = jobsOf('release.yml')
+  const verify = jobs.get('verify') ?? ''
+  const publish = jobs.get('publish') ?? ''
+  expect(release).toMatch(
+    /^on:\n {2}push:\n {4}tags:\n {6}- 'v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+\*'\n {2}workflow_dispatch:$/m,
+  )
+  // every action is pinned to a commit, with its tag in a comment
+  const uses = [...release.matchAll(/uses: (.+)$/gm)].map((m) => m[1] as string)
+  expect(uses.length).toBeGreaterThanOrEqual(10)
+  for (const u of uses) expect(u).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+$/)
+  // only the publish job may ask for an identity token, and it waits for the npm environment
+  expect(release).toMatch(/^permissions:\n {2}contents: read$/m)
+  expect(verify.includes('id-token')).toBe(false)
+  expect(publish).toMatch(/^ {4}needs: verify$/m)
+  expect(publish).toMatch(/^ {4}environment: npm\n {4}permissions:\n {6}contents: read\n {6}id-token: write$/m)
+  // it installs nothing and checks nothing out: it publishes the artifact, and only for a pushed tag
+  for (const word of ['actions/checkout', 'pnpm', 'install']) expect(publish.includes(word), word).toBe(false)
+  expect(
+    inOrder(publish, [
+      'actions/download-artifact@',
+      'name: package\n',
+      "if: github.event_name == 'push'\n",
+      'run: npm publish js-officeparser.tgz --tag ',
+      "if: github.event_name != 'push'\n",
+      'nothing was published',
+    ]),
+  ).toBe(true)
+  const strict = "outputs.dist-tag == 'latest' && '--release' || ''"
+  expect(
+    inOrder(verify, [
+      '- run: pnpm install --frozen-lockfile\n',
+      'echo "dist-tag=next"',
+      'node scripts/dist-tag.mjs "$version"',
+      '- run: pnpm verify\n        env:\n          SMOKE_REQUIRE: bun,deno\n',
+      '- run: pnpm smoke:browser\n',
+      '- run: pnpm test:oracle\n',
+      '- run: pnpm corpus:fetch\n',
+      '- run: pnpm corpus:run\n',
+      '- run: node scripts/corpus-gate.mjs ',
+      strict,
+      "node-version: '22.12.0'\n",
+      '- run: pnpm test\n',
+      '- run: node scripts/dist-e2e.mjs\n',
+      '- run: node scripts/smoke.mjs --run\n',
+      '- run: node scripts/corpus-run.mjs --out test/corpus/report.node22.json\n',
+      '- run: node scripts/corpus-gate.mjs --report test/corpus/report.node22.json ',
+      strict,
+      'path: .tmp/smoke/js-officeparser.tgz\n',
+    ]),
+  ).toBe(true)
+})
+it('verify runs the built package on the real files, and nothing publishes from a developer machine', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+  expect(pkg.scripts.verify).toBe(
+    'node scripts/require-node24.mjs && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:pkg && pnpm size && pnpm test:dist && pnpm smoke',
+  )
+  expect(Object.hasOwn(pkg.scripts, 'release')).toBe(false)
+  expect(Object.hasOwn(pkg.devDependencies, 'bumpp')).toBe(false)
+})

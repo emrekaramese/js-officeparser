@@ -1,0 +1,112 @@
+# A pushed version tag publishes that commit to npm. The checks of CI run again on the tag itself, on Node 24 and on
+# the lowest supported Node; then the tarball they tested is published through npm's trusted publishing (OpenID
+# Connect: no token is stored) with a provenance statement, after the `npm` environment is approved. A release goes
+# out as `latest` only when the corpus gate passes with nothing deferred; a prerelease goes out as `next`.
+# A manual run rehearses everything but the upload.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      dist-tag: ${{ steps.version.outputs.dist-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The tag names the version in package.json, and the dist-tag follows from the version. A manual run is a
+      # rehearsal and never claims `latest`.
+      - id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "dist-tag=next" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "the tag $GITHUB_REF_NAME does not name the version $version of package.json" >&2
+            exit 1
+          fi
+          echo "dist-tag=$(node scripts/dist-tag.mjs "$version")" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: v2.x
+      # lint, types, tests, build, package checks, size, the built package on the real files, the packed package.
+      - run: pnpm verify
+        env:
+          SMOKE_REQUIRE: bun,deno
+      - run: pnpm smoke:browser
+      - run: pnpm smoke:workerd
+      - run: sudo apt-get update
+      - run: sudo apt-get install --yes --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress
+      - run: pnpm test:oracle
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: test/corpus/files/poi
+          key: corpus-poi-${{ hashFiles('test/corpus/poi.manifest.json') }}
+      - run: pnpm corpus:fetch
+      - run: pnpm corpus:run
+      # `latest` needs the gate with nothing deferred (roadmap v2 §7.2).
+      - run: node scripts/corpus-gate.mjs ${{ steps.version.outputs.dist-tag == 'latest' && '--release' || '' }}
+      # The lowest supported Node: the tests, the built package on the real files and on the corpus, the packed package.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.12.0'
+      - run: pnpm test
+      - run: node scripts/dist-e2e.mjs
+      - run: node scripts/smoke.mjs --run
+      - run: node scripts/corpus-run.mjs --out test/corpus/report.node22.json
+      - run: node scripts/corpus-gate.mjs --report test/corpus/report.node22.json ${{ steps.version.outputs.dist-tag == 'latest' && '--release' || '' }}
+      # The tarball the smoke tests installed is the one that is published.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package
+          path: .tmp/smoke/js-officeparser.tgz
+          if-no-files-found: error
+          include-hidden-files: true
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - if: github.event_name == 'push'
+        run: npm publish js-officeparser.tgz --tag ${{ needs.verify.outputs.dist-tag }}
+      # A manual run is a rehearsal: everything but the upload.
+      - if: github.event_name != 'push'
+        run: |
+          tar -tzf js-officeparser.tgz > /dev/null
+          test -n "$ACTIONS_ID_TOKEN_REQUEST_URL"
+          echo "rehearsal: js-officeparser.tgz is ready for npm $(npm --version) under the dist-tag ${{ needs.verify.outputs.dist-tag }}; nothing was published"

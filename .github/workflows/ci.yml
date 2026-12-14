@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         # 22.12.0 is the lowest version engines.node allows. On it, pnpm install prints 'Unsupported engine' warnings
-        # for tsdown, size-limit and bumpp: they are expected, because the build tools run only on Node 24 (this job
+        # for tsdown and size-limit: they are expected, because the build tools run only on Node 24 (this job
         # runs just the tests there). 'latest' moves on when a new Node comes out; 26 is named so that it stays.
         node: ['22.12.0', '24', '26', 'latest']
     steps:

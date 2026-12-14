@@ -139,8 +139,7 @@
     "corpus:gate": "node scripts/corpus-gate.mjs",
     "corpus:baseline": "node scripts/corpus-gate.mjs --write-baseline",
     "corpus:compare": "node scripts/corpus-compare.mjs",
-    "verify": "node scripts/require-node24.mjs && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:pkg && pnpm size && pnpm smoke",
-    "release": "node scripts/release.mjs"
+    "verify": "node scripts/require-node24.mjs && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:pkg && pnpm size && pnpm test:dist && pnpm smoke"
   },
   "size-limit": [
     {
@@ -196,7 +195,6 @@
     "@firecrawl/anydoc": "0.2.5",
     "@size-limit/preset-small-lib": "14.3.0",
     "@types/node": "24.19.4",
-    "bumpp": "12.3.0",
     "fast-check": "4.11.0",
     "fflate": "0.8.4",
     "publint": "0.3.25",

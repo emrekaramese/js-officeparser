@@ -13,7 +13,7 @@
 // CI that installs both should set it, so a broken install cannot pass as a skip.
 //
 // The smoke projects' tools (Jest, TypeScript and their dependencies) run on the developer's machine, beside the
-// dist/ that `pnpm release` publishes. So they are installed exactly as each project's committed package-lock.json
+// dist/ that the release workflow publishes. So they are installed exactly as each project's committed package-lock.json
 // lists them, with no install scripts. To update the lockfiles with the date of a week ago, or the date given, run
 //   pnpm smoke:lockfiles [--before=YYYY-MM-DD]
 // The committed manifests leave js-officeparser out, so the lockfiles never hold the tarball, which changes with each

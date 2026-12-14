@@ -1,6 +1,8 @@
 // @ts-check
 // The npm dist-tag a release is published under (spec §13). npm 11+ no longer moves `latest` to a prerelease by
-// itself, so `pnpm release` always passes the tag explicitly.
+// itself, so the release workflow always passes the tag explicitly.
+//   node scripts/dist-tag.mjs <version>   prints the dist-tag of the version
+import { pathToFileURL } from 'node:url'
 
 /** A semver 2.0.0 version (semver.org's regular expression): major, minor, patch, then the optional prerelease. */
 const SEMVER =
@@ -43,3 +45,28 @@ function compare(a, b) {
   }
   return 0
 }
+
+/**
+ * The command: prints the dist-tag of the one version given. Exits 2 when the version is not an exact semver version
+ * or when there is not exactly one argument.
+ *
+ * @param {string[]} args
+ * @returns {number}
+ */
+function main(args) {
+  const [version] = args
+  if (args.length !== 1 || version === undefined) {
+    process.stderr.write('usage: node scripts/dist-tag.mjs <version>\n')
+    return 2
+  }
+  try {
+    process.stdout.write(`${distTag(version)}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 2
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = main(process.argv.slice(2))

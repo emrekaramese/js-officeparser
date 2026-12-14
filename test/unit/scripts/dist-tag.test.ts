@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { distTag } from '../../../scripts/dist-tag.mjs'
 
 describe('distTag (spec §13)', () => {
@@ -21,9 +22,25 @@ describe('distTag (spec §13)', () => {
     ['2.1.0+build.7', 'latest'],
   ])('%s → %s', (v, t) => expect(distTag(v)).toBe(t))
 
-  // `pnpm release` needs the exact version it publishes: a release type or a malformed version stops it.
+  // The release workflow needs the exact version it publishes: a release type or a malformed version stops it.
   it.each(['', 'patch', 'prerelease', 'v2.0.0', '2.0', '2.0.0-', '02.0.0', '2.0.0-01', ' 2.0.0', '2.0.0\n'])(
     'rejects %j',
     (v) => expect(() => distTag(v)).toThrow(/^Not a semver version: /),
   )
+})
+
+describe('the command', () => {
+  const run = (...args: string[]): [number | null, string, string] => {
+    const r = spawnSync(process.execPath, ['scripts/dist-tag.mjs', ...args], { encoding: 'utf8' })
+    return [r.status, r.stdout, r.stderr]
+  }
+  it('prints the dist-tag of a version', () => {
+    expect(run('2.5.0')).toEqual([0, 'latest\n', ''])
+    expect(run('2.7.0-next.0')).toEqual([0, 'next\n', ''])
+  })
+  it('exits 2 for anything but one exact version', () => {
+    expect(run('patch')).toEqual([2, '', 'Not a semver version: "patch"\n'])
+    expect(run()).toEqual([2, '', 'usage: node scripts/dist-tag.mjs <version>\n'])
+    expect(run('2.5.0', '2.6.0')).toEqual([2, '', 'usage: node scripts/dist-tag.mjs <version>\n'])
+  })
 })
