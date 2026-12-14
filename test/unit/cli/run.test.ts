@@ -1,9 +1,12 @@
-import { readFileSync } from 'node:fs'
+import { getEventListeners } from 'node:events'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { packageVersion } from '../../../src/cli/package-version.ts'
-import { runCli } from '../../../src/cli/run.ts'
+import { type CliIo, runCli } from '../../../src/cli/run.ts'
 import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
-import { enc } from '../../helpers/common.ts'
+import { enc, minimalDocx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
+import { alive, b64, FAKE_SOFFICE, fakeDoc, readPids, scratchDir, waitUntil } from '../../helpers/libreoffice.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
 import { buildXlsx } from '../../helpers/xlsx.ts'
 
@@ -14,11 +17,16 @@ const PACKAGE_VERSION: string = JSON.parse(
   readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
 ).version
 
-const io = (files: Record<string, Uint8Array> = {}) => {
+const io = (
+  files: Record<string, Uint8Array> = {},
+  locate: NonNullable<CliIo['locateLibreOffice']> | null = async () => undefined,
+) => {
   const out = { stdout: '', stderr: '' }
   return {
     out,
     io: {
+      // null: an io without the member at all.
+      ...(locate === null ? {} : { locateLibreOffice: locate }),
       stdout: (s: string) => {
         out.stdout += s
       },
@@ -120,9 +128,9 @@ it('--on-output-limit with a value other than error names the option and the val
     })
   }
 })
-/** The 2.2.0 usage text (roadmap §7, Plans 2 and 3), line by line. */
-const USAGE_2_2 =
-  'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]\n' +
+/** The 2.3.0 usage text (roadmap §7, Plans 2 to 4), line by line. */
+const USAGE_2_3 =
+  'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]\n' +
   '       js-officeparser --help | --version\n' +
   '\n' +
   'Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.\n' +
@@ -134,12 +142,13 @@ const USAGE_2_2 =
   '  --no-notes               leave out PPTX speaker notes\n' +
   '  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers\n' +
   '  --on-output-limit=error  fail instead of truncating when an output limit is reached\n' +
+  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed)\n' +
   '  -h, --help               print this help\n' +
   '  --version                print the package version\n' +
   '\n' +
   'Exit codes: 0 success, 1 document error, 2 usage or I/O error.\n'
-it('the usage is the 2.2.0 text', async () => {
-  expect(await usage()).toBe(USAGE_2_2)
+it('the usage is the 2.3.0 text', async () => {
+  expect(await usage()).toBe(USAGE_2_3)
 })
 const book = buildXlsx({
   sheets: [
@@ -232,6 +241,7 @@ it('an invalid argument wins over --help and --version', async () => {
     ['a.pptx', '--version', '--bogus'],
     ['--help', 'a.pptx', 'b.pptx'],
     ['-h', '--on-output-limit=truncate'],
+    ['--help', '--libreoffice='],
   ]) {
     const x = io({ 'a.pptx': deck, 'b.pptx': deck })
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(2)
@@ -435,4 +445,128 @@ it('text mode and --help also wait for a backed-up stdout to drain', async () =>
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(0)
     expect(drained, JSON.stringify(argv)).toBe(true)
   }
+})
+
+describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
+  const doc = () => fakeDoc(`ok ${b64(minimalDocx())}`)
+  it('converts a legacy file with the LibreOffice it finds', async () => {
+    const locate = vi.fn(async () => FAKE_SOFFICE)
+    const { out, io: x } = io({ 'a.doc': doc() }, locate)
+    expect(await runCli(['a.doc', '--libreoffice'], x)).toBe(0)
+    expect(out.stdout).toBe('Hello\n')
+    expect(locate).toHaveBeenCalledWith(undefined)
+  })
+  it('passes the given path to the lookup', async () => {
+    const locate = vi.fn(async () => FAKE_SOFFICE)
+    const { io: x } = io({ 'a.doc': doc() }, locate)
+    expect(await runCli(['a.doc', '--libreoffice=/opt/lo/soffice'], x)).toBe(0)
+    expect(locate).toHaveBeenCalledWith('/opt/lo/soffice')
+  })
+  it('exits 2 with one error line when LibreOffice is not found', async () => {
+    const a = io({ 'a.doc': doc() })
+    expect(await runCli(['a.doc', '--libreoffice'], a.io)).toBe(2)
+    expect(a.out).toEqual({
+      stdout: '',
+      stderr: 'error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n',
+    })
+    const b = io({ 'a.doc': doc() })
+    expect(await runCli(['a.doc', '--libreoffice=/x/soffice'], b.io)).toBe(2)
+    expect(b.out.stderr).toBe('error: LibreOffice was not found at /x/soffice\n')
+  })
+  it('a failed conversion is a document error', async () => {
+    const { out, io: x } = io({ 'a.doc': fakeDoc('exit 1') }, async () => FAKE_SOFFICE)
+    expect(await runCli(['a.doc', '--libreoffice'], x)).toBe(1)
+    expect(out.stderr).toBe('error: CONVERSION_FAILED: The converter failed to convert the DOC file.\n')
+  })
+  it('never looks for LibreOffice without the flag', async () => {
+    const locate = vi.fn(async () => FAKE_SOFFICE)
+    const { io: x } = io({ 'a.pptx': deck }, locate)
+    expect(await runCli(['a.pptx'], x)).toBe(0)
+    expect(locate).not.toHaveBeenCalled()
+  })
+  it('--libreoffice= with an empty path is a usage error', async () => {
+    const { out, io: x } = io({ 'a.doc': doc() })
+    expect(await runCli(['a.doc', '--libreoffice='], x)).toBe(2)
+    expect(out.stderr).toMatch(/^error: --libreoffice= needs a path\nUsage: /)
+  })
+  it('treats an io without locateLibreOffice as LibreOffice not found', async () => {
+    const { out, io: x } = io({ 'a.doc': doc() }, null)
+    expect(await runCli(['a.doc', '--libreoffice'], x)).toBe(2)
+    expect(out.stderr).toBe('error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n')
+  })
+  it('an interrupt stops LibreOffice, removes its folder and exits 130', async () => {
+    const tmp = scratchDir()
+    // Before TMPDIR changes: scratchDir() makes its folder in os.tmpdir(), and tmp must hold only the conversion's.
+    const pids = join(scratchDir(), 'pids')
+    vi.stubEnv('TMPDIR', tmp) // os.tmpdir() reads TMPDIR at each call
+    const c = new AbortController()
+    const { out, io: x } = io({ 'a.doc': fakeDoc(`hang ${pids}`) }, async () => FAKE_SOFFICE)
+    const code = runCli(['a.doc', '--libreoffice'], x, { signal: c.signal })
+    await waitUntil(() => existsSync(pids))
+    c.abort(new Error('interrupted by SIGINT'))
+    expect(await code).toBe(130)
+    expect(out).toEqual({ stdout: '', stderr: '' })
+    await waitUntil(() => readPids(pids).every((p) => !alive(p)) && readdirSync(tmp).length === 0)
+  })
+
+  // Beyond the brief: the other moments an interrupt can come, the lookup's input, and no listener left behind.
+
+  it('an interrupt while stdin is read exits 130 without an error line', async () => {
+    const c = new AbortController()
+    const x = io({}, async () => FAKE_SOFFICE)
+    // src/cli.ts destroys stdin on an interrupt, so the read fails (Node: "Premature close").
+    x.io.readStdin = () =>
+      new Promise((_, reject) => {
+        c.signal.addEventListener('abort', () => reject(new Error('Premature close')), { once: true })
+      })
+    const code = runCli(['-', '--libreoffice'], x.io, { signal: c.signal })
+    c.abort(new Error('interrupted by SIGINT'))
+    expect(await code).toBe(130)
+    expect(x.out).toEqual({ stdout: '', stderr: '' })
+  })
+  it('an interrupt during the lookup exits 130, whether or not LibreOffice was found', async () => {
+    for (const found of [undefined, FAKE_SOFFICE]) {
+      const c = new AbortController()
+      const x = io({ 'a.doc': doc() }, async () => {
+        c.abort(new Error('interrupted by SIGTERM'))
+        return found
+      })
+      expect(await runCli(['a.doc', '--libreoffice'], x.io, { signal: c.signal }), String(found)).toBe(130)
+      expect(x.out, String(found)).toEqual({ stdout: '', stderr: '' })
+    }
+  })
+  it('a signal that never aborts changes nothing, and runCli leaves no listener on it', async () => {
+    const c = new AbortController()
+    for (const [name, bytes, argv] of [
+      ['a.doc', doc(), ['--libreoffice']],
+      ['b.doc', fakeDoc('exit 1'), ['--libreoffice']],
+      ['a.pptx', deck, []],
+    ] as const) {
+      const x = io({ [name]: bytes }, async () => FAKE_SOFFICE)
+      expect(await runCli([name, ...argv], x.io, { signal: c.signal }), name).toBe(name === 'b.doc' ? 1 : 0)
+    }
+    expect(getEventListeners(c.signal, 'abort')).toEqual([])
+  })
+  it('the path not found is named on one line', async () => {
+    const { out, io: x } = io({ 'a.doc': doc() })
+    expect(await runCli(['a.doc', '--libreoffice=/x\n\u001b[2Jsoffice'], x)).toBe(2)
+    expect(out).toEqual({ stdout: '', stderr: 'error: LibreOffice was not found at /x  [2Jsoffice\n' })
+  })
+  it('looks LibreOffice up after reading the file, and the last --libreoffice wins', async () => {
+    const locate = vi.fn(async () => FAKE_SOFFICE)
+    const missing = io({}, locate)
+    expect(await runCli(['missing.doc', '--libreoffice'], missing.io)).toBe(2)
+    expect(missing.out.stderr).toBe('error: cannot read missing.doc: ENOENT\n')
+    expect(locate).not.toHaveBeenCalled()
+    const x = io({ 'a.doc': doc() }, locate)
+    expect(await runCli(['--libreoffice=/a/soffice', 'a.doc', '--libreoffice'], x.io)).toBe(0)
+    expect(locate.mock.calls).toEqual([[undefined]])
+  })
+  it('a file read natively needs LibreOffice found, but is not converted', async () => {
+    const { out, io: x } = io({ 'a.pptx': deck }, async () => FAKE_SOFFICE)
+    expect(await runCli(['a.pptx', '--libreoffice', '--json'], x)).toBe(0)
+    const result = JSON.parse(out.stdout)
+    expect(result).toMatchObject({ status: 'ok', format: 'pptx', text: 'Merhaba' })
+    expect(result.conversion).toBeUndefined()
+  })
 })

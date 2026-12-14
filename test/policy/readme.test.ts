@@ -282,9 +282,12 @@ describe('README: CLI', () => {
     const synopsis = help.split('\n', 2).map((l) => l.replace(/^(Usage: | {7})/, ''))
     const cli = section('CLI')
     expect(cli.match(/^```text\n([\s\S]*?)\n```$/m)?.[1]).toBe(synopsis.join('\n'))
-    const options = synopsis[0]?.match(/--[a-z-]+(=error)?/g) ?? []
+    const options = synopsis[0]?.match(/--[a-z-]+(?:=error|\[=path\])?/g) ?? []
     expect(options).toContain('--no-footnotes')
-    for (const option of options) expect(cli).toMatch(new RegExp(`^\\| \`${option}\` +\\| `, 'm'))
+    expect(options).toContain('--libreoffice[=path]')
+    // `[=path]` must match itself, not a character class.
+    const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    for (const option of options) expect(cli).toMatch(new RegExp(`^\\| \`${literal(option)}\` +\\| `, 'm'))
     expect(cli).toContain('\nnpx js-officeparser report.docx\n')
     expect(cli).toContain('\nnpx js-officeparser sales.xlsx\n')
   })

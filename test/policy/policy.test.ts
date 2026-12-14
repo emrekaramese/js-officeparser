@@ -77,9 +77,10 @@ const stripComments = (source: string): string =>
 
 /**
  * Why each import of `file` (a CLI module, path relative to the repository) would put core code into dist/cli.js; empty
- * when there is none. The CLI build bundles every module it imports except the root entry, which it imports from
- * dist/index.js (tsdown.config.ts), so a CLI module may import only other CLI modules, the root entry and Node
- * built-ins. `import type` and `export type` are erased, so they may also name src/api/types.
+ * when there is none. The CLI build bundles every module it imports except the root entry and the libreoffice entry,
+ * which it imports from dist/index.js and dist/libreoffice.js (tsdown.config.ts), so a CLI module may import only
+ * other CLI modules, those two entries and Node built-ins. `import type` and `export type` are erased, so they may also
+ * name src/api/types.
  */
 function cliImportViolations(file: string, source: string): string[] {
   const code = stripComments(source)
@@ -90,14 +91,17 @@ function cliImportViolations(file: string, source: string): string[] {
     const target = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : undefined
     const allowed =
       target !== undefined &&
-      (target === 'src/index' || target.startsWith('src/cli/') || (type !== undefined && target === 'src/api/types'))
+      (target === 'src/index' ||
+        target === 'src/libreoffice' ||
+        target.startsWith('src/cli/') ||
+        (type !== undefined && target === 'src/api/types'))
     if (!allowed) problems.push(`${type === undefined ? '' : 'type '}import of ${specifier}`)
   }
   for (const [call] of code.matchAll(/\b(?:import|require)\s*\(/g)) problems.push(`dynamic ${call.trim()}`)
   return problems
 }
 
-it('the CLI imports only CLI modules, the root entry and Node built-ins, so it never bundles core code again', () => {
+it('the CLI imports only CLI modules, the root and libreoffice entries and Node built-ins, so it never bundles core code again', () => {
   const cli = ['src/cli.ts', ...walk(join('src', 'cli'))].map((f) => relative('.', f).split(sep).join('/'))
   expect(cli).toContain('src/cli/run.ts')
   for (const file of cli) expect(cliImportViolations(file, readFileSync(file, 'utf8')), file).toEqual([])
@@ -118,6 +122,8 @@ it('the CLI imports only CLI modules, the root entry and Node built-ins, so it n
   expect(verdicts("import {\n  extract,\n  detectFormat,\n} from '../pptx'")).toEqual(['import of ../pptx'])
   expect(verdicts("import 'fflate'")).toEqual(['import of fflate'])
   expect(verdicts("const run = await import('../core/run')")).toEqual(['dynamic import('])
+  expect(verdicts("import { libreOffice } from '../libreoffice'")).toEqual([])
+  expect(verdicts("import { convertFile } from '../libreoffice/convert'")).toEqual(['import of ../libreoffice/convert'])
   expect(cliImportViolations('src/cli.ts', "import { runCli } from './cli/run'")).toEqual([])
   expect(cliImportViolations('src/cli.ts', "import { extract } from './pptx'")).toEqual(['import of ./pptx'])
 })

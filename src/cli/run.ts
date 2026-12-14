@@ -1,5 +1,6 @@
 import type { ExtractOptions, ExtractResult, HiddenKind, HiddenSummary, Warning } from '../api/types'
 import { extract } from '../index'
+import { libreOffice } from '../libreoffice'
 
 // The js-officeparser command (spec §6, CLI). It reads the file itself and hands its bytes to the root extract; the
 // file name never decides the format. stdout carries only the text or the JSON result, so it can be piped; warnings,
@@ -18,15 +19,21 @@ export interface CliIo {
   readStdin(): Promise<Uint8Array>
   /** The npm package version (package.json `version`), for --version; not the result's `version` field. */
   readVersion(): Promise<string>
+  /** The soffice to run for --libreoffice[=path]; undefined when none is found. Missing means none is ever found. */
+  locateLibreOffice?(path: string | undefined): Promise<string | undefined>
 }
 
-/** Exit codes (spec §6, CLI): success (ok, partial or empty), a document error, a usage error, a read error. */
+/**
+ * Exit codes (spec §6, CLI): success (ok, partial or empty), a document error, a usage error, a read error (LibreOffice
+ * not found included), and an interrupt (base.signal aborted), which is the code a shell reports for SIGINT.
+ */
 const EXIT_OK = 0
 const EXIT_DOCUMENT_ERROR = 1
 const EXIT_USAGE = 2
 const EXIT_IO = 2
+const EXIT_INTERRUPTED = 130
 
-const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
+const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]
        js-officeparser --help | --version
 
 Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
@@ -38,6 +45,7 @@ Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
   --no-notes               leave out PPTX speaker notes
   --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
   --on-output-limit=error  fail instead of truncating when an output limit is reached
+  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed)
   -h, --help               print this help
   --version                print the package version
 
@@ -54,18 +62,33 @@ const HIDDEN_NOUNS: ReadonlyArray<readonly [HiddenKind, string]> = [
   ['paragraphs', 'paragraph'],
 ]
 
-/** A parsed command line: help, the version, or an extraction (the file, '-' for stdin; the output mode; the options). */
+/**
+ * A parsed command line: help, the version, or an extraction (the file, '-' for stdin; the output mode; the options;
+ * with --libreoffice, the soffice path given, undefined to look for one).
+ */
 type Command =
   | { action: 'help' }
   | { action: 'version' }
-  | { action: 'extract'; file: string; json: boolean; options: ExtractOptions }
+  | {
+      action: 'extract'
+      file: string
+      json: boolean
+      options: ExtractOptions
+      libreoffice: { path: string | undefined } | undefined
+    }
 
 /**
- * Runs the command for `argv` (the arguments after the script name) and resolves to its exit code. `base` is for tests
- * only (small limits); the command itself never passes it. Rejects only on a bug: every document problem is a failed
- * result (exit 1), every usage or read problem exit 2.
+ * Runs the command for `argv` (the arguments after the script name) and resolves to its exit code. `base.limits` is
+ * for tests only (small limits); `base.signal` is given by src/cli.ts, which aborts it on SIGINT or SIGTERM when
+ * --libreoffice is given. Once it is aborted, runCli resolves to 130 and writes nothing more. Rejects only on a bug:
+ * every document problem is a failed result (exit 1), every usage or read problem exit 2.
  */
-export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptions, 'limits'>): Promise<number> {
+export async function runCli(
+  argv: string[],
+  io: CliIo,
+  base?: Pick<ExtractOptions, 'limits' | 'signal'>,
+): Promise<number> {
+  const interrupted = (): boolean => base?.signal?.aborted === true
   const command = parse(argv)
   if (typeof command === 'string') {
     io.stderr(`error: ${oneLine(command)}\n${USAGE}`)
@@ -90,11 +113,34 @@ export async function runCli(argv: string[], io: CliIo, base?: Pick<ExtractOptio
   try {
     bytes = command.file === '-' ? await io.readStdin() : await io.readFile(command.file)
   } catch (err) {
+    // src/cli.ts destroys stdin on an interrupt, so a read of stdin fails then.
+    if (interrupted()) return EXIT_INTERRUPTED
     const name = command.file === '-' ? 'stdin' : command.file
     io.stderr(`error: cannot read ${oneLine(name)}: ${oneLine(messageOf(err))}\n`)
     return EXIT_IO
   }
-  const result = await extract(bytes, { ...base, ...command.options })
+  if (command.libreoffice !== undefined) {
+    const { path } = command.libreoffice
+    const located = await io.locateLibreOffice?.(path)
+    if (interrupted()) return EXIT_INTERRUPTED
+    if (located === undefined) {
+      io.stderr(
+        path === undefined
+          ? 'error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n'
+          : `error: LibreOffice was not found at ${oneLine(path)}\n`,
+      )
+      return EXIT_IO
+    }
+    command.options.convert = libreOffice({ path: located, mode: 'fallback' })
+  }
+  let result: ExtractResult
+  try {
+    result = await extract(bytes, { ...base, ...command.options })
+  } catch (err) {
+    // An abort rejects extract with signal.reason; anything else is a bug.
+    if (interrupted()) return EXIT_INTERRUPTED
+    throw err
+  }
   if (command.json) await printJson(result, io)
   else await printText(result, io)
   return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
@@ -119,6 +165,7 @@ function parse(argv: readonly string[]): Command | string {
   let version = false
   const include = { notes: true, footnotes: true, headersFooters: true, comments: false, hidden: false }
   let failOnOutputLimit = false
+  let libreoffice: { path: string | undefined } | undefined
   for (const arg of argv) {
     switch (arg) {
       case '--json':
@@ -142,6 +189,9 @@ function parse(argv: readonly string[]): Command | string {
       case '--on-output-limit=error':
         failOnOutputLimit = true
         break
+      case '--libreoffice':
+        libreoffice = { path: undefined }
+        break
       case '--help':
       case '-h':
         help = true
@@ -152,6 +202,12 @@ function parse(argv: readonly string[]): Command | string {
       default:
         if (arg.startsWith('--on-output-limit='))
           return `--on-output-limit accepts only "error" (got "${arg.slice('--on-output-limit='.length)}")`
+        if (arg.startsWith('--libreoffice=')) {
+          const path = arg.slice('--libreoffice='.length)
+          if (path === '') return '--libreoffice= needs a path'
+          libreoffice = { path }
+          break
+        }
         if (arg.startsWith('-') && arg !== '-') return `unknown option ${arg}`
         if (file !== undefined) return `unexpected argument ${arg}; give a single file`
         file = arg
@@ -162,7 +218,7 @@ function parse(argv: readonly string[]): Command | string {
   if (file === undefined) return 'no file given (use - to read from stdin)'
   const options: ExtractOptions = { include }
   if (failOnOutputLimit) options.onOutputLimit = 'error'
-  return { action: 'extract', file, json, options }
+  return { action: 'extract', file, json, options, libreoffice }
 }
 
 /**

@@ -153,13 +153,15 @@
       "gzip": true
     },
     {
-      "name": "dist/cli.js without the root entry it imports",
+      "name": "dist/cli.js without the root and libreoffice entries it imports",
       "path": "dist/cli.js",
       "limit": "3 kB",
       "gzip": true,
       "ignore": [
         "./index.js",
-        "node:fs"
+        "./libreoffice.js",
+        "node:fs",
+        "node:path"
       ]
     },
     {

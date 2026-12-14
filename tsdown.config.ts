@@ -3,6 +3,8 @@ import { defineConfig } from 'tsdown'
 
 /** The root entry point. The CLI build leaves it out and imports the built dist/index.js instead. */
 const ROOT_ENTRY = fileURLToPath(new URL('src/index.ts', import.meta.url))
+/** The libreoffice entry point. The CLI build leaves it out too and imports the built dist/libreoffice.js. */
+const LIBREOFFICE_ENTRY = fileURLToPath(new URL('src/libreoffice.ts', import.meta.url))
 
 export default defineConfig([
   {
@@ -22,12 +24,15 @@ export default defineConfig([
     fixedExtension: false,
     plugins: [
       {
-        // dist/cli.js sits beside dist/index.js, so it imports that rather than bundling a second copy of the core.
-        name: 'cli-imports-built-root',
+        // dist/cli.js sits beside dist/index.js and dist/libreoffice.js, so it imports them rather than bundling a
+        // second copy of the core or of the converter.
+        name: 'cli-imports-built-entries',
         async resolveId(source, importer, options) {
           if (importer === undefined) return null
           const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
-          return resolved?.id === ROOT_ENTRY ? { id: './index.js', external: true } : null
+          if (resolved?.id === ROOT_ENTRY) return { id: './index.js', external: true }
+          if (resolved?.id === LIBREOFFICE_ENTRY) return { id: './libreoffice.js', external: true }
+          return null
         },
       },
     ],

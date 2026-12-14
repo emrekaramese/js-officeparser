@@ -24,13 +24,14 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { devNull } from 'node:os'
+import { devNull, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -73,12 +74,7 @@ function pack() {
   mustSucceed('pnpm pack', exec('pnpm', ['pack', '--out', TARBALL], ROOT))
   const deck = pptx(['Merhaba'])
   writeFileSync(DECK, deck)
-  // Stored (level 0), so that the fake soffice sees the FAKE line in the raw bytes of the archive.
-  const odp = zipSync({
-    mimetype: [strToU8('application/vnd.oasis.opendocument.presentation'), { level: 0 }],
-    'content.xml': [strToU8(`\nFAKE ok ${Buffer.from(deck).toString('base64')}\n`), { level: 0 }],
-  })
-  writeFileSync(ODP, odp)
+  writeFileSync(ODP, fakeOdp(`ok ${Buffer.from(deck).toString('base64')}`))
   const lines = Array.from({ length: 5000 }, (_, i) => `Line ${i + 1} of a text longer than a pipe buffer holds.`)
   writeFileSync(BIG_DECK, pptx(lines))
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
@@ -119,6 +115,17 @@ function unlockedPackages(dir) {
       return lock === undefined || lock.version !== pkg.version || lock.integrity !== pkg.integrity
     })
     .map(([path, pkg]) => `${path}@${pkg.version}`)
+}
+
+/**
+ * An OpenDocument presentation whose content.xml is the fake soffice's `FAKE <command>` line. Stored (level 0), so that
+ * the fake soffice sees the line in the raw bytes of the archive.
+ */
+function fakeOdp(command) {
+  return zipSync({
+    mimetype: [strToU8('application/vnd.oasis.opendocument.presentation'), { level: 0 }],
+    'content.xml': [strToU8(`\nFAKE ${command}\n`), { level: 0 }],
+  })
 }
 
 const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
@@ -307,8 +314,8 @@ function jestPassed() {
 }
 
 /**
- * The installed bin, from the ESM project: exit codes, output streams, --version, a reader that stops early and a
- * stdout that cannot be written.
+ * The installed bin, from the ESM project: exit codes, output streams, --version, a reader that stops early, a stdout
+ * that cannot be written, and --libreoffice with the fake soffice.
  */
 async function checkBin() {
   const dir = project('esm')
@@ -322,10 +329,12 @@ async function checkBin() {
   const binFile = join(installed, pkg.bin['js-officeparser'])
   const source = readFileSync(binFile, 'utf8')
   check(
-    'bin runs the built root entry',
-    source.startsWith('#!/usr/bin/env node\n') && /\bfrom\s*["']\.\/index\.js["']/.test(source)
+    'bin runs the built root and libreoffice entries',
+    source.startsWith('#!/usr/bin/env node\n') &&
+      /\bfrom\s*["']\.\/index\.js["']/.test(source) &&
+      /\bfrom\s*["']\.\/libreoffice\.js["']/.test(source)
       ? undefined
-      : `${binFile} must start with a node shebang and import ./index.js rather than bundle the core`,
+      : `${binFile} must start with a node shebang and import ./index.js and ./libreoffice.js rather than bundle them`,
   )
 
   const text = exec(bin, [DECK], dir)
@@ -361,6 +370,126 @@ async function checkBin() {
     expect(unwritable, { status: 2 }) ??
       (/^error: cannot write the output: [^\n]*\n$/.test(unwritable.stderr) ? undefined : failure(unwritable)),
   )
+
+  // --libreoffice runs the fake soffice, a Node script, and signals a process group: POSIX only.
+  if (process.platform === 'win32') {
+    console.log('skipped: bin --libreoffice on win32')
+    return
+  }
+  check(
+    'bin <deck> --libreoffice=/nonexistent/soffice: one error line, exit 2',
+    expect(exec(bin, [DECK, '--libreoffice=/nonexistent/soffice'], dir), {
+      status: 2,
+      stdout: '',
+      stderr: 'error: LibreOffice was not found at /nonexistent/soffice\n',
+    }),
+  )
+  // The ODP goes through the converter (a PPTX would not). The time limit catches a timer that runSoffice leaves
+  // running, which would keep the bin alive for timeoutMs after its output.
+  check(
+    'bin <odp> --libreoffice=<fake soffice>: text, exit 0',
+    expect(exec(bin, [ODP, `--libreoffice=${FAKE_SOFFICE}`], dir, {}, 15_000), {
+      status: 0,
+      stdout: 'Merhaba\n',
+      stderr: '',
+    }),
+  )
+  check('bin stops LibreOffice on Ctrl-C', await interruptBin(bin, dir, 'SIGINT', 130))
+  check('bin stops LibreOffice on SIGTERM', await interruptBin(bin, dir, 'SIGTERM', 143))
+}
+
+/**
+ * Runs `bin <odp> --libreoffice=<fake soffice>` on an ODP that makes the fake soffice hang, with TMPDIR in a fresh
+ * folder, and sends `signal` to the bin once the fake soffice has written its pids. Undefined when the bin exits with
+ * `code` and prints nothing, the fake soffice and its child die, and no js-officeparser-* folder is left in TMPDIR.
+ */
+async function interruptBin(bin, cwd, signal, code) {
+  const root = mkdtempSync(join(tmpdir(), 'jsop-smoke-'))
+  const tmp = join(root, 'tmp')
+  const pidfile = join(root, 'pids')
+  const odp = join(root, 'hang.odp')
+  let pids = []
+  try {
+    mkdirSync(tmp)
+    writeFileSync(odp, fakeOdp(`hang ${pidfile}`))
+    const env = { ...process.env, TMPDIR: tmp }
+    const child = spawn(bin, [odp, `--libreoffice=${FAKE_SOFFICE}`], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const run = { status: null, stdout: '', stderr: '' }
+    child.stdout.setEncoding('utf8').on('data', (s) => {
+      run.stdout += s
+    })
+    child.stderr.setEncoding('utf8').on('data', (s) => {
+      run.stderr += s
+    })
+    const closed = new Promise((resolve) => {
+      child.on('error', (err) => {
+        run.stderr += err.message
+        resolve()
+      })
+      child.on('close', (status, sig) => {
+        run.status = status ?? sig
+        resolve()
+      })
+    })
+    if (!(await waitFor(() => existsSync(pidfile), 10_000))) {
+      child.kill('SIGKILL')
+      await closed
+      return `the fake soffice wrote no pids within 10 s\n${failure(run)}`
+    }
+    pids = readFileSync(pidfile, 'utf8').trim().split(/\s+/).map(Number)
+    child.kill(signal)
+    if (!(await waitFor(closed, 10_000))) {
+      child.kill('SIGKILL')
+      return `the bin did not exit within 10 s of ${signal}\n${failure(run)}`
+    }
+    const problem = expect(run, { status: code, stdout: '', stderr: '' })
+    if (problem !== undefined) return problem
+    if (!(await waitFor(() => !pids.some(alive), 5000))) return `still running 5 s after the bin exited: ${pids}`
+    const left = readdirSync(tmp).filter((name) => name.startsWith('js-officeparser-'))
+    return left.length === 0 ? undefined : `left in TMPDIR: ${left.join(', ')}`
+  } finally {
+    // After a failure, nothing of the fake soffice's process group may keep running.
+    if (pids.some(alive)) killGroup(pids[0])
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/** Whether a process with this pid exists; one we may not signal (EPERM) exists too. */
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code === 'EPERM'
+  }
+}
+
+/** Kills the process group `pid` leads; never throws. */
+function killGroup(pid) {
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    // Gone already.
+  }
+}
+
+/**
+ * True once `until` holds (a function, checked every 50 ms) or settles (a promise); false after `ms`.
+ */
+async function waitFor(until, ms) {
+  const deadline = Date.now() + ms
+  if (typeof until !== 'function') {
+    let timer
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, ms, false)
+    })
+    return Promise.race([until.then(() => true), timeout]).finally(() => clearTimeout(timer))
+  }
+  while (!until()) {
+    if (Date.now() >= deadline) return false
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return true
 }
 
 /**
@@ -400,10 +529,13 @@ function readFirstByte(command, args, cwd) {
 
 // ── helpers ─────────────────────────────────────────────────────────
 
-/** Runs a command to its end; never throws. A command that cannot start has status null and the reason on stderr. */
-function exec(command, args, cwd, env = {}) {
+/**
+ * Runs a command to its end; never throws. A command that cannot start, or that `timeout` (ms) stops, has status null
+ * and the reason on stderr.
+ */
+function exec(command, args, cwd, env = {}, timeout = undefined) {
   const shell = SHELL && command !== process.execPath
-  const r = spawnSync(command, args, { cwd, shell, encoding: 'utf8', env: { ...process.env, ...env } })
+  const r = spawnSync(command, args, { cwd, shell, encoding: 'utf8', env: { ...process.env, ...env }, timeout })
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.error ? r.error.message : (r.stderr ?? '') }
 }
 

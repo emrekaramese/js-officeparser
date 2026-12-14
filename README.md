@@ -833,33 +833,37 @@ cat deck.pptx | npx js-officeparser -
 ```
 
 ```text
-js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error]
+js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]
 js-officeparser --help | --version
 ```
 
-| Option                    | Effect                                                         |
-| ------------------------- | -------------------------------------------------------------- |
-| `-`                       | Read the file from stdin.                                      |
-| `--json`                  | Print the whole result as JSON, for a failed extraction too.   |
-| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes. |
-| `--comments`              | Word documents: include comments.                              |
-| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                         |
-| `--no-notes`              | Leave out PPTX speaker notes.                                  |
-| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.     |
-| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.    |
-| `-h`, `--help`            | Print the usage.                                               |
-| `--version`               | Print the package version.                                     |
+| Option                    | Effect                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-`                       | Read the file from stdin.                                                                                                                        |
+| `--json`                  | Print the whole result as JSON, for a failed extraction too.                                                                                     |
+| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes.                                                                                   |
+| `--comments`              | Word documents: include comments.                                                                                                                |
+| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                                                                                                           |
+| `--no-notes`              | Leave out PPTX speaker notes.                                                                                                                    |
+| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.                                                                                       |
+| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.                                                                                      |
+| `--libreoffice[=path]`    | Convert legacy and OpenDocument files with [LibreOffice](#libreoffice-converter), found automatically or at `path`; needs LibreOffice installed. |
+| `-h`, `--help`            | Print the usage.                                                                                                                                 |
+| `--version`               | Print the package version.                                                                                                                       |
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the
   `hidden` summary are part of the JSON on stdout instead.
 - **Limits.** The default limits apply.
 
-| Exit code | When                                                                         |
-| --------- | ---------------------------------------------------------------------------- |
-| `0`       | The file was read (status `ok`, `partial` or `empty`).                       |
-| `1`       | A document error.                                                            |
-| `2`       | A usage error, a file that cannot be read, or output that cannot be written. |
+| Exit code | When                                                                                                |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| `0`       | The file was read (status `ok`, `partial` or `empty`).                                              |
+| `1`       | A document error.                                                                                   |
+| `2`       | A usage error, a file that cannot be read, output that cannot be written, or LibreOffice not found. |
+
+Ctrl-C (SIGINT) or SIGTERM stops a running LibreOffice conversion and removes its temporary folder before the command
+exits (130 or 143, as the shell reports for a signal).
 
 A failed write stops the output and is reported in one error line (in text mode the warnings and the note still
 follow on stderr); it gives `2` even for a document error. When a pipe's reader stops early (`| head`), the rest is
