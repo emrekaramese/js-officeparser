@@ -52,8 +52,12 @@ describe('D5: converter first, null falls back to the native reader', () => {
   })
 
   it('calls the converter first, once, with native: true, and reads natively when it returns null', async () => {
-    const convert = vi.fn<Converter>(async () => null)
+    const convert = vi.fn<Converter>(async () => {
+      order.push('convert')
+      return null
+    })
     const r = await run(ROOT, { convert })
+    expect(order).toEqual(['convert', 'metadata', 'content'])
     expect(convert).toHaveBeenCalledOnce()
     expect(convert.mock.calls[0]?.[0]).toMatchObject({
       from: 'xlsb',
@@ -140,5 +144,39 @@ describe('D5: converter first, null falls back to the native reader', () => {
       inputFormat: 'xlsb',
       error: { code: 'CORRUPT', part: 'xl/workbook.bin' },
     })
+  })
+
+  it('without a converter and an unreadable target, the native reader still reads the file (step 3)', async () => {
+    const r = await run({ xlsb: native })
+    expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'yerel okuma' })
+    expect(order).toEqual(['metadata', 'content'])
+  })
+
+  it('an abort during a converter that returns null rejects with the reason before the native reader runs', async () => {
+    const c = new AbortController()
+    const reason = new Error('timeout')
+    const convert: Converter = async () => {
+      c.abort(reason)
+      return null
+    }
+    await expect(runExtract(minimalXlsb(), { convert, signal: c.signal }, ROOT, 'js-officeparser')).rejects.toBe(reason)
+    expect(order).toEqual([])
+  })
+
+  it('a converter that transfers its input and returns null fails with CONVERSION_FAILED, not a corrupt read', async () => {
+    const convert: Converter = async (file) => {
+      const buffer = file.bytes.buffer as ArrayBuffer
+      structuredClone(buffer, { transfer: [buffer] })
+      return null
+    }
+    const r = await run(ROOT, { convert })
+    expect(r).toMatchObject({
+      status: 'error',
+      format: 'xlsb',
+      inputFormat: 'xlsb',
+      error: { code: 'CONVERSION_FAILED' },
+      conversion: { from: 'xlsb', to: 'xlsx' },
+    })
+    expect(order).toEqual([])
   })
 })

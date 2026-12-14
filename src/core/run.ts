@@ -313,8 +313,18 @@ class Run {
     }
     // An abort while the converter ran rejects, whatever it returned.
     scheduler.check()
-    if (output === null) return undefined
     this.#conversion = { from, to }
+    if (output === null) {
+      // `file.bytes` views the caller's buffer, which the native reader reads next: a converter that transferred it
+      // leaves nothing to read.
+      if (!isDetached(file.bytes.buffer)) {
+        this.#conversion = undefined
+        return undefined
+      }
+      const message = 'The converter returned a detached buffer.'
+      const cause = new TypeError('The converter transferred the buffer of its input')
+      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
+    }
     if (!isUint8Array(output)) {
       const message = 'The converter returned neither a file nor null.'
       const cause = new TypeError(`The converter must return a Uint8Array or null, got ${typeName(output)}`)
