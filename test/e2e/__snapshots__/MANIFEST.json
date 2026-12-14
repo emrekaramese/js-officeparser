@@ -80,6 +80,10 @@
     "smartart-simple.pptx.json": {
       "fixture": "238ff6433dac00b2722edb9a29d97f56ab4f3c9c37f33a73d6f53baf494916aa",
       "snapshot": "41d6f80ef82089f631d30a44a10f836b141df96f707e8f06bef45f8a4f960781"
+    },
+    "testVarious.xlsb.json": {
+      "fixture": "8c600e97d719b0266dcfb49c1872feb8d10c6ed12bc768ff16ace7dae555ebfc",
+      "snapshot": "3b61bee66dccdc21ad023cf3f40b00ded3990a3faf05da451e079922d4c16975"
     }
   }
 }

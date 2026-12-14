@@ -10,5 +10,9 @@
   "libreoffice-features.xltx": {
     "words": ["1"],
     "reason": "LibreOffice re-saves the boolean cell E2 of Satış (t=\"b\", read as TRUE) as the formula TRUE() with t=\"n\", the cached value 1 and the format \"TRUE\";\"TRUE\";\"FALSE\". A number cell is written as its number unless its format is a date, time or percentage (XLSX-22, -29), so the re-saved file reads 1 where the fixture reads TRUE. The fixture loses no text."
+  },
+  "testVarious.xlsb": {
+    "words": ["value"],
+    "reason": "The formula cell B14 (formulaErr) holds the cached error #NAME? (BrtFmlaError, error code 0x1D, checked in the record bytes); the native reader reads that cached value. LibreOffice does not use the cache for this formula: it recalculates it and re-saves #VALUE!, so its text has the word value where the file says name. The native text loses nothing."
   }
 }
