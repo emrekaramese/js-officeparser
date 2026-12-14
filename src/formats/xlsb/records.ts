@@ -290,6 +290,60 @@ export async function readRecords(
   if (depth > 0) throw corrupt('The part ends inside a BIFF12 AC block', part)
 }
 
+/** The states of a RecordBlock. */
+const NOT_OPENED = 0
+const OPEN = 1
+const CLOSED = 2
+
+/**
+ * A begin/end block whose records a reader reads (BundleShs, SST, Fmts, CellXFs, SheetData): opened at most once in its
+ * part, closed once after that, never opened again (decisions 10 and 15). Give it the type of every record of the part
+ * (`step`), read the block's records only while it is `open`, and call `finish` once the walk ended without a stop.
+ * Each block of a part is tracked on its own.
+ */
+export class RecordBlock {
+  readonly #begin: number
+  readonly #end: number
+  readonly #part: string
+  #state = NOT_OPENED
+
+  /** `begin` and `end` are the record types that open and close the block; `part` names it in errors. */
+  constructor(begin: number, end: number, part: string) {
+    this.#begin = begin
+    this.#end = end
+    this.#part = part
+  }
+
+  /** Whether the block is open: its records are read only then. */
+  get open(): boolean {
+    return this.#state === OPEN
+  }
+
+  /**
+   * Opens or closes the block when `type` is its begin or end record, and returns whether it was one. Throws DocError
+   * CORRUPT 'A BIFF12 block is opened twice' for a begin record once the block was opened (open or closed), and 'A
+   * BIFF12 end record has no matching begin record' for an end record while it is not open.
+   */
+  step(type: number): boolean {
+    if (type === this.#begin) {
+      if (this.#state !== NOT_OPENED) throw corrupt('A BIFF12 block is opened twice', this.#part)
+      this.#state = OPEN
+      return true
+    }
+    if (type === this.#end) {
+      if (this.#state !== OPEN) throw corrupt('A BIFF12 end record has no matching begin record', this.#part)
+      this.#state = CLOSED
+      return true
+    }
+    return false
+  }
+
+  /** Throws DocError CORRUPT 'The part ends inside a BIFF12 block' when the block is open. */
+  finish(): void {
+    if (this.#state === OPEN) throw corrupt('The part ends inside a BIFF12 block', this.#part)
+  }
+}
+
 /**
  * Walks the records of the ZIP entry `part` with readRecords, as OpcPackage.parse does for XML. Rejects with DocError
  * CORRUPT ('Part not found') when the archive has no such entry, and otherwise with the errors of inflateEntry and
