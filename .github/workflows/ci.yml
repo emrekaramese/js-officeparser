@@ -1,5 +1,6 @@
-# Every push and pull request (spec §12): lint, types and tests (the short fuzz run included) on each supported Node,
-# then the package itself: build, publint/attw, size budgets and the packed-tarball smoke tests.
+# Every push and pull request (spec §12): lint, types and tests (the short fuzz run included) on each supported Node;
+# the package itself: build, publint/attw, size budgets, the built package on the real-file fixtures and the
+# packed-tarball smoke tests; the real-file corpus through the built package; headless Chrome; LibreOffice.
 name: CI
 
 on:
@@ -13,13 +14,14 @@ jobs:
   test:
     name: test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # 22.12.0 is the lowest version engines.node allows. On it, pnpm install prints 'Unsupported engine' warnings
         # for tsdown, size-limit and bumpp: they are expected, because the build tools run only on Node 24 (this job
-        # runs just the tests there).
-        node: ['22.12.0', '24', 'latest']
+        # runs just the tests there). 'latest' moves on when a new Node comes out; 26 is named so that it stays.
+        node: ['22.12.0', '24', '26', 'latest']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,8 +33,17 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Includes the short fast-check fuzz run (test/fuzz).
+      # Includes the short fast-check fuzz run (test/fuzz). The step's own limit ends a run that hangs, so that the
+      # next step can keep the input it hung on (.tmp/fuzz/last-input-<pid>.bin).
       - run: pnpm test
+        timeout-minutes: 15
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-input-node-${{ matrix.node }}
+          path: .tmp/fuzz
+          if-no-files-found: ignore
+          include-hidden-files: true
       - if: matrix.node == '24'
         run: pnpm lint
       - if: matrix.node == '24'
@@ -40,6 +51,7 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,11 +66,15 @@ jobs:
       - run: pnpm build
       - run: pnpm check:pkg
       - run: pnpm size
+      # The built package, as ES modules and as CommonJS, on the real-file fixtures against their snapshots.
+      - run: pnpm test:dist
       - run: node scripts/smoke.mjs --pack
-      # The packed package on the lowest supported Node: ESM import, CJS require, Jest (CJS), types and the bin.
+      # The built and the packed package on the lowest supported Node: the real-file fixtures; ESM import, CJS
+      # require, Jest (CJS), types and the bin.
       - uses: actions/setup-node@v7
         with:
           node-version: '22.12.0'
+      - run: node scripts/dist-e2e.mjs
       - run: node scripts/smoke.mjs --run
       # Again on Node 24, now with Bun and Deno 2 too. SMOKE_REQUIRE turns a missing or broken runtime into a failure
       # instead of a skip.
@@ -72,11 +88,72 @@ jobs:
       - run: node scripts/smoke.mjs --run
         env:
           SMOKE_REQUIRE: bun,deno
+      - run: bun scripts/dist-e2e.mjs --esm-only
+      - run: deno run --allow-read --allow-env scripts/dist-e2e.mjs --esm-only
+
+  # The real-file corpus (roadmap v2 §7.2) through the built package: one process per file under a heap limit and a
+  # time limit. No INTERNAL, hang or crash, every error on a natively read file explained, and no outcome other than
+  # test/corpus/baseline.json records; on Node 24 and on the lowest supported Node.
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # The corpus is not in the repository: it is downloaded once per manifest and kept in the cache.
+      - uses: actions/cache@v6
+        with:
+          path: test/corpus/files/poi
+          key: corpus-poi-${{ hashFiles('test/corpus/poi.manifest.json') }}
+      - run: pnpm corpus:fetch
+      - run: pnpm corpus:run
+      - run: pnpm corpus:gate
+      # Again with hidden content and comments included: only INTERNAL, hang and crash are checked.
+      - run: node scripts/corpus-run.mjs --include all --out test/corpus/report.all.json
+      - run: node scripts/corpus-gate.mjs --report test/corpus/report.all.json --fatal-only
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.12.0'
+      - run: node scripts/corpus-run.mjs --out test/corpus/report.node22.json
+      - run: node scripts/corpus-gate.mjs --report test/corpus/report.node22.json
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-reports
+          path: test/corpus/report*.json
+          if-no-files-found: ignore
+
+  # Chromium: the built ES module in the headless Chrome of the runner image, without a browser driver.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: google-chrome --version
+      - run: pnpm smoke:browser
 
   # Real LibreOffice conversions; the oracle of roadmap §9.6. JS_OFFICEPARSER_ORACLE=1 (set by test:oracle) and CI=true
   # make a missing LibreOffice fail the run instead of skipping the gated tests.
   libreoffice:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -90,4 +167,6 @@ jobs:
       - run: sudo apt-get install --yes --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress
       - run: soffice --version
       - run: pnpm install --frozen-lockfile
+      # The corpus comparison test (test/oracle/compare.test.ts) reads through the built package.
+      - run: pnpm build
       - run: pnpm test:oracle

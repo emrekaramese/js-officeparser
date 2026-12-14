@@ -42,3 +42,14 @@ it('regenerated templates and macro-enabled workbooks keep their content types',
       expect(strFromU8(unzipSync(readFileSync(`${REAL}/${f}`))['[Content_Types].xml'] as Uint8Array), f).toContain(main)
   }
 })
+it('pins line endings, so that the hashes hold on every machine (TEST-16)', () => {
+  const lines = readFileSync('.gitattributes', 'utf8').split('\n')
+  for (const line of [
+    '* text=auto eol=lf',
+    'test/fixtures/real/** -text',
+    'test/fixtures/src/** text eol=lf',
+    'test/e2e/__snapshots__/** text eol=lf',
+    'test/corpus/*.json text eol=lf',
+  ])
+    expect(lines).toContain(line)
+})

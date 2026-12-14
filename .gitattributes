@@ -1,0 +1,6 @@
+# Line endings never depend on the machine: tests pin the SHA-256 of fixtures, snapshots and corpus records.
+* text=auto eol=lf
+test/fixtures/real/** -text
+test/fixtures/src/** text eol=lf
+test/e2e/__snapshots__/** text eol=lf
+test/corpus/*.json text eol=lf
