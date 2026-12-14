@@ -1,8 +1,10 @@
 {
  "document/ExternalEntityInText.docx": {
   "outcome": "error:CORRUPT",
-  "class": "broken",
-  "reason": "LibreOffice gives no text for it either (failed)."
+  "class": "finding",
+  "id": "KOR-14",
+  "plan": "15b",
+  "reason": "@firecrawl/anydoc reads 10 words from it."
  },
  "document/bug53475-password-is-pass.docx": {
   "outcome": "error:ENCRYPTED",
@@ -239,8 +241,10 @@
  },
  "spreadsheet/Simple.xlsb": {
   "outcome": "error:CORRUPT",
-  "class": "broken",
-  "reason": "LibreOffice gives no text for it either (ok)."
+  "class": "finding",
+  "id": "KOR-11",
+  "plan": "15b",
+  "reason": "SheetJS reads 10 words from it."
  },
  "spreadsheet/clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx": {
   "outcome": "error:CORRUPT",
@@ -326,8 +330,10 @@
  },
  "spreadsheet/duplicate-filename.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "broken",
-  "reason": "LibreOffice gives no text for it either (failed)."
+  "class": "finding",
+  "id": "KOR-13",
+  "plan": "15b",
+  "reason": "SheetJS reads 1 word from it."
  },
  "spreadsheet/poc-xmlbomb-empty.xlsx": {
   "outcome": "error:CORRUPT",
@@ -351,7 +357,9 @@
  },
  "spreadsheet/sample-beta.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "broken",
-  "reason": "LibreOffice gives no text for it either (ok)."
+  "class": "finding",
+  "id": "KOR-12",
+  "plan": "15b",
+  "reason": "SheetJS reads 10 words from it."
  }
 }
