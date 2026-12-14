@@ -26,6 +26,11 @@ export interface SheetExtras {
   readonly drawingRelId: string | undefined
   /** True once an excluded hidden sheet showed its first filled cell; the walk stopped there (spec §8.6). */
   readonly probeFound: boolean
+  /**
+   * The rich-value cells of the rows committed (see SheetRecords), for the sheet's one UNSUPPORTED_CONTENT warning of
+   * kind 'richvalue', which readXlsb gives once the walk ended.
+   */
+  readonly richValues: number
 }
 
 /**
@@ -49,9 +54,9 @@ export async function readSheet(
 /**
  * The records of a worksheet part, read as readRecords gives them to `onRecord` (spec §8.4): the cells inside the
  * SheetData block (BrtBeginSheetData … BrtEndSheetData), in record order, each given to the sheet builder with its
- * value. A cell record outside the block, and every record inside it that is neither a cell nor a
- * BrtRowHdr (shared and array formulas, cell metadata, FRT records, unknown ones), gives nothing; AC blocks never reach
- * it (readRecords). Nothing is read ahead or allocated by a declared size: the records are streamed, and an empty cell
+ * value. A cell record outside the block, and every record inside it that is neither a cell, a BrtRowHdr nor a
+ * BrtValueMeta (shared and array formulas, cell metadata, FRT records, unknown ones), gives nothing; AC blocks never
+ * reach it (readRecords). Nothing is read ahead or allocated by a declared size: the records are streamed, and an empty cell
  * is never given. Formulas are never evaluated: a formula record carries its cached value, which is read as any cell's.
  *
  * A BrtRowHdr sets the row: its 0-based `rw` plus one, or none (0) past row 1,048,576, whose cells are dropped; and it
@@ -82,6 +87,18 @@ export async function readSheet(
  * the sheet is ignored, a reversed one swapped by the builder), also once the sheet was cut. BrtWsFmtInfo (zeroHeight)
  * is not read, as XLSX does not read it.
  *
+ * Rich values (XLSX-13), counted as Plan 3's WorksheetReader counts the cells with a `@vm`: a BrtValueMeta (50)
+ * inside SheetData marks the next cell record as a rich-value cell (a picture in the cell, IMAGE(), a linked data type),
+ * whose cached value (`#VALUE!`) is read as any cell's. The mark is spent by that record, whatever it gives, and dropped
+ * by a BrtRowHdr. A marked cell inside the sheet is counted when the builder took it (or it gives no cell) and
+ * sb.excludes does not leave it out. The count is held per row and committed when the row ends (at the next BrtRowHdr
+ * or at BrtEndSheetData), so that a row cut in its middle (its cell refused, the row dropped whole) gives none, nor do
+ * the cells after the cut, nor the row a stopped walk was in. readXlsb gives the committed count (richValues) as one
+ * warning once the walk ended: a part that fails gives none.
+ *
+ * The relationship id of the first BrtDrawing after SheetData that has one (its XLNullableWideString is not the null
+ * string) is kept: the sheet's drawing, which readXlsb reads once the part is read (drawingRelId).
+ *
  * When `sb.cells` refuses a cell: once the output has stopped, the walk stops; in an excluded hidden sheet
  * (`excludedHidden`) that was its first filled cell, which counts the sheet, so the walk stops too and probeFound is
  * set; otherwise the sheet was cut at a row (see SheetBuilder), and the later cells are ignored while the rest of the
@@ -104,8 +121,18 @@ class SheetRecords {
   /** The walk was stopped: the end of the part is not checked. */
   #stopped = false
   #probeFound = false
-  /** BrtBeginSheetData was read: a BrtColInfo no longer counts, a BrtMergeCell now does. */
+  /** BrtBeginSheetData was read: a BrtColInfo no longer counts, a BrtMergeCell and a BrtDrawing now do. */
   #dataOpened = false
+  #drawingRelId: string | undefined = undefined
+  /** A BrtValueMeta was read since the last cell record or BrtRowHdr: the next cell record is a rich-value cell. */
+  #richValue = false
+  /**
+   * The rich-value cells of the row being read, not left out by sb.excludes: committed when the row ends (#endRow),
+   * dropped when the sheet is cut in it.
+   */
+  #rowRichValues = 0
+  /** The rich-value cells of the rows committed so far. */
+  #richValues = 0
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
@@ -124,14 +151,19 @@ class SheetRecords {
     const sheetData = this.#sheetData
     if (sheetData.step(type)) {
       if (type === BRT.BEGIN_SHEET_DATA) this.#dataOpened = true
+      else this.#endRow()
       return true
     }
     if (!sheetData.open) {
       if (type === BRT.COL_INFO && !this.#dataOpened) this.#colInfo(data)
       else if (type === BRT.MERGE_CELL && this.#dataOpened) this.#mergeCell(data)
+      else if (type === BRT.DRAWING && this.#dataOpened && this.#drawingRelId === undefined)
+        this.#drawingRelId = data.nullableWideString(0).text
       return true
     }
     if (type === BRT.ROW_HDR) {
+      this.#endRow()
+      this.#richValue = false
       const rw = data.u32(0)
       this.#row = rw < MAX_ROWS ? rw + 1 : 0
       this.#col = -1
@@ -139,18 +171,22 @@ class SheetRecords {
       if (this.#row > 0 && (data.u8(11) & 0x10) !== 0) this.#sb.hideRow(this.#row)
       return true
     }
+    if (type === BRT.VALUE_META) {
+      this.#richValue = true
+      return true
+    }
     const short = type >= BRT.SHORT_BLANK && type <= BRT.SHORT_ISST
     if (!short && !(type >= BRT.CELL_BLANK && type <= BRT.FMLA_ERROR) && type !== BRT.CELL_RSTRING) return true
     const col = short ? this.#col + 1 : data.u32(0)
     this.#col = col
-    if (this.#cut || this.#row === 0 || col >= MAX_COLUMNS || !this.#resolve(type, data, short ? 4 : 8)) return true
-    if (this.#sb.cells(this.#row, col + 1, 1, this.#value, this.#display)) return true
-    if (this.#c.out.stopped) return this.#stop()
-    if (this.#excludedHidden) {
-      this.#probeFound = true
-      return this.#stop()
-    }
-    this.#cut = true
+    const richValue = this.#richValue
+    this.#richValue = false
+    const row = this.#row
+    if (this.#cut || row === 0 || col >= MAX_COLUMNS) return true
+    const sb = this.#sb
+    if (this.#resolve(type, data, short ? 4 : 8) && !sb.cells(row, col + 1, 1, this.#value, this.#display))
+      return this.#refused()
+    if (richValue && !sb.excludes(row, col + 1)) this.#rowRichValues++
     return true
   }
 
@@ -160,7 +196,26 @@ class SheetRecords {
    */
   finish(): SheetExtras {
     if (!this.#stopped) this.#sheetData.finish()
-    return { drawingRelId: undefined, probeFound: this.#probeFound }
+    return { drawingRelId: this.#drawingRelId, probeFound: this.#probeFound, richValues: this.#richValues }
+  }
+
+  /** A cell `sb.cells` refused: stops the walk, or cuts the sheet (see the class); false when the walk stops. */
+  #refused(): boolean {
+    if (this.#c.out.stopped) return this.#stop()
+    if (this.#excludedHidden) {
+      this.#probeFound = true
+      return this.#stop()
+    }
+    this.#cut = true
+    // The row is dropped whole: so are its rich-value cells.
+    this.#rowRichValues = 0
+    return true
+  }
+
+  /** Commits the rich-value cells counted in the row just read, whose cells the builder took (see #rowRichValues). */
+  #endRow(): void {
+    this.#richValues += this.#rowRichValues
+    this.#rowRichValues = 0
   }
 
   /**

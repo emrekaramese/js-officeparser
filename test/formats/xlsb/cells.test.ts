@@ -494,7 +494,7 @@ describe('readSheet', () => {
   it('stops at the first filled cell of an excluded hidden sheet and says so; the rest of the part is not read', async () => {
     // A cut record and an unclosed SheetData after the cell: neither is reached.
     const bin = concat(rec(145), rowHdr(0), rec(1, brt.u32(0), brt.u32(0)), cellSt(1, 'h'), Uint8Array.of(0x01, 0x64))
-    expect(await read(bin, true)).toEqual({ drawingRelId: undefined, probeFound: true })
+    expect(await read(bin, true)).toEqual({ drawingRelId: undefined, probeFound: true, richValues: 0 })
     await expect(read(bin, false)).rejects.toMatchObject({
       code: 'CORRUPT',
       message: 'A BIFF12 record runs past the end of the part',
@@ -504,7 +504,7 @@ describe('readSheet', () => {
 
   it('reads a sheet whose cells are all empty to its end, and checks its SheetData block', async () => {
     const empty = concat(rec(145), rowHdr(0), rec(1, brt.u32(0), brt.u32(0)), rec(146))
-    expect(await read(empty, true)).toEqual({ drawingRelId: undefined, probeFound: false })
+    expect(await read(empty, true)).toEqual({ drawingRelId: undefined, probeFound: false, richValues: 0 })
     for (const [records, message] of [
       [[rec(145)], 'The part ends inside a BIFF12 block'],
       [[rec(145), rec(146), rec(145), rec(146)], 'A BIFF12 block is opened twice'],

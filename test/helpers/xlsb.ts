@@ -581,14 +581,18 @@ export function readXlsbFile(bytes: Uint8Array, opts?: ExtractOptions): Promise<
 /**
  * Asserts that the XLSB file `xlsb` and the XLSX file `xlsx` give the same result with `opts`: both are read (neither
  * may fail), their inputFormat is checked ('xlsb', 'xlsx') and left out, the part of each XLSB warning is named as the
- * XLSX package names it (xlsxName), and every other field (status, format, text, blocks, stats, hidden, warnings,
- * metadata) must be equal.
+ * XLSX package names it (xlsxName), in its message too (a rels part that cannot be read is named there), and every
+ * other field (status, format, text, blocks, stats, hidden, warnings, metadata) must be equal.
  */
 export async function expectSame(xlsb: Uint8Array, xlsx: Uint8Array, opts?: ExtractOptions): Promise<void> {
   const { inputFormat: fromXlsb, ...b } = asSuccess(await readXlsbFile(xlsb, opts))
   const { inputFormat: fromXlsx, ...x } = asSuccess(await readXlsbFile(xlsx, opts))
   expect([fromXlsb, fromXlsx]).toEqual(['xlsb', 'xlsx'])
-  const warnings = b.warnings.map((w) => (w.part === undefined ? w : { ...w, part: xlsxName(w.part) }))
+  const warnings = b.warnings.map((w) => {
+    if (w.part === undefined) return w
+    const part = xlsxName(w.part)
+    return { ...w, part, message: w.message.replaceAll(w.part, part) }
+  })
   expect({ ...b, warnings }).toEqual(x)
 }
 
