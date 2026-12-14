@@ -3,8 +3,11 @@
 // under a heap and a time limit (scripts/corpus-worker.mjs), and writes a report, test/corpus/report.json by default.
 // Whether the outcomes pass is for scripts/corpus-gate.mjs to say.
 //
-//   node scripts/corpus-run.mjs [--dir <folder>] [--limits default|edge] [--include default|all] [--heap-mb <n>]
-//                               [--timeout-ms <n>] [--jobs <n>] [--out <file>] [--lib <module>]
+//   node scripts/corpus-run.mjs [--dir <folder> | --private] [--limits default|edge] [--include default|all]
+//                               [--heap-mb <n>] [--timeout-ms <n>] [--jobs <n>] [--out <file>] [--lib <module>]
+//
+// --private reads the folder JS_OFFICEPARSER_PRIVATE_CORPUS names and writes test/corpus/report.private.json, which
+// holds no file or folder name, error message or stderr text: each file is named by a hash of its content.
 //
 // Exit codes: 0 the run is complete, 2 a wrong call or a missing prerequisite.
 import { spawn } from 'node:child_process'
@@ -18,10 +21,13 @@ import {
   FATAL,
   MANIFEST,
   POI_DIR,
+  PRIVATE_ENV,
+  PRIVATE_REPORT,
   percentile,
   REPORT,
   ROOT,
   SLOW_MS,
+  sha256,
   walk,
 } from './corpus-lib.mjs'
 
@@ -142,12 +148,26 @@ export function runOne(path, o) {
 }
 
 /**
+ * The name a private report gives a file: `private:`, the first 12 hex digits of the SHA-256 of its content and, when
+ * the name has one, its extension.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string} path
+ * @returns {string}
+ */
+export function hiddenName(bytes, path) {
+  const extension = extensionOf(path)
+  return `private:${sha256(bytes).slice(0, 12)}${extension === '' ? '' : `.${extension}`}`
+}
+
+/**
  * Reads every regular file under `dir`, `jobs` workers at a time. The results are in path order whatever finishes
  * first; `progress` is called after each file. The worker always gets an absolute path, never one that starts with a
- * dash.
+ * dash. With `hide`, each file is named by `hiddenName`, `message` and `stderrTail` are left out, and the results
+ * are in the order of those names, since the order of the paths tells something too.
  *
  * @param {string} dir
- * @param {RunOptions & { jobs: number }} o
+ * @param {RunOptions & { jobs: number, hide?: boolean }} o
  * @param {(done: number, total: number) => void} [progress]
  * @returns {Promise<FileResult[]>}
  */
@@ -164,13 +184,17 @@ export async function runAll(dir, o, progress) {
       const file = /** @type {string} */ (files[i])
       const path = join(base, file)
       const bytes = statSync(path).size
-      results[i] = { file, bytes, ...(await runOne(path, run)) }
+      const result = await runOne(path, run)
+      if (o.hide === true) {
+        const { message: _message, stderrTail: _stderrTail, ...kept } = result
+        results[i] = { file: hiddenName(readFileSync(path), file), bytes, ...kept }
+      } else results[i] = { file, bytes, ...result }
       done++
       progress?.(done, files.length)
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, Math.min(o.jobs, files.length)) }, lane))
-  return results
+  return o.hide === true ? results.sort((a, b) => byCodeUnit(a.file, b.file)) : results
 }
 
 /**
@@ -271,8 +295,8 @@ export function summarize(files) {
 
 /**
  * @typedef {{
- *   dir?: string, limits: 'default' | 'edge', include: 'default' | 'all', heapMb: number, timeoutMs: number,
- *   jobs: number, out?: string, lib?: string
+ *   dir?: string, private: boolean, limits: 'default' | 'edge', include: 'default' | 'all', heapMb: number,
+ *   timeoutMs: number, jobs: number, out?: string, lib?: string
  * }} Args
  */
 
@@ -291,15 +315,20 @@ function positive(value) {
 function parse(args) {
   /** @type {Args} */
   const o = {
+    private: false,
     limits: 'default',
     include: 'default',
     heapMb: 512,
     timeoutMs: 60_000,
     jobs: Math.min(4, availableParallelism()),
   }
-  for (let i = 0; i < args.length; i += 2) {
+  for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    const value = args[i + 1]
+    if (arg === '--private') {
+      o.private = true
+      continue
+    }
+    const value = args[++i]
     if (value === undefined) return undefined
     if (arg === '--dir') o.dir = value
     else if (arg === '--out') o.out = value
@@ -329,22 +358,38 @@ const isFile = (path) => existsSync(path) && statSync(path).isFile()
 
 /**
  * @param {string[]} args
- * @param {Readonly<Record<string, string | undefined>>} [_env] the environment
+ * @param {Readonly<Record<string, string | undefined>>} [env]
  * @param {(line: string) => void} [log]
  * @returns {Promise<number>} the exit code
  */
-export async function main(args, _env = process.env, log = (line) => process.stdout.write(`${line}\n`)) {
+export async function main(args, env = process.env, log = (line) => process.stdout.write(`${line}\n`)) {
   const o = parse(args)
   if (o === undefined) {
     log(USAGE)
     return 2
   }
 
-  /** @type {'poi' | 'dir'} */
+  /** @type {'poi' | 'dir' | 'private'} */
   let corpus
   /** @type {string} */
   let dir
-  if (o.dir === undefined) {
+  if (o.private) {
+    corpus = 'private'
+    const named = env[PRIVATE_ENV]
+    if (named === undefined || named === '') {
+      log(`${PRIVATE_ENV} is not set: it names the folder of the private corpus`)
+      return 2
+    }
+    if (o.dir !== undefined) {
+      log('--private reads its folder from the environment; --dir cannot be given with it')
+      return 2
+    }
+    dir = resolve(named)
+    if (!isDirectory(dir)) {
+      log('the corpus folder does not exist')
+      return 2
+    }
+  } else if (o.dir === undefined) {
     corpus = 'poi'
     dir = join(ROOT, POI_DIR)
     if (!isDirectory(dir)) {
@@ -365,7 +410,7 @@ export async function main(args, _env = process.env, log = (line) => process.std
     log(`${LIBRARY} is missing; run pnpm build first`)
     return 2
   }
-  const out = o.out === undefined ? join(ROOT, REPORT) : resolve(o.out)
+  const out = o.out === undefined ? join(ROOT, corpus === 'private' ? PRIVATE_REPORT : REPORT) : resolve(o.out)
 
   const lib = await import(pathToFileURL(library).href)
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
@@ -377,7 +422,7 @@ export async function main(args, _env = process.env, log = (line) => process.std
   const options = { limits: o.limits, include: o.include, heapMb: o.heapMb, timeoutMs: o.timeoutMs, jobs: o.jobs }
   const startedAt = new Date().toISOString()
   const start = performance.now()
-  const files = await runAll(dir, { library, ...options }, (done, total) => {
+  const files = await runAll(dir, { library, ...options, hide: corpus === 'private' }, (done, total) => {
     if (done % PROGRESS_FILES === 0 && done !== total) log(`${done}/${total}`)
   })
   log(`${files.length}/${files.length}`)

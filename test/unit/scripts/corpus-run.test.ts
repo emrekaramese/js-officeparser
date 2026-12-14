@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type Report, type RunOptions, runAll, runOne, summarize } from '../../../scripts/corpus-run.mjs'
+import { hiddenName, type Report, type RunOptions, runAll, runOne, summarize } from '../../../scripts/corpus-run.mjs'
+import { enc } from '../../helpers/common.ts'
 
 const SCRIPT = 'scripts/corpus-run.mjs'
 const FAKE_LIBRARY = `
@@ -142,6 +143,69 @@ describe.skipIf(process.platform === 'win32')('one file in a process of its own'
     ],
   ])('exits 2 for %j', (args, message) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+    expect([r.status, r.stdout]).toEqual([2, `${message}\n`])
+  })
+  it('hides a private file name behind a hash of its content, keeping the extension', () => {
+    expect(hiddenName(enc('hello world'), 'Gizli Rapor 2026.DOCX')).toBe('private:b94d27b9934d.docx')
+    expect(hiddenName(enc('x'), 'noext')).toBe('private:2d711642b726')
+  })
+  it('a private report holds no file name, folder name, message or stderr text', { timeout: 60_000 }, () => {
+    const secret = join(tmp, 'Özel Klasör')
+    mkdirSync(join(secret, 'bordro'), { recursive: true })
+    writeFileSync(join(secret, 'Gizli Rapor.docx'), 'hello world')
+    writeFileSync(join(secret, 'bordro', 'Maaşlar 2026.xlsx'), 'partial')
+    writeFileSync(join(secret, 'bordro', 'bozuk.bin'), 'corrupt')
+    writeFileSync(join(secret, 'iç hata.docx'), 'internal')
+    writeFileSync(join(secret, 'çöken.docx'), 'exit')
+    const out = join(tmp, 'private.json')
+    const r = spawnSync(process.execPath, [SCRIPT, '--private', '--lib', library, '--out', out], {
+      encoding: 'utf8',
+      env: { ...process.env, JS_OFFICEPARSER_PRIVATE_CORPUS: secret },
+    })
+    expect(r.status).toBe(0)
+    const text = readFileSync(out, 'utf8')
+    for (const leaked of [
+      'Gizli',
+      'Rapor',
+      'bordro',
+      'Maaş',
+      'bozuk',
+      'hata',
+      'çöken',
+      'Özel',
+      'Klasör',
+      tmp,
+      'Not a ZIP',
+      'xxxx',
+    ])
+      expect(text.includes(leaked) || r.stdout.includes(leaked), leaked).toBe(false)
+    const report: Report = JSON.parse(text)
+    expect([report.corpus, 'commit' in report]).toEqual(['private', false])
+    expect(report.files.map((f) => f.file)).toEqual([
+      'private:11d510e067d2.bin',
+      'private:3bed2cb3a3ac.docx',
+      'private:9834a14ab9bc.xlsx',
+      'private:b94d27b9934d.docx',
+      'private:e596899f114b.docx',
+    ])
+    expect(report.files.every((f) => !('message' in f) && !('stderrTail' in f))).toBe(true)
+    expect(report.summary.outcomes).toEqual({ crash: 1, 'error:CORRUPT': 1, 'error:INTERNAL': 1, ok: 1, partial: 1 })
+    expect(r.stdout.trimEnd().split('\n').at(-1)).toBe('fatal: 2')
+  })
+  it.each([
+    [['--private'], {}, 'JS_OFFICEPARSER_PRIVATE_CORPUS is not set: it names the folder of the private corpus'],
+    [
+      ['--private', '--dir', '.'],
+      { JS_OFFICEPARSER_PRIVATE_CORPUS: '.' },
+      '--private reads its folder from the environment; --dir cannot be given with it',
+    ],
+    [['--private'], { JS_OFFICEPARSER_PRIVATE_CORPUS: '/nonexistent/Gizli' }, 'the corpus folder does not exist'],
+  ])('exits 2 for %j with %j', (args, env, message) => {
+    const { JS_OFFICEPARSER_PRIVATE_CORPUS: _, ...rest } = process.env
+    const r = spawnSync(process.execPath, [SCRIPT, ...args, '--lib', library], {
+      encoding: 'utf8',
+      env: { ...rest, ...env },
+    })
     expect([r.status, r.stdout]).toEqual([2, `${message}\n`])
   })
 })
