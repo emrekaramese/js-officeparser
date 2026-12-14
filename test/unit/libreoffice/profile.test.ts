@@ -7,7 +7,9 @@ import {
 } from '../../../src/libreoffice/profile.ts'
 
 const SCRIPTING = '/org.openoffice.Office.Common/Security/Scripting'
-const ITEMS: Array<[string, string, string]> = [
+// [path, name, value, type]. AutoCheckEnabled sits in an extensible group, where LibreOffice needs the value's type:
+// without it LibreOffice stops reading the file there and silently drops every later item (the en-US locale with them).
+const ITEMS: Array<[string, string, string, string?]> = [
   [SCRIPTING, 'MacroSecurityLevel', '3'],
   [SCRIPTING, 'DisableMacrosExecution', 'true'],
   [SCRIPTING, 'BlockUntrustedRefererLinks', 'true'],
@@ -21,6 +23,7 @@ const ITEMS: Array<[string, string, string]> = [
     "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments",
     'AutoCheckEnabled',
     'false',
+    'xs:boolean',
   ],
   ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
   ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
@@ -38,10 +41,12 @@ describe('libreoffice profile', () => {
     ).toBe(true)
     expect(xcu.trimEnd().endsWith('</oor:items>')).toBe(true)
     expect(xcu.endsWith('\n')).toBe(true)
-    for (const [path, name, value] of ITEMS)
+    for (const [path, name, value, type] of ITEMS) {
+      const typed = type === undefined ? '' : ` oor:type="${type}"`
       expect(xcu).toContain(
-        `<item oor:path="${path}"><prop oor:name="${name}" oor:op="fuse"><value>${value}</value></prop></item>`,
+        `<item oor:path="${path}"><prop oor:name="${name}" oor:op="fuse"${typed}><value>${value}</value></prop></item>`,
       )
+    }
     expect(xcu.match(/<item /g)).toHaveLength(ITEMS.length)
   })
 

@@ -23,8 +23,10 @@ export const OUTPUT_FILTERS: Readonly<Record<OfficeFormat, string>> = {
 
 const SCRIPTING = '/org.openoffice.Office.Common/Security/Scripting'
 
-// [path, name, value]; Link 0 (Writer) and 1 (Calc, LM_NEVER) both mean "never update links".
-const PROFILE_ITEMS: ReadonlyArray<readonly [string, string, string]> = [
+// [path, name, value, type]; Link 0 (Writer) and 1 (Calc, LM_NEVER) both mean "never update links". A prop of an
+// extensible group (the UpdateCheck job's Arguments) needs its type: without it LibreOffice stops reading the file there
+// and silently drops every later item, the en-US locale included.
+const PROFILE_ITEMS: ReadonlyArray<readonly [string, string, string, string?]> = [
   [SCRIPTING, 'MacroSecurityLevel', '3'],
   [SCRIPTING, 'DisableMacrosExecution', 'true'],
   [SCRIPTING, 'BlockUntrustedRefererLinks', 'true'],
@@ -38,6 +40,7 @@ const PROFILE_ITEMS: ReadonlyArray<readonly [string, string, string]> = [
     "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments",
     'AutoCheckEnabled',
     'false',
+    'xs:boolean',
   ],
   ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
   ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
@@ -48,10 +51,10 @@ const escapeAttr = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g,
 
 /** Content of the profile's user/registrymodifications.xcu. */
 export function registryModifications(): string {
-  const lines = PROFILE_ITEMS.map(
-    ([path, name, value]) =>
-      `<item oor:path="${escapeAttr(path)}"><prop oor:name="${name}" oor:op="fuse"><value>${value}</value></prop></item>`,
-  )
+  const lines = PROFILE_ITEMS.map(([path, name, value, type]) => {
+    const typed = type === undefined ? '' : ` oor:type="${type}"`
+    return `<item oor:path="${escapeAttr(path)}"><prop oor:name="${name}" oor:op="fuse"${typed}><value>${value}</value></prop></item>`
+  })
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
