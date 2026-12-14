@@ -137,7 +137,7 @@ const USAGE_2_4 =
   'Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.\n' +
   '\n' +
   '  --json                   print the whole result as JSON\n' +
-  '  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)\n' +
+  '  --hidden                 include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)\n' +
   '  --comments               Word documents: include comments\n' +
   '  --no-footnotes           leave out DOCX footnotes and endnotes\n' +
   '  --no-notes               leave out PPTX speaker notes\n' +

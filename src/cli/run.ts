@@ -40,7 +40,7 @@ const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] 
 Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.
 
   --json                   print the whole result as JSON
-  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)
+  --hidden                 include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)
   --comments               Word documents: include comments
   --no-footnotes           leave out DOCX footnotes and endnotes
   --no-notes               leave out PPTX speaker notes

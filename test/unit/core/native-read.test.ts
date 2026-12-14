@@ -174,9 +174,27 @@ describe('D5: converter first, null falls back to the native reader', () => {
       status: 'error',
       format: 'xlsb',
       inputFormat: 'xlsb',
-      error: { code: 'CONVERSION_FAILED' },
+      error: { code: 'CONVERSION_FAILED', message: 'The converter transferred the buffer of its input.' },
       conversion: { from: 'xlsb', to: 'xlsx' },
     })
     expect(order).toEqual([])
+  })
+
+  it('a converter that transfers its input and returns null on a format without a native reader is a plain null', async () => {
+    const transfer: Converter = async (file) => {
+      const buffer = file.bytes.buffer as ArrayBuffer
+      structuredClone(buffer, { transfer: [buffer] })
+      return null
+    }
+    const plain: Converter = async () => null
+    const readers: Readers = { xlsx }
+    const withTransfer = await run(readers, { convert: transfer })
+    const withNull = await run(readers, { convert: plain })
+    expect(withTransfer).toMatchObject({
+      status: 'error',
+      error: { code: 'UNSUPPORTED_FORMAT', message: 'The converter could not convert the XLSB file.' },
+    })
+    expect(withTransfer).not.toHaveProperty('conversion')
+    expect(withTransfer).toEqual(withNull)
   })
 })

@@ -162,7 +162,7 @@ describe('rich-value cells', () => {
     await expectParity(spec, { include: { hidden: true } })
   })
 
-  it('marks only the next cell record, never across a row header, and reads no mark outside SheetData', async () => {
+  it('marks only the next cell record, never across a row header, and spends a mark on a cell past XFD', async () => {
     const valueMeta = rec(50, brt.u32(0))
     const bin = concat(
       rec(129),

@@ -322,12 +322,12 @@ class Run {
     this.#conversion = { from, to }
     if (output === null) {
       // `file.bytes` views the caller's buffer, which the native reader reads next: a converter that transferred it
-      // leaves nothing to read.
-      if (!isDetached(file.bytes.buffer)) {
+      // leaves nothing to read. Without a native reader nothing reads it, so this is a plain null.
+      if (!native || !isDetached(file.bytes.buffer)) {
         this.#conversion = undefined
         return undefined
       }
-      const message = 'The converter returned a detached buffer.'
+      const message = 'The converter transferred the buffer of its input.'
       const cause = new TypeError('The converter transferred the buffer of its input')
       return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
     }

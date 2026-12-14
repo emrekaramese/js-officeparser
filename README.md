@@ -9,7 +9,7 @@ Text extraction for Office documents: Word, Excel and PowerPoint, in plain JavaS
 [![node](https://img.shields.io/node/v/js-officeparser)](package.json)
 [![license](https://img.shields.io/npm/l/js-officeparser)](LICENSE)
 
-js-officeparser reads Word (DOCX), Excel (XLSX) and PowerPoint (PPTX) files and returns their plain text, together
+js-officeparser reads Word (DOCX), Excel (XLSX, XLSB) and PowerPoint (PPTX) files and returns their plain text, together
 with a structured list of headings, paragraphs, list items and tables, each with its source. It is for applications
 that take documents from users, for example to index, search or summarize them.
 
@@ -393,7 +393,7 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   - `'error'`: see [Errors](#errors).
 - **`format`**: the format that was read; on a failed result, the format that was found.
 - **`inputFormat`**: the kind of file that was read, from its content, such as `'xlsb'` for an XLSB file that `format: 'xlsx'`
-  describes; absent for PDF, plain ZIP, CFB, unknown and encrypted files. With a converter it names the original input.
+  describes; absent for PDF, plain ZIP, CFB, unknown and encrypted OOXML files. With a converter it names the original input.
 - **`text`**: the texts of the blocks, joined with a blank line (`'\n\n'`).
 - **`blocks`**: a flat list in document order: in a PPTX file, slide by slide, and on each slide in the order of its
   shape tree (z-order, back to front), which is not always the visual reading order (see
@@ -646,7 +646,7 @@ Every document problem resolves to a result with `status: 'error'` and an `error
 | `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                                                                                     |
 | `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                                                                                             |
 | `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                                                                                        |
-| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format, or returned a detached buffer.                                                                                                                                                                                                     |
+| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format or a detached buffer, or (XLSB at the root) transferred its input and returned `null`.                                                                                                                                              |
 | `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs.                                                                |
 
 - The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
@@ -791,6 +791,8 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
 - **Cancellation.** The `signal` passed to `extract` is passed on to the converter. If it aborts, `extract` rejects with
   `signal.reason` at once, even when the converter ignores the signal; the converter also receives `native`, which is
   `true` for XLSB at the root entry point.
+- **The input bytes.** `file.bytes` may be a view of the buffer you passed to `extract`. The converter must not transfer
+  or modify it.
 
 Without `convert`, these files give `UNSUPPORTED_FORMAT` with a message such as: "This is a legacy or OpenDocument file
 (PPT). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice."

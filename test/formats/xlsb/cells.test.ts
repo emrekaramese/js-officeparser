@@ -210,6 +210,17 @@ it('drops cells outside SheetData, before any row header and past the sheet edge
   expect([r.status, r.warnings, t(r).rows, t(r).rowNumbers, t(r).columnNumbers]).toEqual(['ok', [], [['a']], [1], [1]])
 })
 
+it('an empty string cell is no cell: its row is not made and its column does not widen the table', async () => {
+  const r = asSuccess(
+    await readXlsbFile(
+      one(concat(rec(145), rowHdr(0), cellSt(0, ''), cellSt(3, ''), rowHdr(1), cellSt(0, 'a'), rec(146))),
+    ),
+  )
+  expect([t(r).rows, t(r).rowNumbers, t(r).columnNumbers]).toEqual([[['a']], [2], [1]])
+  const only = asSuccess(await readXlsbFile(one(concat(rec(145), rowHdr(0), cellSt(0, ''), rec(146)))))
+  expect(only.blocks.filter((b) => b.kind === 'table')).toEqual([])
+})
+
 it('keeps the last cells of the sheet: row 1,048,576 and column XFD', async () => {
   const r = asSuccess(
     await readXlsbFile(

@@ -22,7 +22,7 @@ export interface SheetContext {
 
 /** What a worksheet's walk found besides its cells, for the reader that reads the sheet's other parts. */
 export interface SheetExtras {
-  /** The relationship id of the first BrtDrawing after SheetData; undefined when there is none. */
+  /** The relationship id of the first BrtDrawing with an id after SheetData; undefined when there is none. */
   readonly drawingRelId: string | undefined
   /** True once an excluded hidden sheet showed its first filled cell; the walk stopped there (spec §8.6). */
   readonly probeFound: boolean
@@ -307,7 +307,9 @@ class SheetRecords {
    * runs of blanks as one space and stops where no output can show the text, so the same workbook gives the same text
    * in both formats.
    */
-  #string(raw: string): true {
+  #string(raw: string): boolean {
+    // An empty string is no cell, as in XLSX (which never gives an empty raw value).
+    if (raw === '') return false
     const maxChars = this.#maxChars
     if (raw.length <= maxChars + 1) return this.#text(lf(raw))
     this.#long ??= new TextBuffer(maxChars, 'cell')

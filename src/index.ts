@@ -49,9 +49,10 @@ const READERS: Readers = {
 }
 
 /**
- * Extracts the text, blocks and metadata of a DOCX, XLSX or PPTX file (spec §6). A broken, encrypted, unsupported or
- * oversized document, and an internal error, resolve to `status: 'error'`; it never rejects for those. A legacy or
- * OpenDocument file (DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP) is read through `options.convert`.
+ * Extracts the text, blocks and metadata of a DOCX, XLSX, XLSB or PPTX file (spec §6). A broken, encrypted, unsupported or
+ * oversized document, and an internal error, resolve to `status: 'error'`; it never rejects for those. This entry
+ * point reads DOCX, XLSX, XLSB and PPTX natively; a legacy or OpenDocument file (DOC, RTF, ODT, XLS, ODS, PPT, ODP) is
+ * read through `options.convert`.
  *
  * It rejects only
  * - with a TypeError for a wrong input or option (a RangeError for a negative or NaN limit);
