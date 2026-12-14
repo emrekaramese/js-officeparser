@@ -77,6 +77,32 @@ const merged: XlsbSpec = {
   ],
 }
 
+const cellsAbc: XlsbSpec['sheets'][number]['rows'] = [
+  {
+    r: 1,
+    cells: [
+      { c: 1, t: 'st', v: 'a' },
+      { c: 2, t: 'st', v: 'b' },
+      { c: 3, t: 'st', v: 'c' },
+      { c: 4, t: 'st', v: 'd' },
+      { c: 5, t: 'st', v: 'e' },
+    ],
+  },
+  {
+    r: 2,
+    cells: [
+      { c: 1, t: 'st', v: 'f' },
+      { c: 2, t: 'st', v: 'g' },
+    ],
+  },
+]
+const withCols = (hiddenCols: Array<[number, number]>): XlsbSpec => ({
+  sheets: [{ name: 'S', hiddenCols, rows: cellsAbc }],
+})
+const withMerges = (merges: Array<[number, number, number, number]>): XlsbSpec => ({
+  sheets: [{ name: 'S', merges, rows: cellsAbc }],
+})
+
 describe('hidden content and merged cells', () => {
   it('leaves hidden and very hidden sheets out by default and counts each once', async () => {
     const r = asSuccess(await readXlsbFile(buildXlsb(three)))
@@ -153,4 +179,49 @@ describe('hidden content and merged cells', () => {
     [rowsCols, {}],
     [rowsCols, { include: { hidden: true } }],
   ])('agrees with the XLSX reader on hidden content (%#)', (spec, opts) => expectParity(spec, opts))
+
+  it('ignores column info that sits inside the sheet data, before the first cell', async () => {
+    const bin = concat(
+      rec(145),
+      rec(60, brt.u32(0), brt.u32(0), brt.u32(2304), brt.u32(0), brt.u16(1)),
+      rowHdr(0),
+      cellSt(0, 'a'),
+      cellSt(1, 'b'),
+      rec(146),
+    )
+    const r = asSuccess(await readXlsbFile(buildXlsb({ sheets: [{ name: 'S', bin }] })))
+    expect([r.status, t(r).rows, r.hidden.columns]).toEqual(['ok', [['a', 'b']], 0])
+  })
+
+  it('merges a reversed range as XLSX does (the builder swaps the corners)', async () => {
+    const spec = withMerges([[2, 2, 1, 1]])
+    expect(t(asSuccess(await readXlsbFile(buildXlsb(spec)))).rows).toEqual([['a', null, 'c', 'd', 'e']])
+    await expectParity(spec)
+  })
+
+  it('ignores a merge that reaches past the sheet, as XLSX does', async () => {
+    for (const merges of [[[1, 1, 1048577, 2]], [[1, 1, 2, 16385]]] as Array<Array<[number, number, number, number]>>) {
+      const spec = withMerges(merges)
+      expect(t(asSuccess(await readXlsbFile(buildXlsb(spec)))).rows).toEqual([
+        ['a', 'b', 'c', 'd', 'e'],
+        ['f', 'g', null, null, null],
+      ])
+      await expectParity(spec)
+    }
+  })
+
+  it.each([
+    ['reversed', [[5, 2]], [1]],
+    ['colLast past XFD', [[4, 16385]], [1, 2, 3]],
+    ['colFirst past XFD', [[16385, 16386]], [1, 2, 3, 4, 5]],
+  ] as Array<[string, Array<[number, number]>, number[]]>)(
+    'column info %s agrees with XLSX',
+    async (_name, cols, kept) => {
+      const spec = withCols(cols)
+      const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+      expect(t(r).columnNumbers).toEqual(kept)
+      await expectParity(spec)
+      await expectParity(spec, { include: { hidden: true } })
+    },
+  )
 })

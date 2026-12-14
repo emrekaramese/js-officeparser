@@ -77,9 +77,10 @@ export async function readSheet(
  *
  * Hidden content and merged cells are only given to the builder, which counts and applies them (spec §8.6): a
  * BrtColInfo (60) before BrtBeginSheetData with fHidden hides its columns (later ones are ignored, as XLSX ignores an
- * `x:col` after the first cell; first at or past XFD, or after last, hides nothing; last is clipped to XFD); a
- * BrtRowHdr with fDyZero hides its row, before the row's cells; a BrtMergeCell (176) after BrtEndSheetData is merged,
- * also once the sheet was cut. BrtWsFmtInfo (zeroHeight) is not read, as XLSX does not read it.
+ * `x:col` after the first cell; the builder swaps, clips or drops the range, as for XLSX); a BrtRowHdr with fDyZero
+ * hides its row, before the row's cells; a BrtMergeCell (176) after BrtEndSheetData is merged (one with an index past
+ * the sheet is ignored, a reversed one swapped by the builder), also once the sheet was cut. BrtWsFmtInfo (zeroHeight)
+ * is not read, as XLSX does not read it.
  *
  * When `sb.cells` refuses a cell: once the output has stopped, the walk stops; in an excluded hidden sheet
  * (`excludedHidden`) that was its first filled cell, which counts the sheet, so the walk stops too and probeFound is
@@ -162,21 +163,26 @@ class SheetRecords {
     return { drawingRelId: undefined, probeFound: this.#probeFound }
   }
 
-  /** A BrtColInfo before SheetData: hides its columns when fHidden (bit 0 of the byte at offset 16) is set. */
+  /**
+   * A BrtColInfo before SheetData: hides its columns when fHidden (bit 0 of the byte at offset 16) is set. Each bound
+   * reads as at most one past XFD, as XLSX's unsignedInt reads `@min` and `@max`; the builder swaps a reversed range,
+   * clips the high end and ignores a range wholly past XFD.
+   */
   #colInfo(data: RecordData): void {
-    const first = data.u32(0)
-    const last = data.u32(4)
-    if (first > last || first >= MAX_COLUMNS || (data.u8(16) & 1) === 0) return
-    this.#sb.hideColumns(first + 1, Math.min(last, MAX_COLUMNS - 1) + 1)
+    if ((data.u8(16) & 1) === 0) return
+    this.#sb.hideColumns(Math.min(data.u32(0), MAX_COLUMNS) + 1, Math.min(data.u32(4), MAX_COLUMNS) + 1)
   }
 
-  /** A BrtMergeCell after SheetData (an RfX: rwFirst, rwLast, colFirst, colLast): clipped to the sheet; one that is reversed is ignored. */
+  /**
+   * A BrtMergeCell after SheetData (an RfX: rwFirst, rwLast, colFirst, colLast): ignored when an index is past the
+   * sheet, as XLSX's parseRef rejects a ref outside it; otherwise given as is (the builder swaps a reversed range).
+   */
   #mergeCell(data: RecordData): void {
     const firstRow = data.u32(0)
-    const lastRow = Math.min(data.u32(4), MAX_ROWS - 1)
+    const lastRow = data.u32(4)
     const firstColumn = data.u32(8)
-    const lastColumn = Math.min(data.u32(12), MAX_COLUMNS - 1)
-    if (firstRow > lastRow || firstColumn > lastColumn) return
+    const lastColumn = data.u32(12)
+    if (firstRow >= MAX_ROWS || lastRow >= MAX_ROWS || firstColumn >= MAX_COLUMNS || lastColumn >= MAX_COLUMNS) return
     this.#sb.merge(firstRow + 1, firstColumn + 1, lastRow + 1, lastColumn + 1)
   }
 
