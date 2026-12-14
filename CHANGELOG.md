@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.4.1
+
 ### Fixed
 
 - Reading time no longer grows with the number of references to a relationship times the length of its target. A
