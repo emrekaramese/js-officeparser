@@ -55,6 +55,10 @@ const CORRUPT_DECK = join(SMOKE, 'corrupt.pptx')
 const DOC = join(SMOKE, 'doc.docx')
 /** A workbook with one sheet, Sayfa1, and one row: "Merhaba" and 42. */
 const BOOK = join(SMOKE, 'book.xlsx')
+/** A deck as an OpenDocument presentation whose content.xml holds a `FAKE ok` line with the deck: see FAKE_SOFFICE. */
+const ODP = join(SMOKE, 'deck.odp')
+/** The stand-in for soffice in the repository's tests; it is never packed, so the smoke runs it from here. */
+const FAKE_SOFFICE = join(ROOT, 'test', 'helpers', 'fake-soffice.mjs')
 /** npm, npx, pnpm and the installed bin are .cmd shims on Windows, which only a shell runs. */
 const SHELL = process.platform === 'win32'
 
@@ -69,6 +73,12 @@ function pack() {
   mustSucceed('pnpm pack', exec('pnpm', ['pack', '--out', TARBALL], ROOT))
   const deck = pptx(['Merhaba'])
   writeFileSync(DECK, deck)
+  // Stored (level 0), so that the fake soffice sees the FAKE line in the raw bytes of the archive.
+  const odp = zipSync({
+    mimetype: [strToU8('application/vnd.oasis.opendocument.presentation'), { level: 0 }],
+    'content.xml': [strToU8(`\nFAKE ok ${Buffer.from(deck).toString('base64')}\n`), { level: 0 }],
+  })
+  writeFileSync(ODP, odp)
   const lines = Array.from({ length: 5000 }, (_, i) => `Line ${i + 1} of a text longer than a pipe buffer holds.`)
   writeFileSync(BIG_DECK, pptx(lines))
   writeFileSync(CORRUPT_DECK, deck.subarray(0, deck.length >> 1))
@@ -227,6 +237,19 @@ async function runAll() {
   check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK, DOC, BOOK], project('esm'))))
   check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK, DOC, BOOK], project('cjs'))))
   check('jest CJS require', jestPassed())
+  // js-officeparser/libreoffice runs the fake soffice, a Node script: Node only, and POSIX only.
+  if (process.platform === 'win32') console.log('skipped: js-officeparser/libreoffice on win32')
+  else {
+    const args = [DECK, ODP, FAKE_SOFFICE]
+    check(
+      'node ESM import js-officeparser/libreoffice',
+      smokeOk(exec(process.execPath, ['libreoffice.mjs', ...args], project('esm'))),
+    )
+    check(
+      'node CJS require js-officeparser/libreoffice',
+      smokeOk(exec(process.execPath, ['libreoffice.cjs', ...args], project('cjs'))),
+    )
+  }
 
   const types = project('types')
   const tsc = join(types, 'node_modules', 'typescript', 'bin', 'tsc')

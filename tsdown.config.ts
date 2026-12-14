@@ -32,4 +32,14 @@ export default defineConfig([
       },
     ],
   },
+  {
+    // Node-only entry point (js-officeparser/libreoffice): ESM, CJS and both type files, apart from the CLI build.
+    entry: { libreoffice: 'src/libreoffice.ts' },
+    format: ['esm', 'cjs'],
+    platform: 'node',
+    target: 'node22',
+    dts: true,
+    fixedExtension: false,
+    tsconfig: 'tsconfig.libreoffice.json',
+  },
 ])

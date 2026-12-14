@@ -300,6 +300,7 @@ describe('README: Install', () => {
     expect(install).toMatch(/\| `js-officeparser\/pptx` +\| \d+\.\d\d kB \|/)
     expect(install).toMatch(/\| `js-officeparser\/docx` +\| \d+\.\d\d kB \|/)
     expect(install).toMatch(/\| `js-officeparser\/xlsx` +\| \d+\.\d\d kB \|/)
+    expect(install).toMatch(/\| `js-officeparser\/libreoffice` +\| \d+\.\d\d kB +\|/)
     expect(README).toMatch(/\[changelog\]\(CHANGELOG\.md\)/)
     const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
     expect(pkg.files).toEqual(['dist', 'CHANGELOG.md'])

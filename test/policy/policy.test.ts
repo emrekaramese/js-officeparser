@@ -35,7 +35,26 @@ it('has a one-line description and the keywords of spec §13', () => {
     'cloudflare-workers',
     'deno',
     'bun',
+    'libreoffice',
   ])
+})
+
+it('exports js-officeparser/libreoffice under the node condition only (roadmap §6)', () => {
+  expect(pkg.exports['./libreoffice']).toEqual({
+    node: {
+      import: { types: './dist/libreoffice.d.ts', default: './dist/libreoffice.js' },
+      require: { types: './dist/libreoffice.d.cts', default: './dist/libreoffice.cjs' },
+    },
+  })
+  expect(Object.keys(pkg.exports).at(-1)).toBe('./package.json')
+  expect(pkg.typesVersions['*'].libreoffice).toEqual(['./dist/libreoffice.d.cts'])
+  const entry = pkg['size-limit'].find((e: { path: string }) => e.path === 'dist/libreoffice.js')
+  expect(entry).toMatchObject({ gzip: true })
+  expect(Number.parseFloat(entry.limit)).toBeLessThanOrEqual(8)
+  expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.libreoffice.json --noEmit')
+  expect(pkg.scripts['check:pkg']).toBe(
+    'publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution',
+  )
 })
 
 it('core never imports node:* or touches Node globals', () => {

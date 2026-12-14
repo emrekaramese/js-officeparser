@@ -45,6 +45,18 @@
         "default": "./dist/xlsx.cjs"
       }
     },
+    "./libreoffice": {
+      "node": {
+        "import": {
+          "types": "./dist/libreoffice.d.ts",
+          "default": "./dist/libreoffice.js"
+        },
+        "require": {
+          "types": "./dist/libreoffice.d.cts",
+          "default": "./dist/libreoffice.cjs"
+        }
+      }
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.cjs",
@@ -60,6 +72,9 @@
       ],
       "xlsx": [
         "./dist/xlsx.d.cts"
+      ],
+      "libreoffice": [
+        "./dist/libreoffice.d.cts"
       ]
     }
   },
@@ -92,7 +107,8 @@
     "edge",
     "cloudflare-workers",
     "deno",
-    "bun"
+    "bun",
+    "libreoffice"
   ],
   "engines": {
     "node": ">=22.12"
@@ -109,7 +125,7 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "test:fuzz": "vitest run test/fuzz",
-    "check:pkg": "publint --strict && attw --pack .",
+    "check:pkg": "publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution",
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
     "verify": "node scripts/require-node24.mjs && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:pkg && pnpm size && pnpm smoke",
@@ -144,6 +160,20 @@
       "ignore": [
         "./index.js",
         "node:fs"
+      ]
+    },
+    {
+      "name": "dist/libreoffice.js without Node built-ins",
+      "path": "dist/libreoffice.js",
+      "limit": "6 kB",
+      "gzip": true,
+      "ignore": [
+        "node:child_process",
+        "node:fs",
+        "node:fs/promises",
+        "node:os",
+        "node:path",
+        "node:url"
       ]
     }
   ],

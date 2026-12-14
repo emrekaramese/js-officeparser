@@ -155,12 +155,15 @@ and with their types, the command-line tool, this README and the changelog.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):
 
-| Import                 | Size     |
-| ---------------------- | -------- |
-| `js-officeparser`      | 53.22 kB |
-| `js-officeparser/docx` | 40.22 kB |
-| `js-officeparser/pptx` | 30.39 kB |
-| `js-officeparser/xlsx` | 35.09 kB |
+| Import                        | Size     |
+| ----------------------------- | -------- |
+| `js-officeparser`             | 53.22 kB |
+| `js-officeparser/docx`        | 40.22 kB |
+| `js-officeparser/pptx`        | 30.39 kB |
+| `js-officeparser/xlsx`        | 35.09 kB |
+| `js-officeparser/libreoffice` | 4.73 kB  |
+
+(Node.js only; the size leaves out the Node.js built-in modules it imports)
 
 The command-line tool adds 2.13 kB on top of the root entry.
 
