@@ -9,3 +9,14 @@ it('runs the long fuzz every night with 20,000 runs (roadmap §9.5, G2)', () => 
     /- run: pnpm test:fuzz --testTimeout=3600000\n {8}env:\n {10}JS_OFFICEPARSER_FUZZ_RUNS: '20000'/,
   )
 })
+
+it('runs the oracle against a real LibreOffice on Ubuntu (roadmap §9.6)', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+  const job = ci.split(/^ {2}(?=\S)/m).find((s) => s.startsWith('libreoffice:'))
+  expect(job).toContain(
+    'sudo apt-get install --yes --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress',
+  )
+  expect(job).toContain('- run: soffice --version')
+  expect(job).toContain('- run: pnpm test:oracle')
+  expect(job).toContain('persist-credentials: false')
+})

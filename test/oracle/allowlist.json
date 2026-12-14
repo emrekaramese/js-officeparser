@@ -1,0 +1,14 @@
+{
+  "libreoffice-features.xlsm": {
+    "words": ["1"],
+    "reason": "LibreOffice re-saves the boolean cell E2 of Satış (t=\"b\", read as TRUE) as the formula TRUE() with t=\"n\", the cached value 1 and the format \"TRUE\";\"TRUE\";\"FALSE\". A number cell is written as its number unless its format is a date, time or percentage (XLSX-22, -29), so the re-saved file reads 1 where the fixture reads TRUE. The fixture loses no text."
+  },
+  "libreoffice-features.xlsx": {
+    "words": ["1"],
+    "reason": "LibreOffice re-saves the boolean cell E2 of Satış (t=\"b\", read as TRUE) as the formula TRUE() with t=\"n\", the cached value 1 and the format \"TRUE\";\"TRUE\";\"FALSE\". A number cell is written as its number unless its format is a date, time or percentage (XLSX-22, -29), so the re-saved file reads 1 where the fixture reads TRUE. The fixture loses no text."
+  },
+  "libreoffice-features.xltx": {
+    "words": ["1"],
+    "reason": "LibreOffice re-saves the boolean cell E2 of Satış (t=\"b\", read as TRUE) as the formula TRUE() with t=\"n\", the cached value 1 and the format \"TRUE\";\"TRUE\";\"FALSE\". A number cell is written as its number unless its format is a date, time or percentage (XLSX-22, -29), so the re-saved file reads 1 where the fixture reads TRUE. The fixture loses no text."
+  }
+}
