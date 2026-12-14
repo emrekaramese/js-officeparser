@@ -1,5 +1,5 @@
 import type { ExtractOptions, ExtractResult, Input } from './api/types'
-import { type Readers, runExtract, runExtractText } from './core/run'
+import { opcReader, type Readers, runExtract, runExtractText } from './core/run'
 import { readXlsx } from './formats/xlsx/read'
 
 // The js-officeparser/xlsx entry point (spec §6, Alt yollar): extract and extractText for XLSX files only. It shares
@@ -32,7 +32,7 @@ export type {
 } from './api/types'
 
 /** The one format this entry point reads. */
-const READERS: Readers = { xlsx: readXlsx }
+const READERS: Readers = { xlsx: opcReader(readXlsx) }
 
 /**
  * Extracts the text, blocks and metadata of an XLSX file (spec §6). A broken, encrypted, unsupported or oversized

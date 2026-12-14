@@ -1,4 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { opcReader } from '../../../src/core/run.ts'
 import { readPptx } from '../../../src/formats/pptx/read.ts'
 import { asSuccess } from '../../helpers/common.ts'
 import { buildPptx, type PptxSpec, REL, type RelSpec, type SlideSpec, shape, smartArtDeck } from '../../helpers/pptx.ts'
@@ -50,7 +51,7 @@ const dataOf = (texts: string[]): string => smartArtDeck(tree(texts)).extra?.['p
 async function readSpied(deck: PptxSpec, opts: ExtractOptions, calls: { fills: string[]; parsed: string[] }) {
   return extractWith(
     {
-      pptx: (pkg, mainPart, out) => {
+      pptx: opcReader((pkg, mainPart, out) => {
         const parse = pkg.parse.bind(pkg)
         vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
           calls.parsed.push(part)
@@ -63,7 +64,7 @@ async function readSpied(deck: PptxSpec, opts: ExtractOptions, calls: { fills: s
           return result
         })
         return readPptx(pkg, mainPart, out)
-      },
+      }),
     },
     buildPptx(deck),
     opts,
@@ -388,7 +389,7 @@ it('checks the signal while it walks the data model', async () => {
   let filled = false
   const result = extractWith(
     {
-      pptx: (pkg, mainPart, out) => {
+      pptx: opcReader((pkg, mainPart, out) => {
         const parse = pkg.parse.bind(pkg)
         vi.spyOn(pkg, 'parse').mockImplementation(async (part, handler) => {
           await parse(part, handler)
@@ -401,7 +402,7 @@ it('checks the signal while it walks the data model', async () => {
           return fill(slot, blocks)
         })
         return readPptx(pkg, mainPart, out)
-      },
+      }),
     },
     buildPptx(smartArtDeck(chain(5000))),
     { signal: controller.signal, limits: { maxBlocks: Infinity, maxOutputChars: Infinity } },
@@ -415,7 +416,7 @@ it('yields to the event loop while it walks the data model, so a timer-based abo
   let filled = false
   const result = extractWith(
     {
-      pptx: (pkg, mainPart, out) => {
+      pptx: opcReader((pkg, mainPart, out) => {
         const parse = pkg.parse.bind(pkg)
         vi.spyOn(pkg, 'parse').mockImplementation(async (part, handler) => {
           await parse(part, handler)
@@ -435,7 +436,7 @@ it('yields to the event loop while it walks the data model, so a timer-based abo
           return fill(slot, blocks)
         })
         return readPptx(pkg, mainPart, out)
-      },
+      }),
     },
     buildPptx(smartArtDeck(chain(5000))),
     { signal: controller.signal, limits: { maxBlocks: Infinity, maxOutputChars: Infinity } },
@@ -453,7 +454,7 @@ it('yields for each frame, so a timer-based abort fires while 20k frames name on
   let lookups = 0 // the slide's relationships looked up once the timer is set: one per frame read after it
   const result = extractWith(
     {
-      pptx: (pkg, mainPart, out) => {
+      pptx: opcReader((pkg, mainPart, out) => {
         const parse = pkg.parse.bind(pkg)
         vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
           // A timer that fires at the next macrotask, set at the first attempt at the missing part.
@@ -476,7 +477,7 @@ it('yields for each frame, so a timer-based abort fires while 20k frames name on
           scheduler.check()
         })
         return readPptx(pkg, mainPart, out)
-      },
+      }),
     },
     buildPptx(deck),
     { signal: controller.signal },

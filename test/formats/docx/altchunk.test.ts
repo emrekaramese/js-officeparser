@@ -1,5 +1,6 @@
 import { EDGE_LIMITS } from '../../../src/api/limits.ts'
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { opcReader } from '../../../src/core/run.ts'
 import { readDocx } from '../../../src/formats/docx/read.ts'
 import { cfb } from '../../helpers/cfb.ts'
 import { asFailure, asSuccess, concat, enc, utf16le } from '../../helpers/common.ts'
@@ -756,7 +757,7 @@ describe('relationships and content types', () => {
     // Bytes 65535–65536 are the two of 'ğ'; the CR is byte 131071, the last of the second slice, its LF the next.
     const text = `${'a'.repeat(65_535)}ğ\r${'b'.repeat(65_533)}\r\nc`
     const bytes = zip(docxFiles(outer(chunk('a.txt', 'text/plain', text))), { level: 0 })
-    const r = asSuccess(await extractWith({ docx: readDocx }, bytes))
+    const r = asSuccess(await extractWith({ docx: opcReader(readDocx) }, bytes))
     expect(r.blocks.map((b) => [b.text.length, b.text.slice(-2)])).toEqual([
       [3, 'ış'],
       [4, 'ce'],

@@ -2,7 +2,7 @@ import { DocError, InputReadError } from './api/errors'
 import { assertInput, resolveOptions } from './api/options'
 import type { DetectedFormat, ExtractOptions, ExtractResult, Input, Limits } from './api/types'
 import { createCtx } from './core/context'
-import { type Readers, runExtract, runExtractText } from './core/run'
+import { opcReader, type Readers, runExtract, runExtractText } from './core/run'
 import { readDocx } from './formats/docx/read'
 import { readPptx } from './formats/pptx/read'
 import { readXlsx } from './formats/xlsx/read'
@@ -39,7 +39,7 @@ export type {
 export { EXTRACTOR_VERSION } from './api/version'
 
 /** The formats the root entry point reads. */
-const READERS: Readers = { docx: readDocx, xlsx: readXlsx, pptx: readPptx }
+const READERS: Readers = { docx: opcReader(readDocx), xlsx: opcReader(readXlsx), pptx: opcReader(readPptx) }
 
 /**
  * Extracts the text, blocks and metadata of a DOCX, XLSX or PPTX file (spec §6). A broken, encrypted, unsupported or

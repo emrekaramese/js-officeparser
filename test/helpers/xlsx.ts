@@ -1,4 +1,5 @@
 import type { ExtractOptions, ExtractResult, ExtractSuccess } from '../../src/api/types.ts'
+import { opcReader } from '../../src/core/run.ts'
 import { readXlsx } from '../../src/formats/xlsx/read.ts'
 import { relsPartFor } from '../../src/opc/part-name.ts'
 import { asSuccess } from './common.ts'
@@ -518,7 +519,7 @@ export function buildXlsx(spec: XlsxSpec, opts: { level?: 0 | 6 } = {}): Uint8Ar
 
 /** Extracts `bytes` with only the XLSX reader registered. */
 export function readBook(bytes: Uint8Array, opts?: ExtractOptions): Promise<ExtractResult> {
-  return extractWith({ xlsx: readXlsx }, bytes, opts)
+  return extractWith({ xlsx: opcReader(readXlsx) }, bytes, opts)
 }
 
 /** Builds the workbook `spec` and extracts it with the XLSX reader; fails the test when the result is not a success. */

@@ -1,5 +1,5 @@
 import type { ExtractOptions, ExtractResult, Input } from './api/types'
-import { type Readers, runExtract, runExtractText } from './core/run'
+import { opcReader, type Readers, runExtract, runExtractText } from './core/run'
 import { readDocx } from './formats/docx/read'
 
 // The js-officeparser/docx entry point (spec §6, Alt yollar): extract and extractText for DOCX files only. It shares
@@ -32,7 +32,7 @@ export type {
 } from './api/types'
 
 /** The one format this entry point reads. */
-const READERS: Readers = { docx: readDocx }
+const READERS: Readers = { docx: opcReader(readDocx) }
 
 /**
  * Extracts the text, blocks and metadata of a DOCX file (spec §6). A broken, encrypted, unsupported or oversized

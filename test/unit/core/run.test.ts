@@ -4,9 +4,11 @@ import type { Converter, ExtractResult } from '../../../src/api/types.ts'
 import { claim, readRelsOrSkip, readSecondary } from '../../../src/core/part-policy.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import {
+  type DocumentReader,
   type FormatReader,
   NATURAL_TARGET,
   nativeHint,
+  opcReader,
   runExtract,
   runExtractText,
   targetUnreadableMessage,
@@ -15,11 +17,12 @@ import { extract, extractText } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { Rels } from '../../../src/opc/rels.ts'
+import { detect } from '../../../src/sniff/detect.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { cfb, fib, pptFile, xlsWb } from '../../helpers/cfb.ts'
 import { asFailure, ctx, enc, encryptedOdf, minimalDocx, minimalXlsx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
-import { buildPptx } from '../../helpers/pptx.ts'
+import { buildPptx, CORE } from '../../helpers/pptx.ts'
 import { zip } from '../../helpers/zip.ts'
 
 const fake: FormatReader = async (_p, main, out) => {
@@ -31,7 +34,8 @@ const fake: FormatReader = async (_p, main, out) => {
   })
 }
 
-const R = { pptx: fake }
+const fakeReader = opcReader(fake)
+const R = { pptx: fakeReader }
 
 /** The smallest maxTotalBytes with which reading `input` does not fail with LIMIT_EXCEEDED. */
 async function leastBudget(input: Uint8Array): Promise<number> {
@@ -98,7 +102,7 @@ it('a StopReading escaping the reader is a normal end', async () => {
     buildPptx({ slides: [{ shapes: '' }] }),
     {},
     {
-      pptx: async (_p, m, out) => {
+      pptx: opcReader(async (_p, m, out) => {
         out.add({
           kind: 'paragraph',
           text: m,
@@ -106,11 +110,35 @@ it('a StopReading escaping the reader is a normal end', async () => {
           source: { format: 'pptx', slide: 1, hidden: false, part: 'slide' },
         })
         throw new StopReading()
-      },
+      }),
     },
     'js-officeparser',
   )
   expect(r.status).toBe('ok')
+})
+it('opcReader reads the core properties as metadata and hands the package and main part to the reader', async () => {
+  const source = await toSource(buildPptx({ slides: [], core: CORE('Başlık', 'Yazar') }), 1e9)
+  const c = ctx()
+  const detection = await detect(source, c, true)
+  const mains: string[] = []
+  const reader: DocumentReader = opcReader(async (_pkg, main) => {
+    mains.push(main)
+  })
+  expect(await reader.metadata({ source, detection, ctx: c })).toMatchObject({ title: 'Başlık', author: 'Yazar' })
+  await reader.content({ source, detection, ctx: c }, new ResultBuilder('pptx', c.opts))
+  expect(mains).toEqual(['ppt/presentation.xml'])
+})
+it('opcReader rejects a detection without a package', async () => {
+  const c = ctx()
+  const input = {
+    source: await toSource(enc('x'), 1e9),
+    detection: { format: 'pptx', encrypted: false } as const,
+    ctx: c,
+  }
+  await expect(opcReader(fake).metadata(input)).rejects.toThrow('The pptx detection has no package')
+  await expect(opcReader(fake).content(input, new ResultBuilder('pptx', c.opts))).rejects.toThrow(
+    'The pptx detection has no package',
+  )
 })
 it('turns reader bugs into INTERNAL with a hidden cause', async () => {
   const bug = new RangeError('oops')
@@ -118,9 +146,9 @@ it('turns reader bugs into INTERNAL with a hidden cause', async () => {
     buildPptx({ slides: [{ shapes: '' }] }),
     {},
     {
-      pptx: async () => {
+      pptx: opcReader(async () => {
         throw bug
-      },
+      }),
     },
     'js-officeparser',
   )
@@ -134,9 +162,9 @@ it('turns reader bugs into INTERNAL with a hidden cause', async () => {
 it('maps document errors to their own format, else the detected one, and never carries their cause', async () => {
   const pptx = buildPptx({ slides: [{ shapes: '' }] })
   const throwing = (err: DocError) => ({
-    pptx: async () => {
+    pptx: opcReader(async () => {
       throw err
-    },
+    }),
   })
   const part = 'ppt/slides/slide1.xml'
   const corrupt = asFailure(
@@ -618,16 +646,24 @@ it.each([
   })
 })
 it.each([
-  [{ pptx: fake }, 'js-officeparser/pptx', 'PDF is not supported. js-officeparser/pptx reads PPTX files.'],
-  [{ xlsx: fake, pptx: fake }, 'js-officeparser', 'PDF is not supported. js-officeparser reads XLSX and PPTX files.'],
-  [{ pptx: fake, docx: fake }, 'js-officeparser', 'PDF is not supported. js-officeparser reads DOCX and PPTX files.'],
+  [{ pptx: fakeReader }, 'js-officeparser/pptx', 'PDF is not supported. js-officeparser/pptx reads PPTX files.'],
   [
-    { pptx: fake, xlsx: fake, docx: fake },
+    { xlsx: fakeReader, pptx: fakeReader },
+    'js-officeparser',
+    'PDF is not supported. js-officeparser reads XLSX and PPTX files.',
+  ],
+  [
+    { pptx: fakeReader, docx: fakeReader },
+    'js-officeparser',
+    'PDF is not supported. js-officeparser reads DOCX and PPTX files.',
+  ],
+  [
+    { pptx: fakeReader, xlsx: fakeReader, docx: fakeReader },
     'js-officeparser',
     'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
   ],
   [
-    { docx: fake, xlsx: fake, pptx: fake },
+    { docx: fakeReader, xlsx: fakeReader, pptx: fakeReader },
     'js-officeparser',
     'PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.',
   ],
@@ -670,7 +706,7 @@ describe('native support hints (roadmap §5.2)', () => {
     )
   })
 })
-const ALL = { pptx: fake, docx: fake, xlsx: fake }
+const ALL = { pptx: fakeReader, docx: fakeReader, xlsx: fakeReader }
 const A2 = (f: string) =>
   `This is a legacy or OpenDocument file (${f}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.`
 it.each([

@@ -7,6 +7,7 @@ import type {
   DetectedFormat,
   ExtractFailure,
   ExtractResult,
+  Metadata,
   OfficeFormat,
 } from '../api/types'
 import { EXTRACTOR_VERSION } from '../api/version'
@@ -23,8 +24,41 @@ import { ResultBuilder, StopReading } from './result'
 /** Reads the document whose main part is `mainPart` into `out`. May throw StopReading once the output is full. */
 export type FormatReader = (pkg: OpcPackage, mainPart: string, out: ResultBuilder) => Promise<void>
 
+/** What a reader gets: the input's bytes, its detection and the call's context. */
+export interface ReadInput {
+  readonly source: ByteSource
+  readonly detection: Detection
+  readonly ctx: Ctx
+}
+
+/** Reads one kind of file: its metadata first, then its content (spec §5.1). */
+export interface DocumentReader {
+  metadata(input: ReadInput): Promise<Metadata>
+  /** May throw StopReading once the output is full. */
+  content(input: ReadInput, out: ResultBuilder): Promise<void>
+}
+
 /** The readers an entry point bundles; a format without one is not read by that entry point. */
-export type Readers = Readonly<Partial<Record<OfficeFormat, FormatReader>>>
+export type Readers = Readonly<Partial<Record<OfficeFormat | ConvertibleFormat, DocumentReader>>>
+
+/** Wraps a reader of an OPC package: the core properties are the metadata, the content starts at the main part. */
+export function opcReader(read: FormatReader): DocumentReader {
+  const need = (input: ReadInput): { pkg: OpcPackage; mainPart: string } => {
+    const { pkg, mainPart } = input.detection
+    if (pkg === undefined || mainPart === undefined)
+      throw new Error(`The ${input.detection.format} detection has no package`)
+    return { pkg, mainPart }
+  }
+  return {
+    async metadata(input) {
+      return readMetadata(need(input).pkg)
+    },
+    async content(input, out) {
+      const { pkg, mainPart } = need(input)
+      await read(pkg, mainPart, out)
+    },
+  }
+}
 
 /** The package entry point a call came through; it words the UNSUPPORTED_FORMAT messages. */
 export type EntryName = 'js-officeparser' | 'js-officeparser/pptx' | 'js-officeparser/docx' | 'js-officeparser/xlsx'
@@ -152,7 +186,11 @@ class Run {
     this.#format = format
     // An encrypted file never goes to the converter (spec §6.1).
     if (detection.encrypted) return this.#fail(format, 'ENCRYPTED', 'The document is password-protected.')
-    if (isOffice(format)) return this.#readOffice(detection, format, this.#ctx)
+    if (isOffice(format)) {
+      const reader = this.#readers[format]
+      if (reader === undefined) return this.#fail(format, 'UNSUPPORTED_FORMAT', this.#unreadable(format))
+      return this.#readWith(reader, source, detection, format, this.#ctx)
+    }
     if (isConvertible(format)) return this.#convert(source, format)
     if (format === 'pdf')
       return this.#fail(
@@ -181,17 +219,20 @@ class Run {
     )
   }
 
-  /** Reads an OOXML file with the reader registered for `format`: metadata first, then the content. */
-  async #readOffice(detection: Detection, format: OfficeFormat, ctx: Ctx): Promise<ExtractResult> {
-    const reader = this.#readers[format]
-    if (reader === undefined) return this.#fail(format, 'UNSUPPORTED_FORMAT', this.#unreadable(format))
-    const { pkg, mainPart } = detection
-    if (pkg === undefined || mainPart === undefined) throw new Error(`The ${format} detection has no package`)
-    const out = new ResultBuilder(format, ctx.opts)
+  /** Reads a file with `reader`: metadata first, then the content. */
+  async #readWith(
+    reader: DocumentReader,
+    source: ByteSource,
+    detection: Detection,
+    format: OfficeFormat,
+    ctx: Ctx,
+  ): Promise<ExtractResult> {
+    const input: ReadInput = { source, detection, ctx }
     // Metadata is read before the content: once the output stops (spec §9) no part is read.
-    const metadata = await readMetadata(pkg)
+    const metadata = await reader.metadata(input)
+    const out = new ResultBuilder(format, ctx.opts)
     try {
-      await reader(pkg, mainPart, out)
+      await reader.content(input, out)
     } catch (err) {
       ctx.scheduler.check()
       // The output budget is full: a normal end.
@@ -252,7 +293,8 @@ class Run {
     }
     // The converted file is untrusted input: the same limits, detection and part policy, with a fresh byte budget.
     const ctx = createCtx(opts)
-    const detection = await detect(await toSource(output, limits.maxInputBytes, opts.signal), ctx, true)
+    const converted = await toSource(output, limits.maxInputBytes, opts.signal)
+    const detection = await detect(converted, ctx, true)
     this.#format = detection.format
     if (detection.format !== to)
       return this.#fail(
@@ -260,7 +302,8 @@ class Run {
         'CONVERSION_FAILED',
         `The converter returned a file that is not ${upper(to)} (detected format: '${detection.format}').`,
       )
-    return this.#readOffice(detection, to, ctx)
+    // `to` has a reader: #convert checked it before calling the converter.
+    return this.#readWith(this.#readers[to] as DocumentReader, converted, detection, to, ctx)
   }
 
   /** Why this entry point does not read a `format` file. */

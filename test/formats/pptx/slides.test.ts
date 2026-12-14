@@ -2,6 +2,7 @@ import { inflateSync } from 'fflate'
 import type { ExtractOptions } from '../../../src/api/types.ts'
 import { ByteBudget } from '../../../src/core/budget.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
+import { opcReader } from '../../../src/core/run.ts'
 import { readPptx } from '../../../src/formats/pptx/read.ts'
 import { type HiddenScope, readSlide, type SlideState } from '../../../src/formats/pptx/slide.ts'
 import { toSource } from '../../../src/io/source.ts'
@@ -669,13 +670,13 @@ describe('the slide list (p:sldIdLst)', () => {
     let before = 0
     try {
       const exact = (c: Uint8Array, n: number) => inflateSync(c, { out: new Uint8Array(n) })
-      await extractWith({ pptx: readPptx }, bytes, { inflateRaw: exact })
+      await extractWith({ pptx: opcReader(readPptx) }, bytes, { inflateRaw: exact })
       const first = charge.mock.calls.findIndex(([part]) => part === 'ppt/presentation.xml')
       for (const [, , delta] of charge.mock.calls.slice(0, first)) before += delta
     } finally {
       charge.mockRestore()
     }
-    const r = await extractWith({ pptx: readPptx }, bytes, {
+    const r = await extractWith({ pptx: opcReader(readPptx) }, bytes, {
       inflateRaw,
       limits: { maxTotalBytes: before + presentation.length },
     })

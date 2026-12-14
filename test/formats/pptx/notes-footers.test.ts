@@ -1,3 +1,4 @@
+import { opcReader } from '../../../src/core/run.ts'
 import { readPptx } from '../../../src/formats/pptx/read.ts'
 import { asSuccess } from '../../helpers/common.ts'
 import { buildPptx, type PptxSpec, REL, shape } from '../../helpers/pptx.ts'
@@ -338,14 +339,14 @@ it('a notes part shared by excluded hidden slides is parsed once', async () => {
   const r = asSuccess(
     await extractWith(
       {
-        pptx: (pkg, mainPart, out) => {
+        pptx: opcReader((pkg, mainPart, out) => {
           const parse = pkg.parse.bind(pkg)
           vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
             parsed.push(part)
             return parse(part, handler)
           })
           return readPptx(pkg, mainPart, out)
-        },
+        }),
       },
       buildPptx(spec),
     ),

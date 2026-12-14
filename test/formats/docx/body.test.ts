@@ -1,4 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { opcReader } from '../../../src/core/run.ts'
 import { readDocx } from '../../../src/formats/docx/read.ts'
 import { asFailure, asSuccess, DOCX_MAIN } from '../../helpers/common.ts'
 import { DOCX_REL, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
@@ -94,7 +95,7 @@ it('reads documents written by other producers (Review Focus 3)', async () => {
     'Target="word/document.xml"',
     'Target="/word/document.xml"',
   )
-  const other = asSuccess(await extractWith({ docx: readDocx }, zip(files)))
+  const other = asSuccess(await extractWith({ docx: opcReader(readDocx) }, zip(files)))
   expect([other.text, other.warnings]).toEqual(['python-docx', []])
   const strict = await read({
     body: w.para('Strict') + w.p('<w:hyperlink r:id="rIdLink"><w:r><w:t>bağ</w:t></w:r></w:hyperlink>'),
@@ -124,14 +125,14 @@ it('reads the document properties', async () => {
 it('a main part with another root element, or not well-formed, is CORRUPT', async () => {
   const files = docxFiles({ body: '' })
   files['word/document.xml'] = '<w:body xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'
-  expect(asFailure(await extractWith({ docx: readDocx }, zip(files))).error).toMatchObject({
+  expect(asFailure(await extractWith({ docx: opcReader(readDocx) }, zip(files))).error).toMatchObject({
     code: 'CORRUPT',
     part: 'word/document.xml',
     message: 'Unexpected root element <w:body>',
   })
   files['word/document.xml'] =
     '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
-  expect(asFailure(await extractWith({ docx: readDocx }, zip(files))).error).toMatchObject({
+  expect(asFailure(await extractWith({ docx: opcReader(readDocx) }, zip(files))).error).toMatchObject({
     code: 'CORRUPT',
     part: 'word/document.xml',
   })
@@ -169,12 +170,12 @@ describe('choices the rules leave open', () => {
       '<w:body>',
       `<w:background w:color="FFFFFF">${w.para('arka plan')}</w:background><w:body>`,
     )
-    expect(asSuccess(await extractWith({ docx: readDocx }, zip(files))).text).toBe('gövde')
+    expect(asSuccess(await extractWith({ docx: opcReader(readDocx) }, zip(files))).text).toBe('gövde')
   })
   it('every error of the main part fails the document with its own code: missing is CORRUPT, too deep LIMIT_EXCEEDED', async () => {
     const files = docxFiles({ body: w.para('x') })
     delete files['word/document.xml']
-    expect(asFailure(await extractWith({ docx: readDocx }, zip(files))).error).toEqual({
+    expect(asFailure(await extractWith({ docx: opcReader(readDocx) }, zip(files))).error).toEqual({
       code: 'CORRUPT',
       message: 'Part not found',
       part: 'word/document.xml',

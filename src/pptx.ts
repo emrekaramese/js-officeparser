@@ -1,5 +1,5 @@
 import type { ExtractOptions, ExtractResult, Input } from './api/types'
-import { type Readers, runExtract, runExtractText } from './core/run'
+import { opcReader, type Readers, runExtract, runExtractText } from './core/run'
 import { readPptx } from './formats/pptx/read'
 
 // The js-officeparser/pptx entry point (spec §6, Alt yollar): extract and extractText for PPTX files only. It shares
@@ -32,7 +32,7 @@ export type {
 } from './api/types'
 
 /** The one format this entry point reads. */
-const READERS: Readers = { pptx: readPptx }
+const READERS: Readers = { pptx: opcReader(readPptx) }
 
 /**
  * Extracts the text, blocks and metadata of a PPTX file (spec §6). A broken, encrypted, unsupported or oversized

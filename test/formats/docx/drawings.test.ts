@@ -1,4 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
+import { opcReader } from '../../../src/core/run.ts'
 import { Numbering } from '../../../src/formats/docx/numbering.ts'
 import { readDocx } from '../../../src/formats/docx/read.ts'
 import { StoryReader } from '../../../src/formats/docx/story.ts'
@@ -467,7 +468,7 @@ it('yields for each diagram relationship, so a timer-based abort fires while 20k
   let lookups = 0 // the main part's relationships looked up once the timer is set: one per diagram read after it
   const result = extractWith(
     {
-      docx: (pkg, mainPart, out) => {
+      docx: opcReader((pkg, mainPart, out) => {
         const parse = pkg.parse.bind(pkg)
         vi.spyOn(pkg, 'parse').mockImplementation((part, handler) => {
           // A timer that fires at the next macrotask, set at the first attempt at the missing part.
@@ -490,7 +491,7 @@ it('yields for each diagram relationship, so a timer-based abort fires while 20k
           scheduler.check()
         })
         return readDocx(pkg, mainPart, out)
-      },
+      }),
     },
     buildDocx({ body: w.para('x'), rels }),
     { signal: controller.signal },
