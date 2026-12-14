@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- XLSB files are read natively by `js-officeparser`: sheets, shared strings, dates from number formats, hidden sheets,
+  rows and columns, merged cells, drawing text and document properties. The result has `format: 'xlsx'`.
+- The `InputFormat` type and the `inputFormat` field of the result: the kind of file that was read, such as `'xlsb'`.
+
+### Changed
+
+- `options.convert` is called first for XLSB too; when it returns `null`, the root entry point reads the file natively.
+  An XLSB file given without `convert` now gives a result at the root instead of `UNSUPPORTED_FORMAT`.
+- `native` on the converter argument is now `true` for XLSB at the root entry point.
+- The XLSB messages of the subpath entry points point to the `js-officeparser` entry point.
+- CLI: `--libreoffice` no longer converts XLSB files; the native reader reads them.
+
 ## 2.3.0
 
 ### Added

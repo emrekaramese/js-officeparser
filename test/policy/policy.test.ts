@@ -16,7 +16,7 @@ it('has a one-line description and the keywords of spec §13', () => {
   expect(pkg.description).toMatch(/^[A-Z][^\n]{30,200}[.]$/)
   expect(pkg.description).not.toMatch(/alpha|[>*`#[\]]/i)
   expect(pkg.description).toBe(
-    'Extracts plain text and structured blocks from Office documents (DOCX, XLSX and PPTX now, legacy formats next) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.',
+    'Extracts plain text and structured blocks from Word, Excel and PowerPoint files (legacy and OpenDocument formats being added) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.',
   )
   expect(pkg.keywords).toEqual([
     'docx',
@@ -36,6 +36,7 @@ it('has a one-line description and the keywords of spec §13', () => {
     'deno',
     'bun',
     'libreoffice',
+    'xlsb',
   ])
 })
 

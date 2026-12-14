@@ -37,7 +37,7 @@ const EXIT_INTERRUPTED = 130
 const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]
        js-officeparser --help | --version
 
-Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
+Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.
 
   --json                   print the whole result as JSON
   --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)
@@ -46,7 +46,7 @@ Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.
   --no-notes               leave out PPTX speaker notes
   --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
   --on-output-limit=error  fail instead of truncating when an output limit is reached
-  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed)
+  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used only for files without a native reader)
   -h, --help               print this help
   --version                print the package version
 

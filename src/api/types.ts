@@ -105,7 +105,9 @@ export interface ExtractOptions {
   onOutputLimit?: 'truncate' | 'error'
   /**
    * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP; js-officeparser/libreoffice
-   * provides one): it turns them into an OOXML file this entry point reads. Without it they give UNSUPPORTED_FORMAT.
+   * provides one): it turns them into an OOXML file this entry point reads. It is called first; when it returns null, the
+   * entry point reads the file natively if it can (`native`; the root entry point reads XLSB), else UNSUPPORTED_FORMAT.
+   * Without it, files the entry point does not read natively give UNSUPPORTED_FORMAT.
    */
   convert?: Converter
   /**
@@ -342,7 +344,8 @@ export interface Limits {
   /** Default 5 000 000: table area in the output (rows × columns, empty cells included). */
   maxCells: number
   /**
-   * Default 512. Also bounds DOCX style chains (`basedOn`), numbering style links (`numStyleLink`) and field nesting.
+   * Default 512. Also bounds DOCX style chains (`basedOn`), numbering style links (`numStyleLink`), field nesting and the nesting of
+   * XLSB (BIFF12) AC blocks; the other BIFF12 begin/end blocks do not nest.
    */
   maxXmlDepth: number
 }

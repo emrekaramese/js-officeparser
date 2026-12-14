@@ -92,12 +92,12 @@ one table of its cells and the text of its drawing; see [Per-sheet text](#per-sh
 
 ## Supported formats
 
-| Format                                  | Status                                                                                                                                                                                                                                                                         |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                                                                    |
-| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                                                                    |
-| PPTX                                    | Supported                                                                                                                                                                                                                                                                      |
-| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter); native reading follows from 2.4.0 (XLSB) to 2.10.0 (RTF). |
+| Format                                  | Status                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                                                                                                                                |
+| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                                                                                                                                |
+| PPTX                                    | Supported                                                                                                                                                                                                                                                                                                                                  |
+| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter); XLSB is read natively by the root entry point; native reading of the others follows from 2.5.0 (XLS) to 2.10.0 (RTF). |
 
 From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
 cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
@@ -118,8 +118,31 @@ From a PPTX file, js-officeparser reads the slides in presentation order, with t
 cells included), SmartArt text and equations (as linear text). It also reads the speaker notes, the slide footers and
 the document properties.
 
+From an XLSB file, the root entry point reads the same things natively: the sheets in tab order, shared strings, dates
+from number formats, hidden sheets, rows and columns, merged cells, drawing text and the document properties. The result
+has `format: 'xlsx'` and `inputFormat: 'xlsb'`.
+
 [Known limitations](#known-limitations) lists what it leaves out. Other formats, such as PDF, resolve to an
 `UNSUPPORTED_FORMAT` error.
+
+### Native reading and the convert hook
+
+| File                               | `js-officeparser`                                            | `js-officeparser/docx`, `/xlsx`, `/pptx`    |
+| ---------------------------------- | ------------------------------------------------------------ | ------------------------------------------- |
+| DOCX, DOCM, DOTX, DOTM             | native                                                       | `/docx`: native                             |
+| XLSX, XLSM, XLTX, XLTM             | native                                                       | `/xlsx`: native                             |
+| XLSB                               | native                                                       | `/xlsx`: through `options.convert`          |
+| PPTX, PPTM, PPSX, PPSM, POTX, POTM | native                                                       | `/pptx`: native                             |
+| XLS                                | through `options.convert`; native reading planned for 2.5.0  | `/xlsx`: through `options.convert`          |
+| DOC                                | through `options.convert`; native reading planned for 2.6.0  | `/docx`: through `options.convert`          |
+| PPT                                | through `options.convert`; native reading planned for 2.7.0  | `/pptx`: through `options.convert`          |
+| ODS                                | through `options.convert`; native reading planned for 2.8.0  | `/xlsx`: through `options.convert`          |
+| ODT, ODP                           | through `options.convert`; native reading planned for 2.9.0  | `/docx`, `/pptx`: through `options.convert` |
+| RTF                                | through `options.convert`; native reading planned for 2.10.0 | `/docx`: through `options.convert`          |
+
+When `options.convert` is given, it is called first for these files. If it returns `null`, the entry point reads the file
+itself when it can; the converter's `native` argument says whether it can. So `libreOffice({ mode: 'fallback' })` never
+sends an XLSB file to LibreOffice at the root entry point.
 
 ## Contents
 
@@ -369,6 +392,8 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   - `'empty'`: nothing was lost, but the document has no text.
   - `'error'`: see [Errors](#errors).
 - **`format`**: the format that was read; on a failed result, the format that was found.
+- **`inputFormat`**: the kind of file that was read, from its content, such as `'xlsb'` for an XLSB file that `format: 'xlsx'`
+  describes; absent for PDF, plain ZIP, CFB, unknown and encrypted files. With a converter it names the original input.
 - **`text`**: the texts of the blocks, joined with a blank line (`'\n\n'`).
 - **`blocks`**: a flat list in document order: in a PPTX file, slide by slide, and on each slide in the order of its
   shape tree (z-order, back to front), which is not always the visual reading order (see
@@ -615,14 +640,14 @@ read it. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Every document problem resolves to a result with `status: 'error'` and an `error.code`:
 
-| `error.code`         | Meaning                                                                                                                                                                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'pdf'`, `'odp'` without a converter, `'pptx'` at `js-officeparser/xlsx`, or `'unknown'`.                                                            |
-| `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                      |
-| `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                              |
-| `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                         |
-| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format, or returned a detached buffer.                                                                                                                                      |
-| `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs. |
+| `error.code`         | Meaning                                                                                                                                                                                                                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'pdf'`, `'odp'` without a converter, `'pptx'` at `js-officeparser/xlsx`, `'xlsb'` at a subpath entry point without a converter (the message says that the `js-officeparser` entry point reads it), or `'unknown'`. |
+| `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                                                                                     |
+| `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                                                                                             |
+| `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                                                                                        |
+| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format, or returned a detached buffer.                                                                                                                                                                                                     |
+| `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs.                                                                |
 
 - The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
   it stays out of JSON and logs.
@@ -756,7 +781,8 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   convertible format can be read this way: DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files.
 - **At most once per call.** It is never called for encrypted files, PDF, plain ZIP, unknown CFB files or unknown
   files.
-- **What it returns.** `null` gives `UNSUPPORTED_FORMAT`. A thrown error, or a file that is not the target format,
+- **What it returns.** `null` gives `UNSUPPORTED_FORMAT`, except for a file the entry point reads natively (XLSB at
+  the root), which is then read without conversion. A thrown error, or a file that is not the target format,
   gives `CONVERSION_FAILED`.
 - **The converted file is untrusted input.** It is detected again and read under the same limits. It must not be
   larger than `maxBytes` (equal to `limits.maxInputBytes`).
@@ -764,7 +790,7 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   success and on failure.
 - **Cancellation.** The `signal` passed to `extract` is passed on to the converter. If it aborts, `extract` rejects with
   `signal.reason` at once, even when the converter ignores the signal; the converter also receives `native`, which is
-  `false` in 2.3.0.
+  `true` for XLSB at the root entry point.
 
 Without `convert`, these files give `UNSUPPORTED_FORMAT` with a message such as: "This is a legacy or OpenDocument file
 (PPT). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice."
@@ -790,13 +816,13 @@ const convert = libreOffice() // finds LibreOffice at the first conversion
 const result = await extract(await readFile('report.doc'), { convert })
 ```
 
-Files that need LibreOffice in 2.3.0:
+Files that need LibreOffice:
 
 | Files                                        | How                                                                                                    |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Word: DOC, DOT, RTF, ODT                     | Through the hook.                                                                                      |
 | Word: OTT                                    | With `convertWithLibreOffice`, as in [the two-step recipe](#reading-other-files-in-two-steps).         |
-| Excel: XLS, XLT, XLSB, ODS                   | Through the hook.                                                                                      |
+| Excel: XLS, XLT, ODS                         | Through the hook.                                                                                      |
 | Excel: OTS                                   | In two steps.                                                                                          |
 | PowerPoint: PPT, PPS, POT, ODP               | Through the hook.                                                                                      |
 | PowerPoint: OTP                              | In two steps.                                                                                          |
@@ -805,7 +831,7 @@ Files that need LibreOffice in 2.3.0:
 | Works, WordPerfect, Word 2.0, BIFF2 to BIFF4 | In two steps.                                                                                          |
 | PowerPoint 95 and earlier                    | LibreOffice does not read them either.                                                                 |
 
-Native reading is planned: XLSB in 2.4.0, XLS 2.5.0, DOC 2.6.0, PPT 2.7.0, ODS 2.8.0, ODT and ODP 2.9.0, RTF 2.10.0.
+Native reading is planned: XLS in 2.5.0, DOC 2.6.0, PPT 2.7.0, ODS 2.8.0, ODT and ODP 2.9.0, RTF 2.10.0.
 
 `libreOffice(options)` checks its options at once and throws a `TypeError` or `RangeError` for a wrong one. All are
 optional:
@@ -831,8 +857,8 @@ optional:
   Other errors, such as a missing `tempDir`, can also reach you.
 - **`'always'` and `'fallback'`.** The hook gets `native`, which says whether the entry point could read the file
   without a converter. For such a file `'fallback'` returns `null` without running LibreOffice; `'always'` converts it,
-  but returns `null` if LibreOffice fails (exit, timeout, no output), and the file is then read natively. In 2.3.0
-  `native` is always `false`, so both modes convert every file.
+  but returns `null` if LibreOffice fails (exit, timeout, no output), and the file is then read natively. XLSB
+  is the file `'fallback'` leaves alone at the root entry point; every other file is converted in both modes.
 - **Cancellation.** Aborting the `signal` of `extract` kills the LibreOffice process tree and removes its temporary
   folder; `extract` rejects with `signal.reason`. LibreOffice runs in its own process group, so a Ctrl-C in the
   terminal does not reach it. To stop conversions when your process stops, abort their signal on SIGINT and SIGTERM, as
@@ -906,7 +932,7 @@ On the command line, [`--libreoffice[=path]`](#cli) does the same.
 
 In this release:
 
-- **DOCX, XLSX and PPTX natively.** Legacy and OpenDocument files are read through the
+- **DOCX, XLSX, XLSB and PPTX natively.** The other legacy and OpenDocument files are read through the
   [LibreOffice converter](#libreoffice-converter) or another [converter](#convert-hook); native reading is planned.
 - **Encrypted files.** Password-protected files, including XLS files that Excel protected with its built-in default
   password, give `ENCRYPTED` and are never passed to the converter; native reading of default-password XLS files is
@@ -938,8 +964,8 @@ In this release:
   `$1,234.50`).
 - **Rich-value cells in Excel files.** A picture in a cell, an `IMAGE()` formula or a linked data type gives the value
   saved in the cell (often `#VALUE!`) and an `UNSUPPORTED_CONTENT` warning with `kind: 'richvalue'`.
-- **No comments, notes or pivot tables in Excel files.** Cell comments and notes are not read (`include.comments` is for
-  Word documents), and neither are pivot table definitions; the values a pivot table shows are cells of its sheet and
+- **No comments, notes or pivot tables in Excel files (XLSX and XLSB).** Cell comments and notes are not read
+  (`include.comments` is for Word documents), and neither are pivot table definitions or their cached text; the values a pivot table shows are cells of its sheet and
   are read as such. Sheet headers and footers are not read either.
 - **No chart text.** The titles, series and categories of charts are not extracted. A chart, and in a workbook a chart
   sheet, gives an `UNSUPPORTED_CONTENT` warning with `kind: 'chart'`, and an OLE object one with `kind: 'ole'`; hidden
@@ -963,19 +989,19 @@ js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no
 js-officeparser --help | --version
 ```
 
-| Option                    | Effect                                                                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-`                       | Read the file from stdin.                                                                                                                        |
-| `--json`                  | Print the whole result as JSON, for a failed extraction too.                                                                                     |
-| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes.                                                                                   |
-| `--comments`              | Word documents: include comments.                                                                                                                |
-| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                                                                                                           |
-| `--no-notes`              | Leave out PPTX speaker notes.                                                                                                                    |
-| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.                                                                                       |
-| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.                                                                                      |
-| `--libreoffice[=path]`    | Convert legacy and OpenDocument files with [LibreOffice](#libreoffice-converter), found automatically or at `path`; needs LibreOffice installed. |
-| `-h`, `--help`            | Print the usage.                                                                                                                                 |
-| `--version`               | Print the package version.                                                                                                                       |
+| Option                    | Effect                                                                                                                                                                                        |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-`                       | Read the file from stdin.                                                                                                                                                                     |
+| `--json`                  | Print the whole result as JSON, for a failed extraction too.                                                                                                                                  |
+| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes.                                                                                                                                |
+| `--comments`              | Word documents: include comments.                                                                                                                                                             |
+| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                                                                                                                                                        |
+| `--no-notes`              | Leave out PPTX speaker notes.                                                                                                                                                                 |
+| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.                                                                                                                                    |
+| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.                                                                                                                                   |
+| `--libreoffice[=path]`    | Convert legacy and OpenDocument files with [LibreOffice](#libreoffice-converter), found automatically or at `path`; needs LibreOffice installed; used only for files without a native reader. |
+| `-h`, `--help`            | Print the usage.                                                                                                                                                                              |
+| `--version`               | Print the package version.                                                                                                                                                                    |
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the
@@ -1005,8 +1031,8 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
   release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
   never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
-- **Planned:** native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0)
-  and RTF (2.10.0).
+- **Planned:** native reading of XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF
+  (2.10.0).
 
 ## Security
 

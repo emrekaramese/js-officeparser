@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
 import { runCli } from '../../src/cli/run.ts'
-import { NATURAL_TARGET } from '../../src/core/run.ts'
+import { NATIVE_PLANNED, NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
 import { resolveLibreOfficeOptions } from '../../src/libreoffice/options.ts'
@@ -126,8 +126,8 @@ describe('README and types: XLSX in 2.2.0', () => {
     expect(formats).toMatch(/^\| PPTX +\| Supported +\|$/m)
     expect(flat(section('Known limitations'))).not.toMatch(/\bXLSX\b[^.]*\bUNSUPPORTED_FORMAT\b/)
     expect(flat(section('Versioning and changelog'))).toContain(
-      '- **Planned:** native reading of XLSB (2.4.0), XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP ' +
-        '(2.9.0) and RTF (2.10.0).',
+      '- **Planned:** native reading of XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and ' +
+        'RTF (2.10.0).',
     )
   })
 
@@ -358,25 +358,13 @@ describe('README: LibreOffice converter', () => {
     ])
       expect(converter, phrase).toContain(phrase)
   })
-  it('lists every format the converter reads in 2.3.0', () => {
-    for (const f of [
-      'DOC',
-      'DOT',
-      'RTF',
-      'ODT',
-      'OTT',
-      'XLS',
-      'XLT',
-      'XLSB',
-      'ODS',
-      'OTS',
-      'PPT',
-      'PPS',
-      'POT',
-      'ODP',
-      'OTP',
-    ])
+  it('lists every format the converter reads for files without a native reader', () => {
+    for (const f of ['DOC', 'DOT', 'RTF', 'ODT', 'OTT', 'XLS', 'XLT', 'ODS', 'OTS', 'PPT', 'PPS', 'POT', 'ODP', 'OTP'])
       expect(converter).toMatch(new RegExp(`\\b${f}\\b`))
+  })
+  it('does not plan the native reading of XLSB any more', () => {
+    expect(README).not.toMatch(/Native reading is planned:[^\n]*\bXLSB\b/)
+    expect(converter).toContain('Files that need LibreOffice:')
   })
   it('documents exactly the options of LibreOfficeOptions', () => {
     const names = [...converter.matchAll(/^\| `(\w+)` +\|/gm)].map((m) => m[1])
@@ -401,4 +389,28 @@ it('the changelog lists the converter and the CLI flag for 2.3.0', () => {
     sections.find((s) => s.startsWith('2.3.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n')) ?? ''
   expect(found).toContain('`js-officeparser/libreoffice`')
   expect(found).toContain('`--libreoffice[=path]`')
+})
+
+describe('2.4.0: XLSB', () => {
+  it('the native/convert table matches NATIVE_PLANNED', () => {
+    const section = README.split(/^### /m).find((s) => s.startsWith('Native reading and the convert hook')) ?? ''
+    expect(section.replace(/ +/g, ' ')).toContain('| XLSB | native | `/xlsx`: through `options.convert` |')
+    for (const [f, v] of Object.entries(NATIVE_PLANNED)) {
+      const row = section
+        .split('\n')
+        .find((l) => l.startsWith('| ') && new RegExp(`\\b${f.toUpperCase()}\\b`).test(l.split('|')[1] ?? ''))
+      expect(row, f).toContain(`native reading planned for ${v}`)
+    }
+  })
+  it('the changelog names the native XLSB reading', () => {
+    const sections = CHANGELOG.split(/^## /m)
+    const found =
+      sections.find((s) => s.startsWith('2.4.0\n')) ?? sections.find((s) => s.startsWith('Unreleased\n')) ?? ''
+    expect(found).toMatch(/^- (?:.|\n {2})*?XLSB(?:.|\n {2})*?natively/m)
+    expect(found).toContain('`inputFormat`')
+    expect(found).toContain('`native`')
+  })
+  it('the README documents inputFormat for XLSB', () => {
+    expect(section('Supported formats')).toContain("inputFormat: 'xlsb'")
+  })
 })

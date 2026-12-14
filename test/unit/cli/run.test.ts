@@ -8,6 +8,7 @@ import { enc, minimalDocx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import { alive, b64, FAKE_SOFFICE, fakeDoc, readPids, scratchDir, waitUntil } from '../../helpers/libreoffice.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
+import { buildXlsb } from '../../helpers/xlsb.ts'
 import { buildXlsx } from '../../helpers/xlsx.ts'
 
 /** The bin's URL here, as src/cli.ts passes import.meta.url; once built it is dist/cli.js, one level below package.json too. */
@@ -128,12 +129,12 @@ it('--on-output-limit with a value other than error names the option and the val
     })
   }
 })
-/** The 2.3.0 usage text (roadmap §7, Plans 2 to 4), line by line. */
-const USAGE_2_3 =
+/** The 2.4.0 usage text (roadmap §7, Plans 2 to 5), line by line. */
+const USAGE_2_4 =
   'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]\n' +
   '       js-officeparser --help | --version\n' +
   '\n' +
-  'Prints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.\n' +
+  'Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.\n' +
   '\n' +
   '  --json                   print the whole result as JSON\n' +
   '  --hidden                 include hidden text, slides and shapes (XLSX: sheets, rows, columns)\n' +
@@ -142,13 +143,13 @@ const USAGE_2_3 =
   '  --no-notes               leave out PPTX speaker notes\n' +
   '  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers\n' +
   '  --on-output-limit=error  fail instead of truncating when an output limit is reached\n' +
-  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed)\n' +
+  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used only for files without a native reader)\n' +
   '  -h, --help               print this help\n' +
   '  --version                print the package version\n' +
   '\n' +
   'Exit codes: 0 success, 1 document error, 2 usage or I/O error.\n'
-it('the usage is the 2.3.0 text', async () => {
-  expect(await usage()).toBe(USAGE_2_3)
+it('the usage is the 2.4.0 text', async () => {
+  expect(await usage()).toBe(USAGE_2_4)
 })
 const book = buildXlsx({
   sheets: [
@@ -171,7 +172,9 @@ it('--hidden adds the hidden sheet and row of an XLSX file', async () => {
   expect(out.stdout).toBe('S\n\na | 1\ng\n\nH\n\nh\n')
 })
 it('the usage names the three formats it reads', async () => {
-  expect(await usage()).toContain('\nPrints the text of a DOCX, XLSX or PPTX file. "-" reads the file from stdin.\n')
+  expect(await usage()).toContain(
+    '\nPrints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.\n',
+  )
   expect(await usage()).not.toMatch(/2\.2\.0/)
 })
 it('--comments adds DOCX comments; --no-footnotes leaves out footnotes and endnotes', async () => {
@@ -591,5 +594,40 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
     const result = JSON.parse(out.stdout)
     expect(result).toMatchObject({ status: 'ok', format: 'pptx', text: 'Merhaba' })
     expect(result.conversion).toBeUndefined()
+  })
+})
+
+it('prints the text of an XLSB file and notes a hidden sheet', async () => {
+  const b = buildXlsb({
+    sheets: [
+      {
+        name: 'Sayfa1',
+        rows: [
+          {
+            r: 1,
+            cells: [
+              { c: 1, t: 'st', v: 'Merhaba' },
+              { c: 2, t: 'rk', v: 42 },
+            ],
+          },
+        ],
+      },
+      { name: 'Gizli', state: 1, rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'x' }] }] },
+    ],
+  })
+  const { out, io: x } = io({ 'a.xlsb': b })
+  expect(await runCli(['a.xlsb'], x)).toBe(0)
+  expect(out.stdout).toBe('Sayfa1\n\nMerhaba | 42\n')
+  expect(out.stderr).toContain('note: 1 hidden sheet skipped; use --hidden\n')
+})
+
+describe.skipIf(process.platform === 'win32')('--libreoffice with XLSB', () => {
+  it('leaves XLSB to the native reader', async () => {
+    const b = buildXlsb({ sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }] }] })
+    const locate = vi.fn(async () => FAKE_SOFFICE) // without locate the CLI exits 2: LibreOffice not found
+    const { out, io: x } = io({ 'a.xlsb': b }, locate)
+    expect(await runCli(['a.xlsb', '--json', '--libreoffice'], x)).toBe(0)
+    const json = JSON.parse(out.stdout)
+    expect([json.inputFormat, json.text, 'conversion' in json]).toEqual(['xlsb', 'S\n\na', false])
   })
 })
