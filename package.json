@@ -131,6 +131,7 @@
     "check:pkg": "publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution",
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
+    "smoke:lockfiles": "node scripts/smoke-lockfiles.mjs",
     "corpus:fetch": "node scripts/corpus-fetch.mjs",
     "corpus:run": "node scripts/corpus-run.mjs",
     "corpus:gate": "node scripts/corpus-gate.mjs",

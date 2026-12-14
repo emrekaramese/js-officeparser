@@ -14,8 +14,8 @@
 //
 // The smoke projects' tools (Jest, TypeScript and their dependencies) run on the developer's machine, beside the
 // dist/ that `pnpm release` publishes. So they are installed exactly as each project's committed package-lock.json
-// lists them, with no install scripts. To update a lockfile, run in test/smoke/<project>, with the date of a week ago:
-//   npm install --package-lock-only --ignore-scripts --before=<YYYY-MM-DD>
+// lists them, with no install scripts. To update the lockfiles with the date of a week ago, or the date given, run
+//   pnpm smoke:lockfiles [--before=YYYY-MM-DD]
 // The committed manifests leave js-officeparser out, so the lockfiles never hold the tarball, which changes with each
 // build.
 import { spawn, spawnSync } from 'node:child_process'
