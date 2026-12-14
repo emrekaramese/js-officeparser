@@ -1,6 +1,7 @@
 import type { Cell } from '../../api/types'
 import type { ResultBuilder } from '../../core/result'
 import type { OpcPackage } from '../../opc/package'
+import { TextBuffer } from '../../text/normalize'
 import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
 import { errorText } from '../sheet/errors'
 import { numberCell } from '../sheet/numfmt'
@@ -68,7 +69,8 @@ export async function readSheet(
  * - shared string (7, 18): the entry at the index; no cell when there is none;
  * - string (6, 17) and a formula's string (8): the XLWideString, with lf (an empty one is no cell, as XLSX's `<v></v>`);
  *   rich string (62): the XLWideString of its RichStr after the flag byte, with lf: its runs and phonetic text are not
- *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed;
+ *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than maxOutputChars + 1 is held
+ *   as XLSX holds it (see #string);
  * - Boolean (4, 15, 10): true when the byte is not 0, written `TRUE` and `FALSE`;
  * - error (3, 14, 11): its text (errorText), as value and as text form;
  * - blank (1, 12): no cell.
@@ -83,6 +85,8 @@ class SheetRecords {
   readonly #sb: SheetBuilder
   readonly #c: SheetContext
   readonly #excludedHidden: boolean
+  /** limits.maxOutputChars: what a string cell's text holds (see #string). */
+  readonly #maxChars: number
   readonly #sheetData: RecordBlock
   /** The 1-based row of the last BrtRowHdr, 0 before the first and past row 1,048,576. */
   #row = 0
@@ -96,11 +100,14 @@ class SheetRecords {
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
+  /** Holds the text of a string cell longer than #maxChars + 1; made at the first one (see #string). */
+  #long: TextBuffer | undefined = undefined
 
   constructor(part: string, sb: SheetBuilder, c: SheetContext, excludedHidden: boolean) {
     this.#sb = sb
     this.#c = c
     this.#excludedHidden = excludedHidden
+    this.#maxChars = c.out.limits.maxOutputChars
     this.#sheetData = new RecordBlock(BRT.BEGIN_SHEET_DATA, BRT.END_SHEET_DATA, part)
   }
 
@@ -163,9 +170,9 @@ class SheetRecords {
       case BRT.CELL_ST:
       case BRT.SHORT_ST:
       case BRT.FMLA_STRING:
-        return this.#text(lf(data.wideString(at).text))
+        return this.#string(data.wideString(at).text)
       case BRT.CELL_RSTRING:
-        return this.#text(lf(data.wideString(at + 1).text))
+        return this.#string(data.wideString(at + 1).text)
       case BRT.CELL_BOOL:
       case BRT.SHORT_BOOL:
       case BRT.FMLA_BOOL: {
@@ -194,6 +201,21 @@ class SheetRecords {
     this.#value = cell.value
     this.#display = cell.display
     return true
+  }
+
+  /**
+   * Sets #value and #display to the text of a string cell whose XLWideString is `raw`, as Plan 3's CellText gives an
+   * XLSX cell's: lf of `raw` when `raw` is at most #maxChars + 1 code units long, so a text that fits the output keeps
+   * every character for `rows`; past that, lf of `raw` held in a TextBuffer of #maxChars (kind 'cell'), which keeps
+   * runs of blanks as one space and stops where no output can show the text, so the same workbook gives the same text
+   * in both formats.
+   */
+  #string(raw: string): true {
+    const maxChars = this.#maxChars
+    if (raw.length <= maxChars + 1) return this.#text(lf(raw))
+    this.#long ??= new TextBuffer(maxChars, 'cell')
+    this.#long.append(lf(raw))
+    return this.#text(this.#long.take())
   }
 
   /** Sets #value and #display to `text`. */
