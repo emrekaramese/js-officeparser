@@ -1,5 +1,5 @@
 import type { WarningKind } from '../../api/types'
-import { readSecondary } from '../../core/part-policy'
+import { claim, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import { detach } from '../../core/strings'
 import type { OpcPackage } from '../../opc/package'
@@ -65,6 +65,27 @@ type Item =
   | { readonly type: 'smartArt'; readonly relId: string; readonly scope: Scope | undefined; readonly excluded: boolean }
   /** `count` frames of a content that is not extracted. */
   | { readonly type: 'warn'; readonly kind: WarningKind; count: number }
+
+/**
+ * Reads the drawing of the worksheet part `sheetPart`, whose drawing element names the relationship `relId` (XLSX's
+ * `x:drawing@r:id`, XLSB's BrtDrawing), after the sheet's end() (XLSX-12): its blocks follow the table (see
+ * readDrawing). Both SheetLoops call it, readXlsx's and readXlsb's, so that the two formats read a sheet's drawing alike.
+ * Nothing is read without a `relId`. The relationship is looked up in the sheet's rels part (readRelsOrSkip: one that
+ * cannot be read is PART_SKIPPED, the table stays; none is found once the output has stopped) and followed only when
+ * it is internal and of kind `drawing`; otherwise the sheet has no drawing, without a warning. A drawing part read
+ * before is not read again (claim): an excluded hidden sheet's read (`ctx.sheetHidden` without include.hidden) is a
+ * probe (`ctx.probed`), which keeps later probes, not a later read into the output (`ctx.seen`), from reading it.
+ * Rejects like readDrawing.
+ */
+export async function readSheetDrawing(sheetPart: string, relId: string | undefined, ctx: DrawingCtx): Promise<void> {
+  if (relId === undefined) return
+  const { pkg, out, seen, probed } = ctx
+  const rel = (await readRelsOrSkip(pkg, out, sheetPart)).get(relId)
+  if (rel?.kind !== 'drawing') return
+  const excluded = ctx.sheetHidden && !out.includeHidden
+  if (!claim(pkg, rel.target, seen, excluded ? probed : undefined)) return
+  await readDrawing(rel.target, ctx)
+}
 
 /**
  * Reads the drawing part `part` of the sheet `ctx.sb` (XLSX-12): the parse collects the drawing's items and adds
