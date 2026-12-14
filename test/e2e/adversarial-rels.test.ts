@@ -4,7 +4,7 @@
 import type { ExtractOptions, ExtractSuccess } from '../../src/api/types.ts'
 import { extract } from '../../src/index.ts'
 import { resolveTarget } from '../../src/opc/part-name.ts'
-import { asSuccess } from '../helpers/common.ts'
+import { asFailure, asSuccess } from '../helpers/common.ts'
 import { buildDocx, DOCX_REL, w } from '../helpers/docx.ts'
 import { buildPptx, dataModelXml, REL, relsXml, shape, smartArtDeck } from '../helpers/pptx.ts'
 import { brt, buildXlsb, join, rec } from '../helpers/xlsb.ts'
@@ -24,6 +24,8 @@ const DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
 const N = 2000
 /** A target of 900 characters of `a/../` before `tail`: it resolves to what `tail` alone does. */
 const dotted = (tail: string) => `${'a/../'.repeat(180)}${tail}`
+/** The same of 10,000 characters, past the bound on a part name: 2.4.0 resolved it, at every reference. */
+const huge = (tail: string) => `${'a/../'.repeat(2000)}${tail}`
 /** How often `target`, as written, was resolved. */
 const resolutions = (target: string) => vi.mocked(resolveTarget).mock.calls.filter(([, t]) => t === target).length
 const read = async (bytes: Uint8Array, opts?: ExtractOptions): Promise<ExtractSuccess> =>
@@ -220,5 +222,160 @@ describe('many references to one relationship: its target is resolved twice at m
     const r = await read(xlsxDrawing(target))
     expect([r.status, r.text, r.warnings]).toEqual(['ok', 'S\n\nx\n\nKutu', []])
     expect(resolutions(target)).toBe(1)
+  })
+})
+
+describe('a target past the bound is never resolved: it leads to a part that is not found', () => {
+  /** The warnings of `r`, the hash at the end of a stand-in's name left out. */
+  const skipped = (r: ExtractSuccess) =>
+    r.warnings.map((w) => [w.code, w.part?.replace(/:[0-9a-z]+:[0-9a-z]+$/, ''), w.message])
+  const NOT_FOUND = 'The part could not be read and was skipped: Part not found'
+
+  it(`XLSX: ${N} sheets`, async () => {
+    const target = huge('worksheets/sheet1.xml')
+    const r = await read(xlsxSheets(target))
+    expect([r.status, r.text, skipped(r)]).toEqual(['partial', '', [['PART_SKIPPED', 'xl/a/..…10021', NOT_FOUND]]])
+    expect(resolutions(target)).toBe(0)
+  })
+  it(`XLSB: ${N} sheets`, async () => {
+    const target = huge('worksheets/sheet1.bin')
+    const r = await read(xlsbSheets(target))
+    expect([r.status, r.text, skipped(r)]).toEqual(['partial', '', [['PART_SKIPPED', 'xl/a/..…10021', NOT_FOUND]]])
+    expect(resolutions(target)).toBe(0)
+  })
+  it(`PPTX: ${N} slide ids`, async () => {
+    const target = huge('slides/slide1.xml')
+    const r = await read(pptxSlides(target))
+    expect([r.status, r.text, skipped(r)]).toEqual(['partial', '', [['PART_SKIPPED', 'ppt/a/..…10017', NOT_FOUND]]])
+    expect(resolutions(target)).toBe(0)
+  })
+  it('DOCX: a header, a footer and a footnotes part', async () => {
+    const [header, footer, notes] = [huge('header1.xml'), huge('footer1.xml'), huge('footnotes.xml')]
+    const refs = '<w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>'
+    const r = await read(
+      buildDocx({
+        body: w.p(w.r('x'), `<w:sectPr>${refs}</w:sectPr>`),
+        rels: [
+          { id: 'rIdH', type: DOCX_REL.header, target: header },
+          { id: 'rIdF', type: DOCX_REL.footer, target: footer },
+          { id: 'rIdN', type: DOCX_REL.footnotes, target: notes },
+        ],
+        parts: {
+          'word/header1.xml': storyXml('hdr', 'Üst'),
+          'word/footer1.xml': storyXml('ftr', 'Alt'),
+          'word/footnotes.xml': `<w:footnotes xmlns:w="${WML}"><w:footnote w:id="1">${w.para('Dipnot')}</w:footnote></w:footnotes>`,
+        },
+      }),
+    )
+    // The footnotes part, then the header, then the footer: the order they are read in.
+    expect([r.status, r.text, skipped(r)]).toEqual([
+      'partial',
+      'x',
+      [
+        ['PART_SKIPPED', 'word/a/..…10013', NOT_FOUND],
+        ['PART_SKIPPED', 'word/a/..…10011', NOT_FOUND],
+        ['PART_SKIPPED', 'word/a/..…10011', NOT_FOUND],
+      ],
+    ])
+    expect([resolutions(header), resolutions(footer), resolutions(notes)]).toEqual([0, 0, 0])
+  })
+  it(`PPTX: ${N} SmartArt frames`, async () => {
+    const target = huge('../diagrams/data1.xml')
+    const r = await read(pptxFrames(target))
+    expect([r.status, r.text, skipped(r)]).toEqual([
+      'partial',
+      'T',
+      [['PART_SKIPPED', 'ppt/slides/a/..…10021', NOT_FOUND]],
+    ])
+    expect(resolutions(target)).toBe(0)
+  })
+  it(`DOCX: ${N} SmartArt frames`, async () => {
+    const target = huge('diagrams/data1.xml')
+    const r = await read(docxFrames(target))
+    expect([r.status, r.text, skipped(r)]).toEqual(['partial', 'a', [['PART_SKIPPED', 'word/a/..…10018', NOT_FOUND]]])
+    expect(resolutions(target)).toBe(0)
+  })
+  it(`XLSX: ${N} SmartArt frames of a sheet drawing`, async () => {
+    const target = huge('../diagrams/data1.xml')
+    const r = await read(xlsxFrames(target))
+    expect([r.status, r.text, skipped(r)]).toEqual([
+      'partial',
+      'S\n\nx',
+      [['PART_SKIPPED', 'xl/drawings/a/..…10021', NOT_FOUND]],
+    ])
+    expect(resolutions(target)).toBe(0)
+  })
+  it('XLSX: the drawing relationship of a worksheet (the table stays)', async () => {
+    const target = huge('../drawings/drawing1.xml')
+    const r = await read(xlsxDrawing(target))
+    expect([r.status, r.text, skipped(r)]).toEqual([
+      'partial',
+      'S\n\nx',
+      [['PART_SKIPPED', 'xl/worksheets/a/..…10024', NOT_FOUND]],
+    ])
+    expect(resolutions(target)).toBe(0)
+  })
+  it('XLSX: a shared strings target fails the workbook as a missing main part does, never as empty cells', async () => {
+    const f = asFailure(
+      await extract(
+        xlsxOf(sheetXml('S', 'rIdS1'), [
+          { id: 'rIdS1', type: `${R}/worksheet`, target: 'worksheets/sheet1.xml' },
+          { ...STRINGS, target: huge('sharedStrings.xml') },
+        ]),
+      ),
+    )
+    expect([f.error.code, f.error.message, f.error.part?.replace(/:[0-9a-z]+:[0-9a-z]+$/, '')]).toEqual([
+      'CORRUPT',
+      'Part not found',
+      'xl/a/..…10017',
+    ])
+  })
+  it('XLSX: a package relationship does not hide the workbook, which its content type still names', async () => {
+    const packageRels = relsXml([{ id: 'rId1', type: `${R}/officeDocument`, target: huge('xl/workbook.xml') }])
+    const r = await read(
+      xlsxOf(
+        sheetXml('S', 'rIdS1'),
+        [{ id: 'rIdS1', type: `${R}/worksheet`, target: 'worksheets/sheet1.xml' }, STRINGS],
+        packageRels,
+      ),
+    )
+    expect([r.status, r.text, r.warnings]).toEqual(['ok', 'S\n\nx', []])
+  })
+})
+
+describe('a part whose own name is past the bound: its relationships are not read', () => {
+  const MESSAGE = 'The name of the part is longer than 1,024 characters: its relationships are not read'
+
+  it('PPTX: the slide is read, its notes are not: one warning names its rels part', async () => {
+    const long = 's'.repeat(1010)
+    const slide = `<p:sld xmlns:p="${PML}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Uzun adlı slayt</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+    const r = await read(
+      buildPptx({
+        slides: [{ shapes: shape.title('A'), presRel: { target: `slides/${long}.xml` }, notes: shape.body(['Not']) }],
+        extra: {
+          [`ppt/slides/${long}.xml`]: slide,
+          [`ppt/slides/_rels/${long}.xml.rels`]: relsXml([
+            { id: 'rId1', type: REL.notesSlide, target: '../notesSlides/notesSlide1.xml' },
+          ]),
+        },
+      }),
+    )
+    expect([r.status, r.text]).toEqual(['partial', 'Uzun adlı slayt'])
+    expect(r.warnings).toEqual([
+      {
+        code: 'PART_SKIPPED',
+        message: `The part could not be read and was skipped: ${MESSAGE}`,
+        part: `${`ppt/slides/_rels/${long}.xml.rels`.slice(0, 1024)}…`,
+      },
+    ])
+  })
+  it('XLSX: a workbook stored under such a name fails as CORRUPT, naming its rels part', async () => {
+    const folder = `xl/${'d'.repeat(1024)}`
+    const f = asFailure(
+      await extract(
+        buildXlsx({ sheets: [{ name: 'S', rows: [['x']] }], paths: { workbook: `${folder}/workbook.xml` } }),
+      ),
+    )
+    expect(f.error).toMatchObject({ code: 'CORRUPT', part: `${folder}/_rels/workbook.xml.rels`, message: MESSAGE })
   })
 })

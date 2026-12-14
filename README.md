@@ -546,7 +546,9 @@ const result = await extract(file, { limits: unlimited })
 
 What remains is the memory of the machine, the runtime's own limits (such as the longest string it allows) and a few
 fixed checks no real document reaches: an XML element with more than 4,096 attributes, for example, makes its part
-count as corrupt (Office writes a few dozen at most).
+count as corrupt (Office writes a few dozen at most). In the same way, a relationship whose target is longer than
+1,024 characters leads to a part that is not found, and the relationships of a part whose own name is longer than that
+are not read (the part names Office writes have a few dozen characters).
 
 For untrusted files, pass lower limits and a time limit:
 

@@ -240,3 +240,31 @@ it('a workbook that names 1,500 missing sheet parts gives a bounded result (spec
     'More parts could not be read and were skipped; only the first 1,000 are named',
   ])
 })
+
+it('a relationship target of 1M characters named by 2,000 sheets costs no more time than a short one (CEK-1)', async () => {
+  // 2.4.0 resolved the target again for each sheet, some 20 ms for each megabyte of it: 40 seconds here.
+  const sheets = Array.from({ length: 2000 }, (_, i) => `<sheet name="S${i}" sheetId="${i + 1}" r:id="rIdS1"/>`)
+  const workbook = `<workbook xmlns="${NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.join('')}</sheets></workbook>`
+  const rels = (target: string) =>
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdS1" ' +
+    `Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${target}"/></Relationships>`
+  const book = (target: string) =>
+    buildXlsx({
+      sheets: [{ name: 'S', rows: [[1]] }],
+      styles: null,
+      extra: { 'xl/workbook.xml': workbook, 'xl/_rels/workbook.xml.rels': rels(target) },
+    })
+  const timed = async (bytes: Uint8Array) => {
+    const started = performance.now()
+    const r = asSuccess(await extract(bytes))
+    return { r, ms: performance.now() - started }
+  }
+  // The baseline names a part that is not found, as the long target does once it is past the bound.
+  const short = book('worksheets/missing.xml')
+  const long = book(`${'a/../'.repeat(200_000)}worksheets/sheet1.xml`)
+  await timed(short) // compiles the path first
+  const baseline = await timed(short)
+  const probe = await timed(long)
+  expect([probe.r.status, probe.r.warnings.map((w) => w.code)]).toEqual(['partial', ['PART_SKIPPED']])
+  expect(probe.ms).toBeLessThan(5 * baseline.ms + 500)
+})

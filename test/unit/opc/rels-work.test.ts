@@ -1,6 +1,10 @@
 // What following a relationship costs (CEK-1; roadmap v2 §6.9): a target is resolved twice at most, however often it
 // is asked for, and what is kept of the resolved targets stays within about twice the text of the relationships.
+import { DocError } from '../../../src/api/errors.ts'
+import { isSkippable } from '../../../src/core/part-policy.ts'
+import { hash } from '../../../src/core/strings.ts'
 import { openPackage } from '../../../src/opc/package.ts'
+import { MAX_PART_NAME_CHARS } from '../../../src/opc/part-name.ts'
 import { zipOf } from '../../helpers/pptx.ts'
 
 const RELS = (...rels: string[]) =>
@@ -63,4 +67,68 @@ it('keeps resolved targets only within about twice the text of the relationships
   // The text is 2,000 Ids and targets, 25,780 characters: twice that and 4,096 more are 55,656, which hold the first 55
   // names (ten of 1,001 characters, then 45 of 1,002). The other 1,945 are resolved again.
   expect(has).toHaveBeenCalledTimes(2000 - 55)
+})
+
+it('the bound on a part name is 1,024 characters', () => {
+  expect(MAX_PART_NAME_CHARS).toBe(1024)
+})
+
+it('keeps a Target longer than the bound as a stand-in that names no part and costs no more than a short one', async () => {
+  const long = `${'a/../'.repeat(400_000)}slides/slide1.xml`
+  const atBound = 'x'.repeat(MAX_PART_NAME_CHARS)
+  const pkg = await openPackage(
+    ...(await zipOf({
+      'ppt/_rels/presentation.xml.rels': RELS(
+        REL('rId1', 'slide', long),
+        REL('rId2', 'slide', atBound),
+        REL('rId3', 'slide', `${atBound}x`),
+        REL('rId4', 'slide', `${'y'.repeat(5000)}a`),
+        REL('rId5', 'slide', `${'y'.repeat(5000)}b`),
+      ),
+      'ppt/slides/slide1.xml': '<a/>',
+    })),
+  )
+  const rels = await pkg.rels('ppt/presentation.xml')
+  // Its first 1,024 characters ('a/../' 204 times, then 'a/..'), '…', its length and the hash of all of it.
+  expect(rels.targetAt(0)).toBe(`ppt/a/..…${long.length}:${hash(long)}`)
+  expect(pkg.has(rels.targetAt(0))).toBe(false)
+  // At the bound a target is kept as written; one character more makes it a stand-in.
+  expect(rels.targetAt(1)).toBe(`ppt/${atBound}`)
+  expect(rels.targetAt(2)).toBe(`ppt/${atBound}…1025:${hash(`${atBound}x`)}`)
+  // Long targets that differ anywhere stay different names, alike up to the bound.
+  const [a, b] = [rels.targetAt(3), rels.targetAt(4)]
+  expect(a).not.toBe(b)
+  expect(a.slice(0, 'ppt/'.length + MAX_PART_NAME_CHARS + 1)).toBe(`ppt/${'y'.repeat(MAX_PART_NAME_CHARS)}…`)
+  expect(b.slice(0, 'ppt/'.length + MAX_PART_NAME_CHARS + 1)).toBe(a.slice(0, 'ppt/'.length + MAX_PART_NAME_CHARS + 1))
+  for (let i = 0; i < rels.length; i++) expect(rels.targetAt(i).length).toBeLessThan(MAX_PART_NAME_CHARS + 64)
+})
+
+it('does not read the relationships of a part whose name is longer than the bound', async () => {
+  const folder = `ppt/${'d'.repeat(MAX_PART_NAME_CHARS)}`
+  const relsPart = `${folder}/_rels/s.xml.rels`
+  const pkg = await openPackage(
+    ...(await zipOf({ [relsPart]: RELS(REL('rId1', 'notesSlide', 'n.xml')), [`${folder}/s.xml`]: '<a/>' })),
+  )
+  const spent = pkg.ctx.bytes.totalBytes
+  const err = await pkg.rels(`${folder}/s.xml`).catch((e: unknown) => e)
+  expect(err).toBeInstanceOf(DocError)
+  expect(err).toMatchObject({
+    code: 'CORRUPT',
+    part: relsPart,
+    message: 'The name of the part is longer than 1,024 characters: its relationships are not read',
+  })
+  expect(isSkippable(err)).toBe(true)
+  // The rels part was not inflated, and the failed read is kept like any other.
+  expect(pkg.ctx.bytes.totalBytes).toBe(spent)
+  await expect(pkg.rels(`${folder}/s.xml`)).rejects.toBe(err)
+})
+
+it('reads the relationships of a part whose name is exactly at the bound', async () => {
+  const name = `ppt/${'d'.repeat(MAX_PART_NAME_CHARS - 'ppt//s.xml'.length)}/s.xml`
+  expect(name.length).toBe(MAX_PART_NAME_CHARS)
+  const relsPart = name.replace('/s.xml', '/_rels/s.xml.rels')
+  const pkg = await openPackage(
+    ...(await zipOf({ [relsPart]: RELS(REL('rId1', 'notesSlide', 'n.xml')), [name]: '<a/>' })),
+  )
+  expect((await pkg.rels(name)).get('rId1')?.target).toBe(name.replace('/s.xml', '/n.xml'))
 })

@@ -5,7 +5,7 @@ import { NS } from '../xml/namespaces'
 import { parseXml, type XmlAttrs, type XmlHandler, type XmlName } from '../xml/parse'
 import { normalizeZipName, type ZipArchive, type ZipEntry } from '../zip/archive'
 import { inflateEntry } from '../zip/inflate'
-import { partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from './part-name'
+import { MAX_PART_NAME_CHARS, partKey, relsPartFor, resolveTarget, resolveTargetUndecoded } from './part-name'
 import { Rels, RelsReader } from './rels'
 
 /**
@@ -30,7 +30,8 @@ export interface OpcPackage {
    * The relationships of `sourcePart` ('' for the package), in document order (see Rels); read once and cached, a
    * failed read too, so a rels part is never read twice. Resolves to Rels.EMPTY when the part has no rels part, which
    * is not cached: nothing is read. Rejects with the DocError of a rels part that cannot be read (CORRUPT with the rels
-   * part's name for malformed XML) and passes on limits, structural ZIP errors and aborts.
+   * part's name for malformed XML, and for a source part whose name is longer than MAX_PART_NAME_CHARS, whose rels part
+   * is not read) and passes on limits, structural ZIP errors and aborts.
    */
   rels(sourcePart: string): Promise<Rels>
   /**
@@ -100,10 +101,18 @@ class Package implements OpcPackage {
   }
 
   private async readRels(sourcePart: string, entry: ZipEntry): Promise<Rels> {
-    const reader = new RelsReader()
-    await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
     // Targets are resolved against the source part's stored name, so they do not depend on the spelling asked first.
     const source = this.zip.get(sourcePart)?.name ?? normalizeZipName(sourcePart)
+    // Each target is resolved against that name: one longer than a part name may be would make every one of them cost
+    // its length (spec §9). The message writes MAX_PART_NAME_CHARS as "1,024" (keep the two in step).
+    if (source.length > MAX_PART_NAME_CHARS)
+      throw new DocError(
+        'CORRUPT',
+        'The name of the part is longer than 1,024 characters: its relationships are not read',
+        { part: entry.name },
+      )
+    const reader = new RelsReader()
+    await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
     return reader.rels(source, this.hasPart, () => this.ctx.scheduler.tick())
   }
 }

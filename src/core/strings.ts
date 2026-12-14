@@ -81,3 +81,20 @@ export class StringJoiner {
     return batches.join('')
   }
 }
+
+/**
+ * A 64-bit hash of the UTF-16 code units of `s`, in base 36: a flat one-byte string of at most 15 characters. It tells
+ * long names apart by a short key of their own (ResultBuilder.skipPart, the stand-in of a long relationship target).
+ */
+export function hash(s: string): string {
+  // Two 32-bit lanes: FNV-1a, and a multiply-xorshift hash of other constants.
+  let h = 0x811c9dc5
+  let g = 0x9e3779b9
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h = Math.imul(h ^ c, 0x01000193)
+    g = Math.imul(g ^ c, 0x5bd1e995)
+    g ^= g >>> 15
+  }
+  return `${(h >>> 0).toString(36)}:${(g >>> 0).toString(36)}`
+}

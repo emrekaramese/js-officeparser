@@ -23,7 +23,7 @@ import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
 import { hasText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
-import { detach } from './strings'
+import { detach, hash } from './strings'
 
 // The output of one extraction (spec §7, §8.1, §9). Readers add every block as soon as they produce it, so the
 // output budget stops reading at once and memory stays bounded by the output limits. The one sanctioned exception is
@@ -792,20 +792,6 @@ export function capElement(s: string): string {
 }
 
 const capPath = (path: readonly string[]): string[] => path.map(capElement)
-
-/** A 64-bit hash of the UTF-16 code units of `s`, in base 36: a flat one-byte string of at most 15 characters. */
-function hash(s: string): string {
-  // Two 32-bit lanes: FNV-1a, and a multiply-xorshift hash of other constants.
-  let h = 0x811c9dc5
-  let g = 0x9e3779b9
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    h = Math.imul(h ^ c, 0x01000193)
-    g = Math.imul(g ^ c, 0x5bd1e995)
-    g ^= g >>> 15
-  }
-  return `${(h >>> 0).toString(36)}:${(g >>> 0).toString(36)}`
-}
 
 /** A fresh block with the fixed keys of its kind. */
 function textBlock(block: TextBlock, text: string): TextBlock {

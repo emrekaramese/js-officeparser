@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- Reading time no longer grows with the number of references to a relationship times the length of its target. A
+  workbook whose sheets all name one relationship (XLSX and XLSB), or a slide or sheet drawing whose SmartArt frames
+  do, had that target resolved again for each of them, so a file of a few kilobytes could keep the reader busy for
+  minutes. A target that is named again is now kept, and two fixed checks bound what following a relationship costs:
+  a relationship whose target is longer than 1,024 characters leads to a part that is not found (a `PART_SKIPPED`
+  warning, or `CORRUPT` for a part the document cannot be read without), and the relationships of a part whose own
+  name is longer than 1,024 characters are not read (`PART_SKIPPED` for its rels part, `CORRUPT` for the main part).
+  The result is unchanged for every file without such names; Office and LibreOffice write none.
+
 ## 2.4.0
 
 ### Added

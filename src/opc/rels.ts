@@ -1,8 +1,8 @@
 import { Int32List } from '../core/int32-list'
-import { detach, StringJoiner } from '../core/strings'
+import { detach, hash, StringJoiner } from '../core/strings'
 import { NS } from '../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../xml/parse'
-import { resolveTarget, resolveTargetUndecoded } from './part-name'
+import { MAX_PART_NAME_CHARS, resolveTarget, resolveTargetUndecoded } from './part-name'
 
 /**
  * The relationship kinds the readers follow (the last path segment of the type URI, see relKind), in both spellings
@@ -225,6 +225,18 @@ export class Rels {
  */
 const KEPT_SLACK = 4096
 
+/**
+ * What a Rels keeps of a followed target longer than MAX_PART_NAME_CHARS: its first MAX_PART_NAME_CHARS characters,
+ * '…', then its length and a hash of all of it, so two long targets that differ anywhere stay different (as
+ * ResultBuilder.skipPart tells long names apart). Only an archive crafted to hold an entry of that very name has such
+ * a part: the relationship leads to a part that is not found, and what is held and done for it does not grow with
+ * what the document writes (spec §5.2, §9).
+ */
+function standIn(target: string): string {
+  // A copy: the slice would keep the whole attribute value alive.
+  return detach(`${target.slice(0, MAX_PART_NAME_CHARS)}…${target.length}:${hash(target)}`)
+}
+
 /** Where the Id of the relationship at `index` of `entries` (see Rels) starts in the text: where the one before ends. */
 function idStart(entries: Int32Array, index: number): number {
   return index === 0 ? 0 : (entries[3 * index - 2] as number)
@@ -315,7 +327,8 @@ function merge(
 
 /**
  * Collects the relationships of a rels part in document order (see Rels). A Relationship without a Type or a Target
- * is left out; a missing Id reads as ''.
+ * is left out; a missing Id reads as ''. A followed target longer than MAX_PART_NAME_CHARS is kept as its stand-in
+ * (see standIn).
  */
 export class RelsReader implements XmlHandler {
   readonly #text = new StringJoiner()
@@ -331,7 +344,7 @@ export class RelsReader implements XmlHandler {
     const text = this.#text
     text.append(attrs.get('Id') ?? '')
     this.#entries.push(text.length)
-    if (code !== 0) text.append(target)
+    if (code !== 0) text.append(target.length > MAX_PART_NAME_CHARS ? standIn(target) : target)
     this.#entries.push(text.length)
     this.#entries.push(code)
   }
