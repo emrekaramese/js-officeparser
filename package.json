@@ -127,6 +127,7 @@
     "test": "vitest run",
     "test:fuzz": "vitest run test/fuzz",
     "test:oracle": "JS_OFFICEPARSER_ORACLE=1 vitest run test/oracle",
+    "test:dist": "node scripts/dist-e2e.mjs",
     "check:pkg": "publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution",
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
