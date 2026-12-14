@@ -1,0 +1,357 @@
+{
+ "document/ExternalEntityInText.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/bug53475-password-is-pass.docx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "document/bug53475-password-is-solrcell.docx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "document/clusterfuzz-testcase-minimized-POIFuzzer-6709287337197568.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-4791943399604224.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-4959857092198400.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-4961551840247808.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-5166796835258368.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-5313273089884160.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-5564805011079168.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-5569740188549120.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-6061520554164224.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-6120975439364096.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/clusterfuzz-testcase-minimized-POIXWPFFuzzer-6442791109263360.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/cpansearch.perl.org_src_tobyink_acme-rundoc-0.001_word-lib_hello_world.docm": {
+  "outcome": "error:UNSUPPORTED_FORMAT",
+  "class": "finding",
+  "id": "KOR-1",
+  "plan": "15b",
+  "reason": "LibreOffice reads 22 words from it."
+ },
+ "document/crash-517626e815e0afa9decd0ebb6d1dee63fb9907dd.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "document/deep-table-cell.docx": {
+  "outcome": "error:LIMIT_EXCEEDED",
+  "class": "finding",
+  "id": "KOR-2",
+  "plan": "15b",
+  "reason": "LibreOffice reads 15000 words from it."
+ },
+ "document/truncated62886.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "integration/stress005.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-3",
+  "plan": "15b",
+  "reason": "LibreOffice reads 1727 words from it."
+ },
+ "integration/stress009.docx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-4",
+  "plan": "15b",
+  "reason": "LibreOffice reads 208 words from it."
+ },
+ "integration/stress025.docx": {
+  "outcome": "error:UNSUPPORTED_FORMAT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "openxml4j/invalid.xlsx": {
+  "outcome": "error:UNSUPPORTED_FORMAT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "poifs/60320-protected.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "poifs/extenxls_pwd123.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "poifs/protect.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "poifs/protected_agile.docx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "poifs/protected_sha512.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "slideshow/Divino_Revelado.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/au.asn.aes.www_conferences_2011_presentations_Fri_20Room4Level4_20930_20Maloney.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-5",
+  "plan": "15b",
+  "reason": "LibreOffice reads 2775 words from it."
+ },
+ "slideshow/bug62513.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-6",
+  "plan": "15b",
+  "reason": "LibreOffice reads 590 words from it."
+ },
+ "slideshow/ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-7",
+  "plan": "15b",
+  "reason": "LibreOffice reads 1692 words from it."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIFuzzer-5205835528404992.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-4838644450394112.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-4986044400861184.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-5463285576892416.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-5471515212382208.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-5611274456596480.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-6071540680032256.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-6254434927378432.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-6372932378820608.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "slideshow/clusterfuzz-testcase-minimized-POIXSLFFuzzer-6435650376957952.pptx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/54764-2.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-8",
+  "plan": "15b",
+  "reason": "LibreOffice reads 3 words from it."
+ },
+ "spreadsheet/54764.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-9",
+  "plan": "15b",
+  "reason": "LibreOffice reads 3 words from it."
+ },
+ "spreadsheet/58616.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "spreadsheet/Simple.xlsb": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (ok)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-4828727001088000.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5089447305609216.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5185049589579776.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6123461607817216.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6419366255919104.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6448258963341312.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5025401116950528.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5542865479270400.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5636439151607808.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6504225896792064.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6594557414080512.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/crash-274d6342e4842d61be0fb48eaadad6208ae767ae.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/crash-9bf3cd4bd6f50a8a9339d363c2c7af14b536865c.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "spreadsheet/deep-data.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/duplicate-filename-case-insensitive.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "finding",
+  "id": "KOR-10",
+  "plan": "15b",
+  "reason": "LibreOffice reads 2 words from it."
+ },
+ "spreadsheet/duplicate-filename.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (failed)."
+ },
+ "spreadsheet/poc-xmlbomb-empty.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (ok)."
+ },
+ "spreadsheet/poc-xmlbomb.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (ok)."
+ },
+ "spreadsheet/protected_passtika.xlsb": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "spreadsheet/protected_passtika.xlsx": {
+  "outcome": "error:ENCRYPTED",
+  "class": "encrypted",
+  "reason": "The file is encrypted; no reader decrypts it."
+ },
+ "spreadsheet/sample-beta.xlsx": {
+  "outcome": "error:CORRUPT",
+  "class": "broken",
+  "reason": "LibreOffice gives no text for it either (ok)."
+ }
+}
