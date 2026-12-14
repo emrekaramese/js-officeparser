@@ -137,3 +137,12 @@ it('rejects with signal.reason when the signal aborted while a failure came back
     vi.mocked(convertFile).mockReset()
   }
 })
+
+it('rejects a signal without removeEventListener with a TypeError up front', async () => {
+  const convert = createLibreOffice({ path: '/x/soffice' }, never)
+  const signal = { aborted: false, addEventListener() {} } as unknown as AbortSignal
+  await expect(convert({ bytes: new Uint8Array(1), from: 'doc', to: 'docx', maxBytes: 1, signal })).rejects.toThrow(
+    TypeError,
+  )
+  expect(convertFile).not.toHaveBeenCalled()
+})

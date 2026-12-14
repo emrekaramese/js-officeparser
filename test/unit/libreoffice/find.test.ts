@@ -1,3 +1,4 @@
+import { posix } from 'node:path'
 import { type FindFs, findLibreOffice, findSoffice } from '../../../src/libreoffice/find.ts'
 import { FAKE_SOFFICE } from '../../helpers/libreoffice.ts'
 
@@ -11,6 +12,11 @@ describe('findSoffice', () => {
     const env = { JS_OFFICEPARSER_SOFFICE: '/x/soffice', PATH: '/usr/bin' }
     expect(await findSoffice(env, 'linux', fsWith(['/x/soffice', '/usr/bin/soffice']))).toBe('/x/soffice')
     expect(await findSoffice(env, 'linux', fsWith(['/usr/bin/soffice']))).toBe('/usr/bin/soffice')
+  })
+  it('resolves a relative JS_OFFICEPARSER_SOFFICE against the working directory and returns the absolute path', async () => {
+    const abs = posix.join(process.cwd(), 'rel', 'soffice')
+    const env = { JS_OFFICEPARSER_SOFFICE: 'rel/soffice' }
+    expect(await findSoffice(env, 'linux', fsWith([abs]))).toBe(abs)
   })
   it('searches PATH for soffice in every directory before libreoffice', async () => {
     expect(await findSoffice({ PATH: '/a:/b' }, 'linux', fsWith(['/b/soffice', '/a/libreoffice']))).toBe('/b/soffice')

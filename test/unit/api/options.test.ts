@@ -24,6 +24,7 @@ it.each([
   [{ convert: 'x' }, TypeError],
   [{ inflateRaw: 1 }, TypeError],
   [{ signal: {} }, TypeError],
+  [{ signal: { aborted: false, addEventListener() {} } }, TypeError],
   ['opts', TypeError],
 ])('rejects %j', (o, E) => expect(() => resolveOptions(o)).toThrow(E))
 it('pins limit constants', () => {

@@ -798,7 +798,7 @@ Files that need LibreOffice in 2.3.0:
 | Excel: OTS                                   | In two steps.                                                                                          |
 | PowerPoint: PPT, PPS, POT, ODP               | Through the hook.                                                                                      |
 | PowerPoint: OTP                              | In two steps.                                                                                          |
-| Word 6.0/95 and earlier                      | Through the hook: the converter tries the Word 97, Word 95 and Word 6.0 import filters in turn.        |
+| Word 6.0 and Word 95                         | Through the hook: the converter tries the Word 97, Word 95 and Word 6.0 import filters in turn.        |
 | Excel 5.0/95 and earlier                     | Through the hook (the Excel 97, Excel 95 and Excel 5.0/95 filters are tried in turn), or in two steps. |
 | Works, WordPerfect, Word 2.0, BIFF2 to BIFF4 | In two steps.                                                                                          |
 | PowerPoint 95 and earlier                    | LibreOffice does not read them either.                                                                 |
@@ -819,17 +819,22 @@ optional:
 
 ### Behavior
 
-- **Failures.** A conversion that fails gives `CONVERSION_FAILED`; the reason is the `cause` of the error. It is one of:
-  "LibreOffice was not found. Install it, pass options.path or set JS_OFFICEPARSER_SOFFICE.", "The LibreOffice queue is
-  full (maxQueue 16).", "LibreOffice did not finish within 120000 ms; the process tree was killed.", "LibreOffice
-  exited with code 1." (or "LibreOffice was stopped by SIGKILL.", for a signal) and "LibreOffice produced no output
-  file." For these, the `cause` of that error holds the end of LibreOffice's stderr. A converted file larger than `maxBytes` or not a regular file fails too.
+- **Failures.** A conversion that fails gives `CONVERSION_FAILED`; the reason is the `cause` of the error. It is a
+  message such as: "LibreOffice was not found. Install it, pass options.path or set JS_OFFICEPARSER_SOFFICE.", "The
+  LibreOffice queue is full (maxQueue 16).", "LibreOffice could not be started (path).", "LibreOffice did not finish
+  within 120000 ms; the process tree was killed.", "LibreOffice exited with code 1." (or "LibreOffice was stopped by
+  SIGSEGV.", for a signal), "LibreOffice produced no output file.", "The converted file is larger than maxBytes (...
+  bytes)." and "The converted file is not a regular file." For the timeout, exit-code and no-output errors, the `cause`
+  of that error holds the end of LibreOffice's stderr; "could not be started" carries the error of the failed start.
+  Other errors, such as a missing `tempDir`, can also reach you.
 - **`'always'` and `'fallback'`.** The hook gets `native`, which says whether the entry point could read the file
-  without a converter. In `'fallback'` mode the converter returns `null` for such a file, and a LibreOffice failure on
-  it also returns `null`, so the file is read natively. In 2.3.0 `native` is always `false`, so both modes behave the
-  same.
+  without a converter. For such a file `'fallback'` returns `null` without running LibreOffice; `'always'` converts it,
+  but returns `null` if LibreOffice fails (exit, timeout, no output), and the file is then read natively. In 2.3.0
+  `native` is always `false`, so both modes convert every file.
 - **Cancellation.** Aborting the `signal` of `extract` kills the LibreOffice process tree and removes its temporary
-  folder; `extract` rejects with `signal.reason`.
+  folder; `extract` rejects with `signal.reason`. LibreOffice runs in its own process group, so a Ctrl-C in the
+  terminal does not reach it. To stop conversions when your process stops, abort their signal on SIGINT and SIGTERM, as
+  the CLI does.
 
 ### Where LibreOffice is searched
 
@@ -905,7 +910,8 @@ In this release:
   password, give `ENCRYPTED` and are never passed to the converter; native reading of default-password XLS files is
   planned for 2.11.0.
 - **Damaged legacy files.** A damaged legacy file can come back as `empty` instead of `CONVERSION_FAILED`: LibreOffice
-  may accept it and produce an empty document. It never returns garbage text.
+  may accept it and produce an empty document. Through the convert hook LibreOffice is always given the file's import
+  filter, so it does not read a damaged file as plain text.
 - **Shapes are read in z-order.** That is the order of the slide's shape tree, from back to front, not the visual
   reading order. A text box drawn last comes last, even when it sits at the top of the slide. The shapes of a sheet's
   drawing come in the same order, after the sheet's table.

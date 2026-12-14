@@ -17,6 +17,10 @@
 - The `UNSUPPORTED_FORMAT` message for legacy and OpenDocument files points to the LibreOffice converter in
   `js-officeparser/libreoffice`.
 - Aborting `signal` rejects `extract` at once, even when the converter ignores the signal.
+- A relative `JS_OFFICEPARSER_SOFFICE` path now works: it is resolved against the working directory when LibreOffice is
+  searched.
+- A `signal` that lacks `removeEventListener` is rejected up front with a `TypeError`, instead of leaving `extract`
+  pending.
 - A converter that returns a Uint8Array over a detached buffer gives `CONVERSION_FAILED` instead of `INTERNAL`.
 
 ## 2.2.0

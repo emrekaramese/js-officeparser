@@ -85,8 +85,9 @@ it('tells plain objects, signals and the formats apart, reading own keys only', 
   expect([
     isSignal(new AbortController().signal),
     isSignal({}),
-    isSignal({ aborted: 'no', addEventListener() {} }),
-  ]).toEqual([true, false, false])
+    isSignal({ aborted: 'no', addEventListener() {}, removeEventListener() {} }),
+    isSignal({ aborted: false, addEventListener() {} }),
+  ]).toEqual([true, false, false, false])
   expect(['doc', 'xls', 'ppt', 'xlsb', 'odt', 'ods', 'odp', 'rtf'].every(isConvertibleFormat)).toBe(true)
   expect(['docx', 'xlsx', 'pptx'].every(isOfficeFormat)).toBe(true)
   for (const bad of ['docx', 'pdf', 'toString', '__proto__', 'constructor', 1, undefined])

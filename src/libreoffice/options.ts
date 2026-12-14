@@ -43,9 +43,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The core's test for a signal (toSignal in src/api/options.ts): a boolean `aborted` and an addEventListener. */
+/** The core's test for a signal (toSignal in src/api/options.ts): a boolean `aborted` and both listener methods. */
 export function isSignal(value: unknown): value is AbortSignal {
-  return isRecord(value) && typeof value.aborted === 'boolean' && typeof value.addEventListener === 'function'
+  return (
+    isRecord(value) &&
+    typeof value.aborted === 'boolean' &&
+    typeof value.addEventListener === 'function' &&
+    typeof value.removeEventListener === 'function'
+  )
 }
 
 /** One of the formats LibreOffice converts from; own keys only, so 'toString' or '__proto__' is none. */

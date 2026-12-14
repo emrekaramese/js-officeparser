@@ -347,6 +347,20 @@ describe('convert hook', () => {
     expect(first).toMatchObject({ bytes: input, native: false })
     expect(second?.signal).toBe(signal)
   })
+  it('rejects a signal without removeEventListener with a TypeError, and leaves no unhandled rejection', async () => {
+    const seen: unknown[] = []
+    const onUnhandled = (e: unknown) => seen.push(e)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const convert: Converter = async () => new Uint8Array(0)
+      const signal = { aborted: false, addEventListener() {} } as unknown as AbortSignal
+      await expect(extract(ppt(), { signal, convert })).rejects.toThrow(TypeError)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
   describe('D04: the converter races the signal', () => {
     it('rejects with signal.reason while a converter that ignores the signal still runs', async () => {
       const c = new AbortController()

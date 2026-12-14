@@ -78,7 +78,12 @@ export function resolveOptions(options: unknown): ResolvedOptions {
 }
 
 function toSignal(value: unknown): AbortSignal {
-  if (isRecord(value) && typeof value.aborted === 'boolean' && typeof value.addEventListener === 'function')
+  if (
+    isRecord(value) &&
+    typeof value.aborted === 'boolean' &&
+    typeof value.addEventListener === 'function' &&
+    typeof value.removeEventListener === 'function'
+  )
     return value as unknown as AbortSignal
   throw new TypeError(`Option "signal" must be an AbortSignal, got ${describe(value)}`)
 }

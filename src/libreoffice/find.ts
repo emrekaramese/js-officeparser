@@ -41,7 +41,9 @@ export async function findSoffice(
   const candidates: string[] = []
 
   const fromEnv = env.JS_OFFICEPARSER_SOFFICE
-  if (fromEnv !== undefined && fromEnv !== '') candidates.push(fromEnv)
+  // A relative value is resolved now: the conversion runs with its own working directory, where it would not be found.
+  if (fromEnv !== undefined && fromEnv !== '')
+    candidates.push(p.isAbsolute(fromEnv) ? fromEnv : p.resolve(process.cwd(), fromEnv))
 
   const pathValue = win ? (env.PATH ?? env.Path) : env.PATH
   const dirs = (pathValue ?? '')
