@@ -9,5 +9,5 @@
     "allowImportingTsExtensions": true
   },
   "include": ["test", "scripts"],
-  "exclude": ["test/smoke"]
+  "exclude": ["test/smoke", "test/corpus/files"]
 }

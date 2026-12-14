@@ -6,3 +6,6 @@ coverage
 .tmp
 .superpowers/
 .idea/
+test/corpus/files/
+test/corpus/report*.json
+test/corpus/compare.json

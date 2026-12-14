@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     globals: true,
     include: ['test/**/*.test.ts'],
-    exclude: ['test/smoke/**'],
+    exclude: ['test/smoke/**', 'test/corpus/files/**'],
     testTimeout: 20_000,
     unstubEnvs: true,
   },

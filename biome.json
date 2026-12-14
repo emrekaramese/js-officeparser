@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!dist", "!.tmp", "!test/fixtures", "!**/__snapshots__"]
+    "includes": ["**", "!dist", "!.tmp", "!test/fixtures", "!**/__snapshots__", "!test/corpus"]
   },
   "formatter": {
     "enabled": true,
