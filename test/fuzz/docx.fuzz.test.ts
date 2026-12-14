@@ -3,7 +3,7 @@
 import fc from 'fast-check'
 import { buildDocx, DOCX_REL, type DocxSpec, docxFiles, w } from '../helpers/docx.ts'
 import { zip } from '../helpers/zip.ts'
-import { check, FUZZ } from './_check.ts'
+import { check, FUZZ, fuzzSeed } from './_check.ts'
 
 /** Boundary values for the attributes the reader interprets: numbers at and past the limits, booleans, junk. */
 const VALUE = fc.constantFrom(
@@ -134,7 +134,7 @@ it('never fails on well-formed documents from a grammar of Word structures; most
     fc.asyncProperty(fc.array(block, { minLength: 1, maxLength: 6 }), async (blocks) => {
       if ((await check(buildDocx(fromGrammar(blocks)))).status !== 'error') reached++
     }),
-    { ...FUZZ, seed: 2_002_001 },
+    { ...FUZZ, ...fuzzSeed(process.env, 2_002_001) },
   )
   expect(reached / FUZZ.numRuns).toBeGreaterThanOrEqual(0.5)
 })
@@ -208,7 +208,7 @@ it('never fails when the attributes the reader interprets take boundary values; 
         if ((await check(buildDocx(withAttrs(changes)))).status !== 'error') reached++
       },
     ),
-    { ...FUZZ, seed: 2_002_002 },
+    { ...FUZZ, ...fuzzSeed(process.env, 2_002_002) },
   )
   expect(reached / FUZZ.numRuns).toBeGreaterThanOrEqual(0.5)
 })
