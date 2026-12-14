@@ -5,6 +5,7 @@
 ### Added
 
 - CI runs the built ES module in headless Chrome on the real-file fixtures.
+- CI runs the built ES module in workerd, the Cloudflare Workers runtime, on the real-file fixtures.
 
 ## 2.4.1
 

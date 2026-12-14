@@ -133,6 +133,7 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:lockfiles": "node scripts/smoke-lockfiles.mjs",
     "smoke:browser": "node scripts/browser-smoke.mjs",
+    "smoke:workerd": "node scripts/workerd-smoke.mjs",
     "corpus:fetch": "node scripts/corpus-fetch.mjs",
     "corpus:run": "node scripts/corpus-run.mjs",
     "corpus:gate": "node scripts/corpus-gate.mjs",
@@ -203,6 +204,7 @@
     "tsdown": "0.23.10",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
+    "workerd": "1.20261210.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
 }

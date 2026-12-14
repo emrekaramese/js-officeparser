@@ -418,5 +418,6 @@ describe('2.4.0: XLSB', () => {
 it('says which environments are tested without promising tests', () => {
   const env = README.split(/^## /m).find((s) => s.startsWith('Supported environments\n')) ?? ''
   expect(env).toMatch(/^\| Chromium +\| Tested in CI: the built ES module in headless Chrome/m)
+  expect(env).toMatch(/^\| Cloudflare Workers \(workerd\) +\| Tested in CI: the built ES module in workerd/m)
   expect(env).not.toMatch(/tests are planned/)
 })
