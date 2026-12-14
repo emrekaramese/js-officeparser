@@ -34,15 +34,15 @@
       "snapshot": "b28404b5cb7fe3317a4c809847ce5ee203b274d8059caea2ca937001041c2316"
     },
     "libreoffice-features.docx.json": {
-      "fixture": "c8a2607a4070b470fd05de5fafc0e952d483ea4cf74736bc2e70c3b5ac8976fd",
+      "fixture": "6bd0207557247642e01cd3355f49ba3bd1a62e4cbc3ed42eb4e50a51449e5708",
       "snapshot": "3ec569feb64b0cac4ef244e89d482682565cf2631061c932b63c28cf963cf121"
     },
     "libreoffice-features.dotx.json": {
-      "fixture": "5c4d9b49d9c35e5032755d805d91037da45d36d880e04ffa2d78d6219bcd052d",
+      "fixture": "369473c4c89c61112532b5d975623278bafcc9c1c70416bd71e2ef275d1cff53",
       "snapshot": "3ec569feb64b0cac4ef244e89d482682565cf2631061c932b63c28cf963cf121"
     },
     "libreoffice-features.pptx.json": {
-      "fixture": "5868113fefe204074dd5401f0d0d794af49bbb342425fa57525ac030b48de5dd",
+      "fixture": "25878604ad11c56376cd6447e49ad16d013c73c45c009477300c1c45ecb96261",
       "snapshot": "7ede74d4a24149b3ab0832baea6ed93a89e3f1918400fda238aa33a78c07a1bb"
     },
     "libreoffice-features.xlsm.json": {
