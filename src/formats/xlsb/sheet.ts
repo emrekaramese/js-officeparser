@@ -75,6 +75,12 @@ export async function readSheet(
  * - error (3, 14, 11): its text (errorText), as value and as text form;
  * - blank (1, 12): no cell.
  *
+ * Hidden content and merged cells are only given to the builder, which counts and applies them (spec §8.6): a
+ * BrtColInfo (60) before BrtBeginSheetData with fHidden hides its columns (later ones are ignored, as XLSX ignores an
+ * `x:col` after the first cell; first at or past XFD, or after last, hides nothing; last is clipped to XFD); a
+ * BrtRowHdr with fDyZero hides its row, before the row's cells; a BrtMergeCell (176) after BrtEndSheetData is merged,
+ * also once the sheet was cut. BrtWsFmtInfo (zeroHeight) is not read, as XLSX does not read it.
+ *
  * When `sb.cells` refuses a cell: once the output has stopped, the walk stops; in an excluded hidden sheet
  * (`excludedHidden`) that was its first filled cell, which counts the sheet, so the walk stops too and probeFound is
  * set; otherwise the sheet was cut at a row (see SheetBuilder), and the later cells are ignored while the rest of the
@@ -97,6 +103,8 @@ class SheetRecords {
   /** The walk was stopped: the end of the part is not checked. */
   #stopped = false
   #probeFound = false
+  /** BrtBeginSheetData was read: a BrtColInfo no longer counts, a BrtMergeCell now does. */
+  #dataOpened = false
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
@@ -113,11 +121,21 @@ class SheetRecords {
 
   readonly onRecord: OnRecord = (type, data) => {
     const sheetData = this.#sheetData
-    if (sheetData.step(type) || !sheetData.open) return true
+    if (sheetData.step(type)) {
+      if (type === BRT.BEGIN_SHEET_DATA) this.#dataOpened = true
+      return true
+    }
+    if (!sheetData.open) {
+      if (type === BRT.COL_INFO && !this.#dataOpened) this.#colInfo(data)
+      else if (type === BRT.MERGE_CELL && this.#dataOpened) this.#mergeCell(data)
+      return true
+    }
     if (type === BRT.ROW_HDR) {
       const rw = data.u32(0)
       this.#row = rw < MAX_ROWS ? rw + 1 : 0
       this.#col = -1
+      // Before the row's first cell: sb.excludes then sees it hidden. fDyZero is bit 4 of the byte at offset 11.
+      if (this.#row > 0 && (data.u8(11) & 0x10) !== 0) this.#sb.hideRow(this.#row)
       return true
     }
     const short = type >= BRT.SHORT_BLANK && type <= BRT.SHORT_ISST
@@ -142,6 +160,24 @@ class SheetRecords {
   finish(): SheetExtras {
     if (!this.#stopped) this.#sheetData.finish()
     return { drawingRelId: undefined, probeFound: this.#probeFound }
+  }
+
+  /** A BrtColInfo before SheetData: hides its columns when fHidden (bit 0 of the byte at offset 16) is set. */
+  #colInfo(data: RecordData): void {
+    const first = data.u32(0)
+    const last = data.u32(4)
+    if (first > last || first >= MAX_COLUMNS || (data.u8(16) & 1) === 0) return
+    this.#sb.hideColumns(first + 1, Math.min(last, MAX_COLUMNS - 1) + 1)
+  }
+
+  /** A BrtMergeCell after SheetData (an RfX: rwFirst, rwLast, colFirst, colLast): clipped to the sheet; one that is reversed is ignored. */
+  #mergeCell(data: RecordData): void {
+    const firstRow = data.u32(0)
+    const lastRow = Math.min(data.u32(4), MAX_ROWS - 1)
+    const firstColumn = data.u32(8)
+    const lastColumn = Math.min(data.u32(12), MAX_COLUMNS - 1)
+    if (firstRow > lastRow || firstColumn > lastColumn) return
+    this.#sb.merge(firstRow + 1, firstColumn + 1, lastRow + 1, lastColumn + 1)
   }
 
   #stop(): false {
