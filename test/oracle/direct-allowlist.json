@@ -1,0 +1,6 @@
+{
+  "testVarious.xlsb": {
+    "words": ["err"],
+    "reason": "LibreOffice recalculates the formula of B14 and writes its own error text, Err:511; the file holds the cached error #NAME?, which the native reader reads (the same cell as in allowlist.json)."
+  }
+}

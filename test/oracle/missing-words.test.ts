@@ -11,12 +11,14 @@ it('returns the reference words the native text lacks, as a multiset, case- and 
 })
 
 it('gives every allowlist entry its words and a concrete reason', () => {
-  const allowlist: unknown = JSON.parse(readFileSync(new URL('allowlist.json', import.meta.url), 'utf8'))
-  expect(allowlist).toBeTypeOf('object')
-  for (const [file, entry] of Object.entries(allowlist as Record<string, unknown>)) {
-    expect(Object.keys(entry as object).sort(), file).toEqual(['reason', 'words'])
-    const { words, reason } = entry as { words: unknown; reason: unknown }
-    expect(Array.isArray(words) && words.length > 0 && words.every((w) => typeof w === 'string'), file).toBe(true)
-    expect(typeof reason === 'string' && reason.trim().length > 0, file).toBe(true)
+  for (const name of ['allowlist.json', 'direct-allowlist.json']) {
+    const allowlist: unknown = JSON.parse(readFileSync(new URL(name, import.meta.url), 'utf8'))
+    expect(allowlist, name).toBeTypeOf('object')
+    for (const [file, entry] of Object.entries(allowlist as Record<string, unknown>)) {
+      expect(Object.keys(entry as object).sort(), file).toEqual(['reason', 'words'])
+      const { words, reason } = entry as { words: unknown; reason: unknown }
+      expect(Array.isArray(words) && words.length > 0 && words.every((w) => typeof w === 'string'), file).toBe(true)
+      expect(typeof reason === 'string' && reason.trim().length > 0, file).toBe(true)
+    }
   }
 })

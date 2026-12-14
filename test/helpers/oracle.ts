@@ -2,30 +2,14 @@
 // back natively, is the reference the native text is compared with, word by word. The gated tests run only with
 // JS_OFFICEPARSER_ORACLE=1 (`pnpm test:oracle`).
 import { readFileSync } from 'node:fs'
+import { missingWords } from '../../scripts/words.mjs'
 import type { ConvertibleFormat, DetectedFormat, OfficeFormat } from '../../src/api/types.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
 import { detectFormat, extract } from '../../src/index.ts'
 import { convertWithLibreOffice, findLibreOffice } from '../../src/libreoffice.ts'
 
-const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu
-
-const words = (text: string): string[] => text.normalize('NFC').toLowerCase().match(WORD) ?? []
-
-/**
- * The words of `reference` that `native` lacks, as a multiset: both texts NFC-normalized and lower-cased, and each
- * word of `native` used up by one occurrence in `reference`. In the order of `reference`.
- */
-export function missingWords(native: string, reference: string): string[] {
-  const counts = new Map<string, number>()
-  for (const w of words(native)) counts.set(w, (counts.get(w) ?? 0) + 1)
-  const missing: string[] = []
-  for (const w of words(reference)) {
-    const n = counts.get(w) ?? 0
-    if (n > 0) counts.set(w, n - 1)
-    else missing.push(w)
-  }
-  return missing
-}
+// The word comparison lives in scripts/words.mjs, which the corpus comparison shares.
+export { missingWords }
 
 /**
  * The soffice the gated oracle tests run, or undefined to skip them: without JS_OFFICEPARSER_ORACLE=1, or when no
