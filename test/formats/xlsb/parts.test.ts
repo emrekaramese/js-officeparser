@@ -3,16 +3,19 @@ import type { ExtractOptions, ExtractSuccess } from '../../../src/api/types.ts'
 import { ByteBudget } from '../../../src/core/budget.ts'
 import { ResultBuilder, StopReading } from '../../../src/core/result.ts'
 import { readXlsb } from '../../../src/formats/xlsb/read.ts'
+import { EDGE_LIMITS } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
 import { asSuccess, concat, ctx } from '../../helpers/common.ts'
+import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import {
   asXlsx,
   brt,
   buildXlsb,
   expectParity,
   firstTable,
+  join,
   REL,
   readXlsbFile,
   rec,
@@ -398,5 +401,38 @@ describe('the sheet list: held while it is short, else walked again and read as 
     expect([numbers.length, numbers.at(0), numbers.at(-1)]).toEqual([1100 - 157, 1, 1100])
     expect(r.hidden.sheets).toBe(157)
     await expectParity(spec)
+  })
+
+  it('20,000 sheets that lead nowhere are not held while the workbook is read; one warning names the first', {
+    timeout: 60_000,
+  }, async () => {
+    // The twin of Plan 3's XLSX test, through the root entry point. Held one each until the sheets were read (a name
+    // of 400 characters and an id of 300), they would take some 16 MiB or more here. The list is walked again once
+    // the relationships are known, and each sheet is read as it comes: only those of one chunk are held at a time.
+    // The part is UTF-16, twice the XML's 14 MB: EDGE_LIMITS' 16 MiB entry limit is raised to read it.
+    const id = (i: number) => `rIdX${i}`.padEnd(300, 'x')
+    const name = (i: number) => `Sayfa ${i}`.padEnd(400, 's')
+    const entry = (i: number, relId: string, sheetName: string) =>
+      rec(156, brt.u32(0), brt.u32(i), brt.nullableWide(relId), brt.wide(sheetName))
+    const list = Array.from({ length: 20_000 }, (_, i) => entry(i + 2, id(i), name(i)))
+    const files = xlsbFiles({ sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }] }] })
+    files['xl/workbook.bin'] = join([rec(131), rec(143), ...list, entry(1, 'rId1', 'S'), rec(144), rec(132)])
+    const bytes = zip(files)
+    const limits = { ...EDGE_LIMITS, maxEntryBytes: 32 * MiB }
+    const { held, kept, checks, r } = await heldWhileReading(bytes, { limits })
+    expect(checks).toBeGreaterThan(64 * 4)
+    expect(Math.max(held, kept)).toBeLessThan(8 * MiB)
+    expect([r.status, r.text, r.blocks[0]?.source, r.warnings]).toEqual([
+      'partial',
+      'S\n\na',
+      { format: 'xlsx', sheet: 'S', sheetNumber: 20_001, hidden: false, part: 'sheet-name' },
+      [
+        {
+          code: 'PART_SKIPPED',
+          part: 'xl/_rels/workbook.bin.rels',
+          message: `${SKIPPED}Relationship ${id(0).slice(0, 40)}… not found or not a sheet`,
+        },
+      ],
+    ])
   })
 })

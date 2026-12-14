@@ -93,7 +93,7 @@ export const brt: {
 }
 
 /** `parts` joined into one new buffer, without spreading them into a call: a sheet may have millions of records. */
-function join(parts: readonly Uint8Array[]): Uint8Array {
+export function join(parts: readonly Uint8Array[]): Uint8Array {
   let size = 0
   for (const p of parts) size += p.length
   const out = new Uint8Array(size)

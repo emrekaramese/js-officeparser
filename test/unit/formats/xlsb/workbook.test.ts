@@ -196,7 +196,7 @@ describe('the sheets held (Plan 3 F8: as the XLSX WorkbookReader)', () => {
 
   it('20,000 long sheet entries are not held while the part is read', { timeout: 60_000 }, async () => {
     // Held one each (a name of 400 characters and an id of 300), they would take some 15 to 28 MiB. The twin of the
-    // XLSX test through the whole reader (heldWhileReading) needs the root entry point to read XLSB: Task 12.
+    // XLSX test through the whole reader (heldWhileReading) is in test/formats/xlsb/parts.test.ts.
     const id = (i: number) => `rIdX${i}`.padEnd(300, 'x')
     const name = (i: number) => `Sayfa ${i}`.padEnd(400, 's')
     const part = () => concat(rec(131), rec(143), ...Array.from({ length: 20_000 }, (_, i) => sh(0, id(i), name(i))))
