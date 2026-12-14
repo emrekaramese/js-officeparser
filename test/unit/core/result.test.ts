@@ -10,6 +10,16 @@ const NBSP = String.fromCharCode(0xa0)
 
 const src = { format: 'pptx' as const, slide: 1, hidden: false, part: 'slide' as const }
 const builder = (o = {}) => new ResultBuilder('pptx', resolveOptions(o))
+it('finish puts inputFormat right after format, and leaves it out when absent', () => {
+  const opts = resolveOptions({})
+  expect(Object.keys(new ResultBuilder('xlsx', opts).finish({}, undefined, 'xlsb')).slice(0, 3)).toEqual([
+    'status',
+    'format',
+    'inputFormat',
+  ])
+  expect('inputFormat' in new ResultBuilder('xlsx', opts).finish({})).toBe(false)
+})
+
 it('joins blocks, skips empty text, computes status and stats', () => {
   const b = builder()
   expect(b.add({ kind: 'heading', level: 1, text: ' Title ', path: [], source: src })).toBe('added')

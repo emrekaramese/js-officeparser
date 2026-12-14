@@ -1,5 +1,5 @@
 import { DocError } from '../api/errors'
-import type { DetectedFormat, Limits } from '../api/types'
+import type { DetectedFormat, InputFormat, Limits } from '../api/types'
 import type { Ctx } from '../core/context'
 import { isSkippable } from '../core/part-policy'
 import type { ByteSource } from '../io/source'
@@ -28,48 +28,39 @@ export interface Detection {
    * the main part `[Content_Types].xml` declares, or the one at the standard path.
    */
   readonly mainPart?: string
+  /**
+   * What kind of file it is (docx, dotm, xlsb, doc, odt, rtf, …). Set only when detect was asked to check encryption,
+   * and not for pdf, zip, cfb, unknown and encrypted-ooxml.
+   */
+  readonly inputFormat?: InputFormat
+  /** Set from Plan 6 on: the old version (`'Excel 5.0/95'`, …) of a file without a native reader. */
+  readonly oldVersion?: string
 }
 
 type OoxmlFormat = 'docx' | 'xlsx' | 'xlsb' | 'pptx'
 type OdfFormat = 'odt' | 'ods' | 'odp'
 
-/** The content types of the main parts (spec §8.5), lower-cased: content types are compared ignoring case. */
-const MAIN_TYPES: ReadonlyMap<string, OoxmlFormat> = new Map(
-  (
-    [
-      [
-        'docx',
-        [
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml',
-          'application/vnd.ms-word.document.macroEnabled.main+xml',
-          'application/vnd.ms-word.template.macroEnabledTemplate.main+xml',
-        ],
-      ],
-      [
-        'xlsx',
-        [
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml',
-          'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
-          'application/vnd.ms-excel.template.macroEnabled.main+xml',
-        ],
-      ],
-      ['xlsb', ['application/vnd.ms-excel.sheet.binary.macroEnabled.main']],
-      [
-        'pptx',
-        [
-          'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
-          'application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml',
-          'application/vnd.openxmlformats-officedocument.presentationml.template.main+xml',
-          'application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml',
-          'application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml',
-          'application/vnd.ms-powerpoint.template.macroEnabled.main+xml',
-        ],
-      ],
-    ] as const
-  ).flatMap(([format, types]) => types.map((type) => [type.toLowerCase(), format] as const)),
-)
+/**
+ * The content types of the main parts (spec §8.5), lower-cased as content types are compared ignoring case: each maps to
+ * the family (the reader that reads the file) and to the input format it names.
+ */
+const MAIN_TYPES: ReadonlyMap<string, readonly [family: OoxmlFormat, input: InputFormat]> = new Map([
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', ['docx', 'docx']],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml', ['docx', 'dotx']],
+  ['application/vnd.ms-word.document.macroenabled.main+xml', ['docx', 'docm']],
+  ['application/vnd.ms-word.template.macroenabledtemplate.main+xml', ['docx', 'dotm']],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', ['xlsx', 'xlsx']],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml', ['xlsx', 'xltx']],
+  ['application/vnd.ms-excel.sheet.macroenabled.main+xml', ['xlsx', 'xlsm']],
+  ['application/vnd.ms-excel.template.macroenabled.main+xml', ['xlsx', 'xltm']],
+  ['application/vnd.ms-excel.sheet.binary.macroenabled.main', ['xlsb', 'xlsb']],
+  ['application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml', ['pptx', 'pptx']],
+  ['application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml', ['pptx', 'ppsx']],
+  ['application/vnd.openxmlformats-officedocument.presentationml.template.main+xml', ['pptx', 'potx']],
+  ['application/vnd.ms-powerpoint.presentation.macroenabled.main+xml', ['pptx', 'pptm']],
+  ['application/vnd.ms-powerpoint.slideshow.macroenabled.main+xml', ['pptx', 'ppsm']],
+  ['application/vnd.ms-powerpoint.template.macroenabled.main+xml', ['pptx', 'potm']],
+])
 
 /** Where the main part is looked for when `[Content_Types].xml` declares none, in this order. */
 const STANDARD_PATHS: readonly (readonly [string, OoxmlFormat])[] = [
@@ -120,10 +111,12 @@ export async function detect(source: ByteSource, ctx: Ctx, checkEncryption: bool
       return knownAs('zip', async () => detectZip(await readZip(source, ctx), ctx, checkEncryption))
     case 'cfb': {
       const { format, encrypted } = await classifyCfb(await openCfb(source, ctx), checkEncryption)
-      return { format, encrypted }
+      return checkEncryption && isCfbInput(format) ? { format, encrypted, inputFormat: format } : { format, encrypted }
     }
     default:
-      return { format: kind, encrypted: false }
+      return checkEncryption && kind === 'rtf'
+        ? { format: kind, encrypted: false, inputFormat: 'rtf' }
+        : { format: kind, encrypted: false }
   }
 }
 
@@ -134,15 +127,18 @@ async function detectZip(zip: ZipArchive, ctx: Ctx, checkEncryption: boolean): P
     const { format, part } = declared
     // detectFormat reads only what spec §6 lists, and has no use for the main part: the relationships are for extract.
     const mainPart = checkEncryption ? ((await knownAs(format, () => startPart(pkg, format))) ?? part) : part
-    return { format, encrypted: false, pkg, mainPart }
+    return withInput(checkEncryption, pkg, { format, encrypted: false, pkg, mainPart })
   }
   for (const [path, format] of STANDARD_PATHS) {
     const entry = zip.get(path)
-    if (entry !== undefined) return { format, encrypted: false, pkg, mainPart: entry.name }
+    if (entry !== undefined)
+      return withInput(checkEncryption, pkg, { format, encrypted: false, pkg, mainPart: entry.name })
   }
   const odf = await odfFormat(zip, ctx)
-  if (odf !== undefined)
-    return { format: odf, encrypted: checkEncryption && (await knownAs(odf, () => isOdfEncrypted(zip, ctx))) }
+  if (odf !== undefined) {
+    if (!checkEncryption) return { format: odf, encrypted: false }
+    return { format: odf, encrypted: await knownAs(odf, () => isOdfEncrypted(zip, ctx)), inputFormat: odf }
+  }
   return { format: 'zip', encrypted: false }
 }
 
@@ -165,9 +161,28 @@ async function knownAs<T>(format: DetectedFormat, step: () => Promise<T>): Promi
   }
 }
 
-function mainFormat(contentType: string | undefined): OoxmlFormat | undefined {
+function mainEntry(contentType: string | undefined): readonly [OoxmlFormat, InputFormat] | undefined {
   return contentType === undefined ? undefined : MAIN_TYPES.get(contentType.toLowerCase())
 }
+
+function mainFormat(contentType: string | undefined): OoxmlFormat | undefined {
+  return mainEntry(contentType)?.[0]
+}
+
+/**
+ * `detection` of an OOXML file with its input format when `checkEncryption`: the one its main part's content type names,
+ * or the family's base format when that type is missing or belongs to another family.
+ */
+function withInput(checkEncryption: boolean, pkg: OpcPackage, detection: Detection): Detection {
+  if (!checkEncryption) return detection
+  const { format, mainPart } = detection
+  const entry = mainPart === undefined ? undefined : mainEntry(pkg.contentType(mainPart))
+  const inputFormat = entry !== undefined && entry[0] === format ? entry[1] : (format as InputFormat)
+  return { ...detection, inputFormat }
+}
+
+const isCfbInput = (format: DetectedFormat): format is 'doc' | 'xls' | 'ppt' =>
+  format === 'doc' || format === 'xls' || format === 'ppt'
 
 /**
  * The first Override of `[Content_Types].xml` with a main content type, preferring one whose part the archive has:

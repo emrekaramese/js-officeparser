@@ -5,7 +5,7 @@ import { detectFormat } from '../../../src/index.ts'
 import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { detect } from '../../../src/sniff/detect.ts'
 import { sniffMagic } from '../../../src/sniff/magic.ts'
-import { cfb, fib } from '../../helpers/cfb.ts'
+import { cfb, fib, xlsWb } from '../../helpers/cfb.ts'
 import {
   ctFor,
   ctx,
@@ -14,6 +14,7 @@ import {
   encryptedOdf,
   MANIFEST_ENCRYPTED,
   minimalDocx,
+  minimalXlsb,
   minimalXlsx,
 } from '../../helpers/common.ts'
 import { buildPptx, CT_PPTX, PKG_RELS, PPTX_MAIN, PRES_EMPTY } from '../../helpers/pptx.ts'
@@ -21,6 +22,8 @@ import { rawZip } from '../../helpers/raw-zip.ts'
 import { zip } from '../../helpers/zip.ts'
 
 const ODT = 'application/vnd.oasis.opendocument.text'
+const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
 const detectBytes = async (bytes: Uint8Array, checkEncryption = true, opts?: ExtractOptions) =>
   detect(await toSource(bytes, 1e9), ctx(opts), checkEncryption)
 const deepXml = (root: string) => `<${root}>${'<x>'.repeat(600)}${'</x>'.repeat(600)}</${root}>`
@@ -292,20 +295,72 @@ describe('detect', () => {
   })
 
   it.each([
-    ['application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml', 'docx'],
-    ['application/vnd.ms-word.document.macroEnabled.main+xml', 'docx'],
-    ['application/vnd.ms-word.template.macroEnabledTemplate.main+xml', 'docx'],
-    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'xlsx'],
-    ['application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml', 'xlsx'],
-    ['application/vnd.ms-excel.template.macroEnabled.main+xml', 'xlsx'],
-    ['application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml', 'pptx'],
-    ['application/vnd.openxmlformats-officedocument.presentationml.template.main+xml', 'pptx'],
-    ['application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml', 'pptx'],
-    ['application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml', 'pptx'],
-    ['application/vnd.ms-powerpoint.template.macroEnabled.main+xml', 'pptx'],
-  ])('maps %s to %s', async (type, format) => {
+    [WORD, 'docx', 'docx'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml', 'dotx', 'docx'],
+    ['application/vnd.ms-word.document.macroEnabled.main+xml', 'docm', 'docx'],
+    ['application/vnd.ms-word.template.macroEnabledTemplate.main+xml', 'dotm', 'docx'],
+    [XLSX_TYPE, 'xlsx', 'xlsx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml', 'xltx', 'xlsx'],
+    ['Application/VND.MS-Excel.Sheet.MacroEnabled.Main+XML', 'xlsm', 'xlsx'],
+    ['application/vnd.ms-excel.template.macroEnabled.main+xml', 'xltm', 'xlsx'],
+    ['application/vnd.ms-excel.sheet.binary.macroEnabled.main', 'xlsb', 'xlsb'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml', 'pptx', 'pptx'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml', 'ppsx', 'pptx'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.template.main+xml', 'potx', 'pptx'],
+    ['application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml', 'pptm', 'pptx'],
+    ['application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml', 'ppsm', 'pptx'],
+    ['application/vnd.ms-powerpoint.template.macroEnabled.main+xml', 'potm', 'pptx'],
+  ])('names %s as input format %s of the %s family', async (type, inputFormat, format) => {
     const d = await detectBytes(zip({ '[Content_Types].xml': ctFor('main.xml', type), 'main.xml': '<x/>' }))
-    expect([d.format, d.mainPart]).toEqual([format, 'main.xml'])
+    expect([d.format, d.mainPart, d.inputFormat]).toEqual([format, 'main.xml', inputFormat])
+  })
+
+  it('gives a standard-path main part without a main content type the family base format', async () => {
+    expect((await detectBytes(zip({ 'xl/workbook.bin': new Uint8Array(0) }))).inputFormat).toBe('xlsb')
+    expect((await detectBytes(zip({ 'word/document.xml': '<w/>' }))).inputFormat).toBe('docx')
+  })
+
+  it('names an XLSB whose main type comes from the bin Default, as Excel writes it', async () => {
+    const d = await detectBytes(
+      zip({
+        '[Content_Types].xml':
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/><Default Extension="xml" ContentType="application/xml"/></Types>',
+        'xl/workbook.bin': new Uint8Array(0),
+      }),
+    )
+    expect([d.format, d.mainPart, d.inputFormat]).toEqual(['xlsb', 'xl/workbook.bin', 'xlsb'])
+  })
+
+  it('ignores a main content type of another family', async () => {
+    const types = (ext: string, type: string) =>
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="${ext}" ContentType="${type}"/></Types>`
+    expect(
+      await detectBytes(zip({ '[Content_Types].xml': types('xml', WORD), 'xl/workbook.xml': '<w/>' })),
+    ).toMatchObject({ format: 'xlsx', inputFormat: 'xlsx' })
+    expect(
+      await detectBytes(zip({ '[Content_Types].xml': types('bin', XLSX_TYPE), 'xl/workbook.bin': new Uint8Array(0) })),
+    ).toMatchObject({ format: 'xlsb', inputFormat: 'xlsb' })
+  })
+
+  it('names ODF, CFB and RTF inputs, encrypted ones too, and nothing else', async () => {
+    const of = async (b: Uint8Array) => (await detectBytes(b)).inputFormat
+    expect(await of(cfb({ WordDocument: fib(false) }))).toBe('doc')
+    expect(await of(cfb({ Workbook: xlsWb(true) }))).toBe('xls')
+    expect(await of(enc('{\\rtf1 x}'))).toBe('rtf')
+    expect(await of(zip({ mimetype: ODT, 'content.xml': '<x/>' }, { level: 0 }))).toBe('odt')
+    expect(await of(encryptedOdf(ODT))).toBe('odt')
+    for (const b of [
+      enc('%PDF-1.4'),
+      zip({ a: 'b' }),
+      cfb({ Other: new Uint8Array(3) }),
+      cfb({ EncryptedPackage: new Uint8Array(8) }),
+      enc('plain'),
+    ])
+      expect(await of(b)).toBeUndefined()
+  })
+
+  it('leaves inputFormat out without checkEncryption', async () => {
+    expect('inputFormat' in (await detectBytes(minimalXlsb(), false))).toBe(false)
   })
 
   it('ignores content types that are not main types and falls back to the standard paths in order', async () => {
@@ -424,7 +479,7 @@ describe('detect', () => {
     ['application/vnd.oasis.opendocument.presentation', 'odp'],
   ])('recognises the ODF mimetype %s', async (mimetype, format) => {
     const d = await detectBytes(zip({ mimetype, 'content.xml': '<x/>' }, { level: 0 }))
-    expect(d).toEqual({ format, encrypted: false })
+    expect(d).toEqual({ format, encrypted: false, inputFormat: format })
   })
 
   it.each([
@@ -472,7 +527,11 @@ describe('detect', () => {
       // the element must be in the manifest namespace
       { mimetype: ODT, 'META-INF/manifest.xml': '<manifest><encryption-data/></manifest>' },
     ])
-      expect(await detectBytes(zip(files, { level: 0 }))).toEqual({ format: 'odt', encrypted: false })
+      expect(await detectBytes(zip(files, { level: 0 }))).toEqual({
+        format: 'odt',
+        encrypted: false,
+        inputFormat: 'odt',
+      })
   })
 
   // MANIFEST_ENCRYPTED up to its encryption-data element, and that element's start tag.
@@ -495,6 +554,7 @@ describe('detect', () => {
       await expect(detectBytes(zip({ mimetype: ODT, 'META-INF/manifest.xml': manifest }, { level }))).resolves.toEqual({
         format: 'odt',
         encrypted: true,
+        inputFormat: 'odt',
       })
   })
 
@@ -503,6 +563,7 @@ describe('detect', () => {
     expect(await detectBytes(zip({ mimetype: ODT, 'META-INF/manifest.xml': manifest }, { level: 0 }))).toEqual({
       format: 'odt',
       encrypted: false,
+      inputFormat: 'odt',
     })
   })
 
@@ -542,7 +603,11 @@ describe('detect', () => {
           return bytes.subarray(offset, offset + length)
         },
       }
-      expect(await detect(source, ctx(), true)).toEqual({ format, encrypted: false })
+      expect(await detect(source, ctx(), true)).toEqual({
+        format,
+        encrypted: false,
+        ...(format === 'rtf' ? { inputFormat: 'rtf' } : {}),
+      })
       expect(reads).toEqual([[0, Math.min(8, bytes.length)]])
     }
   })

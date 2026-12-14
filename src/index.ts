@@ -27,6 +27,7 @@ export type {
   HeadingBlock,
   HiddenSummary,
   Input,
+  InputFormat,
   Limits,
   ListItemBlock,
   Metadata,

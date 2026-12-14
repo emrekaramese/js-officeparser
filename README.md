@@ -237,6 +237,7 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
 {
   "status": "ok",
   "format": "pptx",
+  "inputFormat": "pptx",
   "text": "Q3 review\n\nRevenue up 12%\n\nTwo new markets\n\nMention the Berlin office.",
   "blocks": [
     {
@@ -297,6 +298,7 @@ and a text box, and whose second sheet is hidden</summary>
 {
   "status": "ok",
   "format": "xlsx",
+  "inputFormat": "xlsx",
   "text": "Sales\n\nRegion | Revenue | Updated | Share\nNorth | 1250.5 | 2024-01-15 | 56%\nSouth | 980 | 2024-02-15 | 44%\n\nFigures in EUR",
   "blocks": [
     {

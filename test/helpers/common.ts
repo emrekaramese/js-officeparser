@@ -95,6 +95,20 @@ export function minimalXlsx(): Uint8Array {
   })
 }
 
+/** The content type of the main part of an Excel binary workbook (.xlsb). */
+export const XLSB_MAIN = 'application/vnd.ms-excel.sheet.binary.macroEnabled.main'
+
+/**
+ * The smallest .xlsb: `[Content_Types].xml` declaring the main part, and a workbook of BrtBeginBook, BrtBeginBundleShs,
+ * BrtEndBundleShs and BrtEndBook, each with an empty body.
+ */
+export function minimalXlsb(): Uint8Array {
+  return zip({
+    '[Content_Types].xml': ctFor('xl/workbook.bin', XLSB_MAIN),
+    'xl/workbook.bin': Uint8Array.of(0x83, 1, 0, 0x8f, 1, 0, 0x90, 1, 0, 0x84, 1, 0),
+  })
+}
+
 /** Narrows `r` to a success; fails the test, showing the result, when it is not one. */
 export function asSuccess(r: ExtractResult): ExtractSuccess {
   if (r.status === 'error') return expect.fail(`Expected a successful result, got ${JSON.stringify(r)}`)

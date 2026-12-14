@@ -7,6 +7,7 @@ import type {
   DetectedFormat,
   ExtractFailure,
   ExtractResult,
+  InputFormat,
   Metadata,
   OfficeFormat,
 } from '../api/types'
@@ -170,6 +171,8 @@ class Run {
   readonly #entry: EntryName
   /** The format detected last: the input's, then the converted file's. Undefined before the first detection. */
   #format: DetectedFormat | undefined = undefined
+  /** The input's own kind, from the first detection; the converted file's detection does not change it. */
+  #inputFormat: InputFormat | undefined = undefined
   /** Set once the converter returned a file or threw; every later result carries it (spec §6.1). */
   #conversion: Conversion | undefined = undefined
 
@@ -184,6 +187,7 @@ class Run {
     const detection = await detect(source, this.#ctx, true)
     const { format } = detection
     this.#format = format
+    this.#inputFormat = detection.inputFormat
     // An encrypted file never goes to the converter (spec §6.1).
     if (detection.encrypted) return this.#fail(format, 'ENCRYPTED', 'The document is password-protected.')
     if (isOffice(format)) {
@@ -238,7 +242,7 @@ class Run {
       // The output budget is full: a normal end.
       if (!(err instanceof StopReading)) throw err
     }
-    return out.finish(metadata, this.#conversion)
+    return out.finish(metadata, this.#conversion, this.#inputFormat)
   }
 
   /** Hands a convertible file to the converter, at most once, and reads what it returns (spec §6.1). */
@@ -324,6 +328,7 @@ class Run {
     const result: ExtractFailure = {
       status: 'error',
       format,
+      ...(this.#inputFormat === undefined ? {} : { inputFormat: this.#inputFormat }),
       error,
       text: '',
       blocks: [],

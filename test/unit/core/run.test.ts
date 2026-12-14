@@ -186,6 +186,24 @@ it('maps document errors to their own format, else the detected one, and never c
     limit: 'maxTotalBytes',
   })
 })
+it('every result after detection names the input format', async () => {
+  const ok = await extract(minimalDocx())
+  expect(Object.keys(ok).slice(0, 3)).toEqual(['status', 'format', 'inputFormat'])
+  expect(ok).toMatchObject({ format: 'docx', inputFormat: 'docx' })
+  const legacy = asFailure(await extract(cfb({ WordDocument: fib(false) })))
+  expect(Object.keys(legacy).slice(0, 4)).toEqual(['status', 'format', 'inputFormat', 'error'])
+  expect(legacy).toMatchObject({ format: 'doc', inputFormat: 'doc', error: { code: 'UNSUPPORTED_FORMAT' } })
+  expect(await extract(cfb({ Workbook: xlsWb(true) }))).toMatchObject({
+    inputFormat: 'xls',
+    error: { code: 'ENCRYPTED' },
+  })
+  expect('inputFormat' in (await extract(enc('%PDF-1.4')))).toBe(false)
+  expect('inputFormat' in (await extract(minimalDocx().subarray(0, -10)))).toBe(false) // detection fails: broken end of central directory
+})
+it('names the original input when a converter is used', async () => {
+  const r = await extract(cfb({ WordDocument: fib(false) }), { convert: async () => minimalDocx() })
+  expect(r).toMatchObject({ status: 'ok', format: 'docx', inputFormat: 'doc', conversion: { from: 'doc', to: 'docx' } })
+})
 it('A5: the result never reflects options or hooks', async () => {
   const r = await runExtract(
     buildPptx({ slides: [{ shapes: '' }] }),
@@ -197,6 +215,7 @@ it('A5: the result never reflects options or hooks', async () => {
     'blocks',
     'format',
     'hidden',
+    'inputFormat',
     'metadata',
     'stats',
     'status',

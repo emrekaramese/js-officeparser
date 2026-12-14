@@ -16,6 +16,7 @@ import {
   extract,
   extractText,
   type Input,
+  type InputFormat,
 } from 'js-officeparser'
 import * as docx from 'js-officeparser/docx'
 import * as pptx from 'js-officeparser/pptx'
@@ -72,9 +73,10 @@ function describe(result: ExtractResult): string {
     return `${result.error.code} ${result.format} ${result.error.part ?? ''} ${result.error.limit ?? ''}${empty}${none.length}`
   }
   const status: 'ok' | 'partial' | 'empty' = result.status
+  const kind: InputFormat | undefined = result.inputFormat
   const hidden = result.hidden.found ? `${result.hidden.slides} hidden slides` : ''
   const warnings = result.warnings.map((w) => `${w.code} ${w.part ?? ''}`).join(', ')
-  return `${status} ${result.format} ${result.metadata.title ?? ''} ${hidden} ${warnings}\n${result.blocks.map(blockText).join('\n')}`
+  return `${status} ${result.format} ${kind ?? ''} ${result.metadata.title ?? ''} ${hidden} ${warnings}\n${result.blocks.map(blockText).join('\n')}`
 }
 
 function blockText(block: Block): string {

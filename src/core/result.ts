@@ -7,6 +7,7 @@ import type {
   HeadingBlock,
   HiddenKind,
   HiddenSummary,
+  InputFormat,
   Limits,
   ListItemBlock,
   Metadata,
@@ -553,7 +554,7 @@ export class ResultBuilder implements BlockSink {
    * shares no mutable object with the builder, so later calls do not change it. Throws a plain Error (internal) when
    * the output counters are out of step with the blocks, which would void the output limits.
    */
-  finish(metadata: Metadata, conversion?: Conversion): ExtractSuccess {
+  finish(metadata: Metadata, conversion?: Conversion, inputFormat?: InputFormat): ExtractSuccess {
     const blocks: Block[] = []
     // Copies: setPathSince sets the path of a stored block. Their arrays are never changed in place.
     eachBlock(this.#entries, 0, (block) => blocks.push({ ...block }))
@@ -580,6 +581,7 @@ export class ResultBuilder implements BlockSink {
     const result: ExtractSuccess = {
       status: this.#lost ? 'partial' : blocks.length === 0 ? 'empty' : 'ok',
       format: this.#format,
+      ...(inputFormat === undefined ? {} : { inputFormat }),
       text,
       blocks,
       stats,

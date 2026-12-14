@@ -9,11 +9,19 @@ import type {
   Warning,
   WarningKind,
 } from '../../src/api/types.ts'
+import type * as docx from '../../src/docx.ts'
 import type * as root from '../../src/index.ts'
 import type { Block, ExtractOptions, ExtractResult } from '../../src/index.ts'
 import type { convertWithLibreOffice, findLibreOffice, LibreOfficeOptions, libreOffice } from '../../src/libreoffice.ts'
 import type * as pptx from '../../src/pptx.ts'
 import type * as xlsx from '../../src/xlsx.ts'
+
+it('types inputFormat and exports InputFormat from every reading entry point', () => {
+  expectTypeOf<root.ExtractResult['inputFormat']>().toEqualTypeOf<root.InputFormat | undefined>()
+  expectTypeOf<pptx.InputFormat>().toEqualTypeOf<root.InputFormat>()
+  expectTypeOf<docx.InputFormat>().toEqualTypeOf<root.InputFormat>()
+  expectTypeOf<xlsx.InputFormat>().toEqualTypeOf<root.InputFormat>()
+})
 
 it('narrows on status', () => {
   const narrow = (r: ExtractResult): void => {

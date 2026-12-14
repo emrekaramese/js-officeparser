@@ -5,6 +5,38 @@
 
 export type OfficeFormat = 'docx' | 'xlsx' | 'pptx'
 
+/** The kind of file that was read, from its content. May grow in minor releases. */
+export type InputFormat =
+  | 'docx'
+  | 'docm'
+  | 'dotx'
+  | 'dotm'
+  | 'doc'
+  | 'dot'
+  | 'rtf'
+  | 'odt'
+  | 'ott'
+  | 'fodt'
+  | 'xlsx'
+  | 'xlsm'
+  | 'xltx'
+  | 'xltm'
+  | 'xlsb'
+  | 'xls'
+  | 'ods'
+  | 'ots'
+  | 'fods'
+  | 'pptx'
+  | 'pptm'
+  | 'ppsx'
+  | 'ppsm'
+  | 'potx'
+  | 'potm'
+  | 'ppt'
+  | 'odp'
+  | 'otp'
+  | 'fodp'
+
 /** A format the detector can recognise. May grow in minor releases. */
 export type DetectedFormat =
   | OfficeFormat
@@ -89,6 +121,11 @@ export type ExtractResult = ExtractSuccess | ExtractFailure
 
 interface ResultBase {
   format: DetectedFormat
+  /**
+   * The kind of file that was read, from its content; absent for pdf, zip, cfb, unknown and encrypted OOXML. Names the
+   * original input when a converter was used.
+   */
+  inputFormat?: InputFormat
   metadata: Metadata
   warnings: Warning[]
   /** Equals EXTRACTOR_VERSION. */
