@@ -132,6 +132,7 @@
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
     "smoke:lockfiles": "node scripts/smoke-lockfiles.mjs",
+    "smoke:browser": "node scripts/browser-smoke.mjs",
     "corpus:fetch": "node scripts/corpus-fetch.mjs",
     "corpus:run": "node scripts/corpus-run.mjs",
     "corpus:gate": "node scripts/corpus-gate.mjs",

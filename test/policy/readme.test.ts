@@ -414,3 +414,9 @@ describe('2.4.0: XLSB', () => {
     expect(section('Supported formats')).toContain("inputFormat: 'xlsb'")
   })
 })
+
+it('says which environments are tested without promising tests', () => {
+  const env = README.split(/^## /m).find((s) => s.startsWith('Supported environments\n')) ?? ''
+  expect(env).toMatch(/^\| Chromium +\| Tested in CI: the built ES module in headless Chrome/m)
+  expect(env).not.toMatch(/tests are planned/)
+})
