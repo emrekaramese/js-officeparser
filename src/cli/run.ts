@@ -25,7 +25,8 @@ export interface CliIo {
 
 /**
  * Exit codes (spec §6, CLI): success (ok, partial or empty), a document error, a usage error, a read error (LibreOffice
- * not found included), and an interrupt (base.signal aborted), which is the code a shell reports for SIGINT.
+ * not found included), and an interrupt (base.signal aborted), the code a shell reports for SIGINT. src/cli.ts dies by
+ * the signal itself instead, where it can.
  */
 const EXIT_OK = 0
 const EXIT_DOCUMENT_ERROR = 1
@@ -79,9 +80,10 @@ type Command =
 
 /**
  * Runs the command for `argv` (the arguments after the script name) and resolves to its exit code. `base.limits` is
- * for tests only (small limits); `base.signal` is given by src/cli.ts, which aborts it on SIGINT or SIGTERM when
- * --libreoffice is given. Once it is aborted, runCli resolves to 130 and writes nothing more. Rejects only on a bug:
- * every document problem is a failed result (exit 1), every usage or read problem exit 2.
+ * for tests only (small limits); `base.signal` is given by src/cli.ts, which aborts it on SIGINT, SIGTERM or SIGHUP
+ * when --libreoffice is given. Once it is aborted, runCli writes nothing more, stops waiting for a backed-up stdout and
+ * resolves to 130. Rejects only on a bug: every document problem is a failed result (exit 1), every usage or read
+ * problem exit 2.
  */
 export async function runCli(
   argv: string[],
@@ -141,17 +143,31 @@ export async function runCli(
     if (interrupted()) return EXIT_INTERRUPTED
     throw err
   }
-  if (command.json) await printJson(result, io)
-  else await printText(result, io)
+  if (interrupted()) return EXIT_INTERRUPTED
+  const { signal } = base ?? {}
+  if (command.json) await printJson(result, io, signal)
+  else await printText(result, io, signal)
+  if (interrupted()) return EXIT_INTERRUPTED
   return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
 }
 
 /**
- * Writes `s` to stdout and, when stdout is backed up, waits until it can take more. False once stdout has failed: the
- * rest of the output is dropped.
+ * Writes `s` to stdout and, when stdout is backed up, waits until it can take more. False once stdout has failed or
+ * `signal` is aborted: the rest of the output is dropped. An abort ends the wait at once, so a reader that stopped
+ * reading (`| less`) cannot hold up an interrupt. No listener stays on the signal.
  */
-async function write(io: CliIo, s: string): Promise<boolean> {
-  return (await io.stdout(s)) !== false
+async function write(io: CliIo, s: string, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
+  let onAbort = (): void => {}
+  const aborted = new Promise<false>((resolve) => {
+    onAbort = () => resolve(false)
+    signal?.addEventListener('abort', onAbort)
+  })
+  try {
+    return (await Promise.race([io.stdout(s), aborted])) !== false && !signal?.aborted
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /**
@@ -225,10 +241,11 @@ function parse(argv: readonly string[]): Command | string {
  * --json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece. The JSON
  * is not bounded by the output limits, because every block repeats its path and source: a small deck inside every
  * default limit can give more JSON than an engine can hold in one string. Each piece waits while stdout is backed up,
- * so the memory used stays about one block, not the result. Once stdout has failed, nothing more is serialized.
+ * so the memory used stays about one block, not the result. Once stdout has failed or `signal` is aborted, nothing
+ * more is serialized.
  */
-async function printJson(result: ExtractResult, io: CliIo): Promise<void> {
-  for (const piece of jsonPieces(result)) if (!(await write(io, piece))) return
+async function printJson(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<void> {
+  for (const piece of jsonPieces(result)) if (!(await write(io, piece, signal))) return
 }
 
 /** The JSON of `result` (see printJson), made one piece at a time: each top-level field, and each block on its own. */
@@ -264,14 +281,16 @@ function indent(json: string, pad: string): string {
 
 /**
  * Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. The text
- * is a single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow.
+ * is a single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow, unless `signal`
+ * is aborted.
  */
-async function printText(result: ExtractResult, io: CliIo): Promise<void> {
+async function printText(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<void> {
   if (result.status === 'error') {
     io.stderr(`error: ${result.error.code}: ${oneLine(result.error.message)}\n`)
     return
   }
-  await write(io, `${result.text}\n`)
+  await write(io, `${result.text}\n`, signal)
+  if (signal?.aborted) return
   for (const warning of result.warnings) io.stderr(warningLine(warning))
   const note = hiddenNote(result.hidden)
   if (note !== undefined) io.stderr(note)

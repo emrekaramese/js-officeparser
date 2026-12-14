@@ -155,7 +155,7 @@
     {
       "name": "dist/cli.js without the root and libreoffice entries it imports",
       "path": "dist/cli.js",
-      "limit": "3 kB",
+      "limit": "5 kB",
       "gzip": true,
       "ignore": [
         "./index.js",

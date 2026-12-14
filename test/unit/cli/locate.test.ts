@@ -1,5 +1,6 @@
 import { resolve, win32 } from 'node:path'
 import { type LocateFs, locateSoffice } from '../../../src/cli/locate.ts'
+import { type FindFs, findSoffice } from '../../../src/libreoffice/find.ts'
 
 const fsWith = (files: string[]): LocateFs => ({ isExecutable: async (p) => files.includes(p) })
 it('finds a bare name on PATH, skipping empty, relative and /snap/ entries', async () => {
@@ -76,5 +77,51 @@ describe('the PATH rules of findSoffice', () => {
     expect(
       await locateSoffice('lo\\soffice.exe', { Path: 'C:\\lo' }, 'win32', fsWith([win32.resolve('lo\\soffice.exe')])),
     ).toBe(win32.resolve('lo\\soffice.exe'))
+  })
+})
+
+// Parity: one table through both findSoffice and locateSoffice('soffice', …). If either PATH rule changes alone, this
+// fails. The fake file system holds soffice only outside the platform's usual install paths (/usr/bin, /opt, the
+// macOS app bundle, Program Files), so findSoffice's fallbacks cannot hide a difference.
+describe('locateSoffice and findSoffice read PATH alike', () => {
+  const cases: Array<[string, Record<string, string>, string, string[], string | undefined]> = [
+    ['PATH order', { PATH: '/a:/b' }, 'linux', ['/a/soffice', '/b/soffice'], '/a/soffice'],
+    ['PATH order, reversed', { PATH: '/b:/a' }, 'linux', ['/a/soffice', '/b/soffice'], '/b/soffice'],
+    ['an empty entry', { PATH: ':/a' }, 'linux', ['soffice', '/a/soffice'], '/a/soffice'],
+    ['a relative entry', { PATH: 'bin:./bin:/a' }, 'linux', ['bin/soffice', 'bin/soffice', '/a/soffice'], '/a/soffice'],
+    ['a /snap/ entry', { PATH: '/snap/bin:/a' }, 'linux', ['/snap/bin/soffice', '/a/soffice'], '/a/soffice'],
+    ['only a /snap/ entry', { PATH: '/snap/bin' }, 'linux', ['/snap/bin/soffice'], undefined],
+    ['no PATH', {}, 'linux', ['/a/soffice'], undefined],
+    ['darwin', { PATH: '/x:/a' }, 'darwin', ['/a/soffice'], '/a/soffice'],
+    ['win32 Path and ;', { Path: 'C:\\A;C:\\B' }, 'win32', ['C:\\B\\soffice.exe'], 'C:\\B\\soffice.exe'],
+    [
+      'win32 PATH before Path',
+      { PATH: 'C:\\B', Path: 'C:\\A' },
+      'win32',
+      ['C:\\A\\soffice.exe', 'C:\\B\\soffice.exe'],
+      'C:\\B\\soffice.exe',
+    ],
+    [
+      'win32 empty and relative entries',
+      { Path: ';rel;C:\\A' },
+      'win32',
+      ['rel\\soffice.exe', 'C:\\A\\soffice.exe'],
+      'C:\\A\\soffice.exe',
+    ],
+    [
+      'win32 : is no separator',
+      { PATH: 'C:\\A:C:\\B' },
+      'win32',
+      ['C:\\A\\soffice.exe', 'C:\\B\\soffice.exe'],
+      undefined,
+    ],
+    ['win32 .exe only', { Path: 'C:\\A' }, 'win32', ['C:\\A\\soffice.exe'], 'C:\\A\\soffice.exe'],
+  ]
+  it.each(cases)('%s', async (_, env, platform, files, expected) => {
+    expect(files.filter((f) => /^\/(usr|opt|Applications)\/|Program Files/.test(f))).toEqual([])
+    const fs: FindFs = { isExecutable: async (p) => files.includes(p), list: async () => [] }
+    const found = await findSoffice(env, platform, fs)
+    expect(found).toBe(expected)
+    expect(await locateSoffice('soffice', env, platform, fs)).toBe(found)
   })
 })

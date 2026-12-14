@@ -394,26 +394,37 @@ async function checkBin() {
       stderr: '',
     }),
   )
-  check('bin stops LibreOffice on Ctrl-C', await interruptBin(bin, dir, 'SIGINT', 130))
-  check('bin stops LibreOffice on SIGTERM', await interruptBin(bin, dir, 'SIGTERM', 143))
+  // The bin must die by the signal, as it does without --libreoffice, once soffice is stopped and its folder removed.
+  check('bin stops LibreOffice on Ctrl-C and dies by SIGINT', await interruptBin(bin, dir, 'SIGINT'))
+  check('bin stops LibreOffice on SIGTERM and dies by SIGTERM', await interruptBin(bin, dir, 'SIGTERM'))
+  check('bin stops LibreOffice on SIGHUP and dies by SIGHUP', await interruptBin(bin, dir, 'SIGHUP'))
+  // bash ends a loop on Ctrl-C only when the child died of SIGINT ("wait and cooperative exit").
+  if (existsSync('/bin/bash'))
+    check('bash loop over the bin ends on Ctrl-C', await interruptBin(bin, dir, 'SIGINT', { loop: true }))
+  else console.log('skipped: bash loop over the bin (no /bin/bash)')
 }
 
 /**
- * Runs `bin <odp> --libreoffice=<fake soffice>` on an ODP that makes the fake soffice hang, with TMPDIR in a fresh
- * folder, and sends `signal` to the bin once the fake soffice has written its pids. Undefined when the bin exits with
- * `code` and prints nothing, the fake soffice and its child die, and no js-officeparser-* folder is left in TMPDIR.
+ * Runs the bin with --libreoffice=<fake soffice> on an ODP that makes the fake soffice hang, with TMPDIR in a fresh
+ * folder, and sends `signal` once the fake soffice has written its pids: to the bin, or with `loop`, to the process
+ * group of a bash loop over two such runs, as a terminal's Ctrl-C does. Undefined when the bin (and bash) died by
+ * `signal` with nothing printed, the fake soffice and its child died, TMPDIR held the conversion folder before the
+ * signal and nothing after it, and the loop never started its second run.
  */
-async function interruptBin(bin, cwd, signal, code) {
+async function interruptBin(bin, cwd, signal, { loop = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jsop-smoke-'))
   const tmp = join(root, 'tmp')
-  const pidfile = join(root, 'pids')
-  const odp = join(root, 'hang.odp')
-  let pids = []
+  const pidfiles = [join(root, 'pids1'), join(root, 'pids2')]
+  const option = `--libreoffice=${FAKE_SOFFICE}`
+  let child
   try {
     mkdirSync(tmp)
-    writeFileSync(odp, fakeOdp(`hang ${pidfile}`))
-    const env = { ...process.env, TMPDIR: tmp }
-    const child = spawn(bin, [odp, `--libreoffice=${FAKE_SOFFICE}`], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    for (const [i, pidfile] of pidfiles.entries())
+      writeFileSync(join(root, `hang${i + 1}.odp`), fakeOdp(`hang ${pidfile}`))
+    const options = { cwd, env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'], detached: loop }
+    child = loop
+      ? spawn('/bin/bash', ['-c', 'for i in 1 2; do "$0" "$1/hang$i.odp" "$2"; done', bin, root, option], options)
+      : spawn(bin, [join(root, 'hang1.odp'), option], options)
     const run = { status: null, stdout: '', stderr: '' }
     child.stdout.setEncoding('utf8').on('data', (s) => {
       run.stdout += s
@@ -431,27 +442,39 @@ async function interruptBin(bin, cwd, signal, code) {
         resolve()
       })
     })
-    if (!(await waitFor(() => existsSync(pidfile), 10_000))) {
-      child.kill('SIGKILL')
-      await closed
+    if (!(await waitFor(() => existsSync(pidfiles[0]), 10_000)))
       return `the fake soffice wrote no pids within 10 s\n${failure(run)}`
-    }
-    pids = readFileSync(pidfile, 'utf8').trim().split(/\s+/).map(Number)
-    child.kill(signal)
-    if (!(await waitFor(closed, 10_000))) {
-      child.kill('SIGKILL')
-      return `the bin did not exit within 10 s of ${signal}\n${failure(run)}`
-    }
-    const problem = expect(run, { status: code, stdout: '', stderr: '' })
+    // The pids are written after the conversion folder is made, so its absence below means something.
+    const before = readdirSync(tmp)
+    if (before.length !== 1 || !before[0].startsWith('js-officeparser-'))
+      return `TMPDIR does not hold the conversion folder alone: ${JSON.stringify(before)}`
+    if (loop) process.kill(-child.pid, signal)
+    else child.kill(signal)
+    if (!(await waitFor(closed, 10_000))) return `${loop ? 'bash' : 'the bin'} did not end within 10 s of ${signal}`
+    const problem = expect(run, { status: signal, stdout: '', stderr: '' })
     if (problem !== undefined) return problem
-    if (!(await waitFor(() => !pids.some(alive), 5000))) return `still running 5 s after the bin exited: ${pids}`
-    const left = readdirSync(tmp).filter((name) => name.startsWith('js-officeparser-'))
-    return left.length === 0 ? undefined : `left in TMPDIR: ${left.join(', ')}`
+    const pids = readPids(pidfiles[0])
+    if (!(await waitFor(() => !pids.some(alive), 5000))) return `still running 5 s after the bin ended: ${pids}`
+    if (existsSync(pidfiles[1])) return 'the loop went on to its second run'
+    const after = readdirSync(tmp)
+    return after.length === 0 ? undefined : `left in TMPDIR: ${after.join(', ')}`
   } finally {
-    // After a failure, nothing of the fake soffice's process group may keep running.
-    if (pids.some(alive)) killGroup(pids[0])
+    // After a failure, nothing started here may keep running: the bin (or bash) and each fake soffice's group.
+    if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      if (loop) killGroup(child.pid)
+      else child.kill('SIGKILL')
+    }
+    for (const pidfile of pidfiles) {
+      const pids = existsSync(pidfile) ? readPids(pidfile) : []
+      if (pids.some(alive)) killGroup(pids[0])
+    }
     rmSync(root, { recursive: true, force: true })
   }
+}
+
+/** The pids a fake soffice wrote: its own, then its child's. */
+function readPids(pidfile) {
+  return readFileSync(pidfile, 'utf8').trim().split(/\s+/).map(Number)
 }
 
 /** Whether a process with this pid exists; one we may not signal (EPERM) exists too. */

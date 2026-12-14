@@ -503,6 +503,8 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
     const { out, io: x } = io({ 'a.doc': fakeDoc(`hang ${pids}`) }, async () => FAKE_SOFFICE)
     const code = runCli(['a.doc', '--libreoffice'], x, { signal: c.signal })
     await waitUntil(() => existsSync(pids))
+    // The fake soffice writes its pids after the conversion folder is made: the emptiness checked below means something.
+    expect(readdirSync(tmp)).toEqual([expect.stringMatching(/^js-officeparser-/)])
     c.abort(new Error('interrupted by SIGINT'))
     expect(await code).toBe(130)
     expect(out).toEqual({ stdout: '', stderr: '' })
@@ -561,6 +563,27 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
     const x = io({ 'a.doc': doc() }, locate)
     expect(await runCli(['--libreoffice=/a/soffice', 'a.doc', '--libreoffice'], x.io)).toBe(0)
     expect(locate.mock.calls).toEqual([[undefined]])
+  })
+  it('an interrupt while stdout is backed up ends the run at once, with nothing more written', async () => {
+    for (const argv of [
+      ['a.pptx', '--libreoffice', '--json'],
+      ['a.pptx', '--libreoffice'],
+    ]) {
+      const c = new AbortController()
+      const x = io({ 'a.pptx': deck }, async () => FAKE_SOFFICE)
+      const writes: string[] = []
+      // A reader that stopped reading: stdout never drains.
+      x.io.stdout = (s: string) => {
+        writes.push(s)
+        if (writes.length === 1) setImmediate(() => c.abort(new Error('interrupted by SIGINT')))
+        return new Promise<void>(() => {})
+      }
+      expect(await runCli(argv, x.io, { signal: c.signal }), argv.join(' ')).toBe(130)
+      expect(writes, argv.join(' ')).toHaveLength(1)
+      // Text mode: the hidden-content note does not follow either.
+      expect(x.out.stderr, argv.join(' ')).toBe('')
+      expect(getEventListeners(c.signal, 'abort')).toEqual([])
+    }
   })
   it('a file read natively needs LibreOffice found, but is not converted', async () => {
     const { out, io: x } = io({ 'a.pptx': deck }, async () => FAKE_SOFFICE)

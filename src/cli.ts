@@ -40,18 +40,31 @@ process.stderr.on('error', () => {})
 
 // --libreoffice: on POSIX soffice runs in its own process group, which a terminal's Ctrl-C never reaches. Without a
 // handler only node would die, and soffice would keep running with its temporary folder left behind. So with that
-// option SIGINT and SIGTERM abort the run instead: the converter kills the process tree and removes the folder, then
-// the event loop empties and node exits by itself with the code a shell reports for the signal. Each handler runs
-// once: a second Ctrl-C falls back to Node's default. Without the option, a signal behaves as it always did.
+// option SIGINT, SIGTERM and SIGHUP (a closed terminal) abort the run instead: the converter kills the process tree and
+// removes the folder. Once that is done the event loop is empty ('beforeExit'), and node raises the same signal again
+// to die by it, as it does without the option: a shell tells a death by SIGINT from an exit, and bash ends a loop on
+// Ctrl-C only when the child died of SIGINT. Where a signal cannot be raised (win32) the exit code is the one a shell
+// reports for it. Each handler runs once, and all are removed once runCli settles: another signal then gets Node's
+// default.
 const argv = process.argv.slice(2)
 const controller = new AbortController()
-const STOP_CODES = { SIGINT: 130, SIGTERM: 143 } as const
-let stopCode: number | undefined
+const STOP_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const
+let stopped: keyof typeof STOP_CODES | undefined
 const handlers: Array<[NodeJS.Signals, () => void]> = []
+const removeHandlers = (): void => {
+  for (const [name, onSignal] of handlers) process.off(name, onSignal)
+}
 if (argv.some((arg) => arg === '--libreoffice' || arg.startsWith('--libreoffice='))) {
-  for (const name of ['SIGINT', 'SIGTERM'] as const) {
+  for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) {
     const onSignal = (): void => {
-      stopCode ??= STOP_CODES[name]
+      if (stopped === undefined) {
+        stopped = name
+        process.once('beforeExit', () => {
+          // With no listener left, the signal takes its default action and ends the process.
+          removeHandlers()
+          if (process.platform !== 'win32') process.kill(process.pid, name)
+        })
+      }
       controller.abort(new Error(`interrupted by ${name}`))
       // A read of stdin (input "-") would otherwise wait for input that may never come.
       process.stdin.destroy()
@@ -60,16 +73,12 @@ if (argv.some((arg) => arg === '--libreoffice' || arg.startsWith('--libreoffice=
     process.once(name, onSignal)
   }
 }
-/** Once runCli has settled, a signal behaves as it does without the option. */
-const removeHandlers = (): void => {
-  for (const [name, onSignal] of handlers) process.off(name, onSignal)
-}
 
 runCli(argv, io, { signal: controller.signal }).then(
   (code) => {
     removeHandlers()
     // A failed stdout write may have set exit code 2 already.
-    process.exitCode ??= stopCode ?? code
+    process.exitCode ??= stopped === undefined ? code : STOP_CODES[stopped]
   },
   (err) => {
     removeHandlers()

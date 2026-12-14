@@ -165,7 +165,7 @@ What an import adds to a bundle, measured with size-limit (ESM, minified and gzi
 
 (Node.js only; the size leaves out the Node.js built-in modules it imports)
 
-The command-line tool adds 2.13 kB on top of the root entry.
+The command-line tool adds 3.06 kB on top of the root and libreoffice entries it imports.
 
 ## Quick start
 
@@ -862,8 +862,8 @@ js-officeparser --help | --version
 | `1`       | A document error.                                                                                   |
 | `2`       | A usage error, a file that cannot be read, output that cannot be written, or LibreOffice not found. |
 
-Ctrl-C (SIGINT) or SIGTERM stops a running LibreOffice conversion and removes its temporary folder before the command
-exits (130 or 143, as the shell reports for a signal).
+Ctrl-C (SIGINT), SIGTERM or SIGHUP stops a running LibreOffice conversion and removes its temporary folder; then the
+command ends by that signal, as it does without `--libreoffice` (a shell reports 130, 143 or 129).
 
 A failed write stops the output and is reported in one error line (in text mode the warnings and the note still
 follow on stderr); it gives `2` even for a document error. When a pipe's reader stops early (`| head`), the rest is
