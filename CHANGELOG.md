@@ -12,6 +12,9 @@
   warning, or `CORRUPT` for a part the document cannot be read without), and the relationships of a part whose own
   name is longer than 1,024 characters are not read (`PART_SKIPPED` for its rels part, `CORRUPT` for the main part).
   The result is unchanged for every file without such names; Office and LibreOffice write none.
+- DOCX: the text of a table nested in other tables is read once, however deep the tables are nested. Each level read
+  it again before, in one piece that a `signal` could not interrupt, so a file of a few kilobytes could block the event
+  loop for seconds. The result is unchanged.
 
 ## 2.4.0
 

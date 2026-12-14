@@ -8,7 +8,7 @@ import {
   tableText,
 } from '../../core/result'
 import { detach } from '../../core/strings'
-import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../text/normalize'
+import { normalizeText, TextBuffer, type TextKind } from '../../text/normalize'
 import { knownColumns, spanAt, TableGrid } from './grid'
 
 // The shared output rules of the word-processing readers (roadmap §3.1; spec §7.1, §7.2, §8.3, §8.6). DOCX writes its
@@ -74,7 +74,10 @@ interface Segment {
   count: number
 }
 
-/** Paragraphs that end up in a cell's text: joined with '\n' in one TextBuffer ('cell'). */
+/**
+ * Paragraphs that end up in a cell's text: joined with '\n' in one TextBuffer, 'cell' for a cell of a table block
+ * (`rows` keeps its line breaks), 'line' for a cell of a flattened table (only its line is shown).
+ */
 interface Lines {
   readonly text: TextBuffer
   /** Whether a paragraph has been appended: the next one gets a '\n' first. */
@@ -398,7 +401,7 @@ export class WordprocBuilder {
   beginCell(columns?: number): void {
     const table = this.#table('beginCell', true)
     const before = table.type === 'grid' ? table.held : table.before + table.text.length
-    const content = lines(this.#room(before))
+    const content = lines(this.#room(before), table.type === 'grid' ? 'cell' : 'line')
     this.#frames.push({ type: 'cell', columns: columns ?? 1, before, content, waiting: [], ...flowState() })
   }
 
@@ -423,11 +426,10 @@ export class WordprocBuilder {
     this.#end(cell)
     this.#frames.pop()
     const table = this.#frames.at(-1) as Table
-    const length = cell.content.text.length
-    const text = cell.content.text.take()
+    const text = cell.content.text
     if (table.type === 'grid') {
-      table.held += length
-      table.grid.cell(text, cell.columns)
+      table.held += text.length
+      table.grid.cell(text.take(), cell.columns)
     } else {
       this.#position(table, text, cell.columns)
     }
@@ -450,7 +452,12 @@ export class WordprocBuilder {
     this.#frames.pop()
     if (table.type === 'flat') {
       // TextBuffer.length is 0 exactly when the text has no character normalizeText keeps.
-      if (table.text.length > 0) this.#emit(this.#frames.at(-1) as Flow, PARAGRAPH, table.text.take())
+      if (table.text.length === 0) return
+      const flow = this.#frames.at(-1) as Flow
+      // In a cell, or a box in one, its text is passed on without being read again: a text costs one pass however
+      // deep its tables are nested.
+      if (flow.type === 'cell' || flow.type === 'cell-box') absorbParagraph(flow.content, table.text)
+      else this.#emit(flow, PARAGRAPH, table.text.take())
       return
     }
     const { part, repeats } = this.#story as Story
@@ -475,7 +482,8 @@ export class WordprocBuilder {
       this.#frames.push({ type: 'box', before, beforeCount, held, waiting: [], waitingCount: 0, ...flowState() })
     } else {
       const before = this.#known(flow)
-      this.#frames.push({ type: 'cell-box', before, content: lines(this.#room(before)), waiting: [], ...flowState() })
+      const content = lines(this.#room(before), flow.content.text.kind)
+      this.#frames.push({ type: 'cell-box', before, content, waiting: [], ...flowState() })
     }
   }
 
@@ -637,21 +645,22 @@ export class WordprocBuilder {
 
   /**
    * Writes a position of the open row of a flattened table: the text of a cell over `columns` positions (spanAt), or
-   * none (`text` null: covered or skipped). Positions without text are written only when one with text follows them
-   * in the row (tableLine drops trailing empty cells), and so are the rows without text between two with text.
+   * none (`cell` null: covered or skipped). Positions without text are written only when one with text follows them
+   * in the row (tableLine drops trailing empty cells), and so are the rows without text between two with text. The
+   * cell's text, a buffer of kind 'line', is taken in as its line without being read again (TextBuffer.absorbLine).
    */
-  #position(table: FlatTable, text: string | null, columns: number): void {
+  #position(table: FlatTable, cell: TextBuffer | null, columns: number): void {
     const span = spanAt(columns, table.columns, table.cursor)
     table.cursor += span
-    const line = text === null ? '' : tableLine([text])
-    if (line === '') {
+    // TextBuffer.length is 0 exactly when the text has no character normalizeText keeps: its line is ''.
+    if (cell === null || cell.length === 0) {
       table.gap += span
       return
     }
     const out = table.text
     if (!table.written && table.lines > 0) appendRepeated(out, '\n', table.blank + 1)
     appendRepeated(out, ' | ', table.written ? table.gap + 1 : table.gap)
-    out.append(line)
+    out.absorbLine(cell)
     table.written = true
     table.gap = span - 1
   }
@@ -696,9 +705,12 @@ function flowState(): FlowState {
   return { join: undefined, anchored: 0, waitingSize: 0 }
 }
 
-/** The kind of text the paragraphs of `flow` end up in: a cell's text in a cell or a box in one, else blocks. */
+/**
+ * The kind of text the paragraphs of `flow` end up in: in a cell or a box in one, that of the cell's text ('cell' in a
+ * table block, 'line' in a flattened table), else blocks.
+ */
 function textKind(flow: Flow): TextKind {
-  return flow.type === 'cell' || flow.type === 'cell-box' ? 'cell' : 'block'
+  return flow.type === 'cell' || flow.type === 'cell-box' ? flow.content.text.kind : 'block'
 }
 
 function segment(): Segment {
@@ -737,8 +749,8 @@ function pop(s: Segment): void {
   s.count--
 }
 
-function lines(max: number): Lines {
-  return { text: new TextBuffer(max, 'cell'), lines: false }
+function lines(max: number, kind: TextKind): Lines {
+  return { text: new TextBuffer(max, kind), lines: false }
 }
 
 /** Appends one paragraph to `l`, after a '\n' when it is not the first. */
@@ -746,6 +758,16 @@ function appendLine(l: Lines, text: string): void {
   if (l.lines) l.text.append('\n')
   l.lines = true
   l.text.append(text)
+}
+
+/**
+ * Appends the paragraph `text` holds to `l` as appendLine would append its text, without reading it again
+ * (TextBuffer.absorb). `text` is not to be used again.
+ */
+function absorbParagraph(l: Lines, text: TextBuffer): void {
+  if (l.lines) l.text.append('\n')
+  l.lines = true
+  l.text.absorb(text)
 }
 
 /**

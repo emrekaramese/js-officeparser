@@ -2,6 +2,7 @@ import { resolveOptions } from '../../../../src/api/options.ts'
 import type { ExtractOptions, ExtractSuccess } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { WordprocBuilder } from '../../../../src/formats/wordproc/builder.ts'
+import { TextBuffer } from '../../../../src/text/normalize.ts'
 import { bigString, MiB, retainedBytes } from '../../../helpers/heap.ts'
 
 const P = { kind: 'paragraph' } as const
@@ -1439,4 +1440,162 @@ it('outputs whole a document whose limits are just what it needs, and reports an
     expect(run(calls, { limits: { maxBlocks: Math.floor(next() * blocks) } }).status).toBe('partial')
   }
   expect(checked).toBeGreaterThan(1000)
+})
+
+// DOCX-24: a nested table's text is passed up without being read again, and gives the output it gave before.
+it('passes the text of nested tables on without reading it again: the characters read do not grow with the depth', () => {
+  const text = 'kelime '.repeat(2000)
+  /** The characters given to TextBuffer.append while `text` is written in the innermost of `depth` nested tables. */
+  const read = (depth: number): number => {
+    const append = vi.spyOn(TextBuffer.prototype, 'append')
+    const r = build((wb) => {
+      wb.beginStory('body')
+      for (let d = 0; d < depth; d++) {
+        wb.beginTable()
+        wb.beginRow()
+        wb.beginCell()
+      }
+      wb.paragraph(text, P)
+      for (let d = 0; d < depth; d++) {
+        wb.endCell()
+        wb.endRow()
+        wb.endTable()
+      }
+      wb.endStory()
+    })
+    const chars = append.mock.calls.reduce((n, [raw]) => n + raw.length, 0)
+    append.mockRestore()
+    expect([r.status, r.text]).toEqual(['ok', text.trim()])
+    return chars
+  }
+  // Once, into the innermost cell: 2.4.0 read it twice more at each level (236 more times at depth 119).
+  expect([read(1), read(2), read(60), read(119)]).toEqual([14_000, 14_000, 14_000, 14_000])
+})
+it('gives nested tables three deep the text it gave before: rows are lines in `rows`, deeper ones spaces', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable()
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('dış', P)
+    wb.beginTable()
+    wb.beginRow()
+    wb.beginCell()
+    wb.paragraph('a1\na2', P)
+    wb.beginTable()
+    wb.beginRow()
+    cell(wb, 'b1')
+    cell(wb, 'b2')
+    wb.endRow()
+    wb.beginRow()
+    wb.skipCells(1)
+    cell(wb, 'b3', 'b4')
+    wb.endRow()
+    wb.endTable()
+    wb.beginTextBox()
+    wb.paragraph('kutu1', P)
+    wb.paragraph('', P)
+    wb.paragraph('kutu2', P)
+    wb.endTextBox()
+    wb.paragraph('a3', P, { joinNext: true })
+    wb.paragraph('\na4', P)
+    wb.endCell()
+    cell(wb, 'A2')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, ' ')
+    cell(wb, 'A3')
+    wb.endRow()
+    wb.endTable()
+    wb.paragraph('son', P)
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  expect(rowsOf(r)).toEqual([['dış\na1 a2 b1 | b2 | b3 b4 a3 a4 kutu1 kutu2 | A2\n| A3\nson']])
+  expect(r.text).toBe('dış a1 a2 b1 | b2 | b3 b4 a3 a4 kutu1 kutu2 | A2 | A3 son')
+})
+it('a nested table cut at its room does not close the cell around it to the text box waiting there (no silent cut)', () => {
+  const r = build(
+    (wb) => {
+      wb.beginStory('body')
+      wb.paragraph('önce', P)
+      wb.beginTable()
+      wb.beginRow()
+      wb.beginCell()
+      wb.beginTextBox()
+      wb.paragraph('kutu-metni-1234', P)
+      wb.endTextBox()
+      wb.beginTable()
+      wb.beginRow()
+      cell(wb, 'icerdeki tablo')
+      wb.endRow()
+      wb.endTable()
+      wb.endCell()
+      wb.endRow()
+      expect(() => wb.endTable()).toThrow(StopReading)
+    },
+    { limits: { maxOutputChars: 20 } },
+  )
+  // The nested table has room for 5 characters (20, less the 15 of the box that waits) and is cut at 6. With the box
+  // the cell has 22: its row is cut and reported. A cell closed at the nested table's cut would show 'icerde' alone.
+  expect([r.status, r.text, r.warnings.map((w) => w.limit)]).toEqual(['partial', 'önce', ['maxOutputChars']])
+})
+it('a nested table past the output limit fails in error mode as it did, wherever it is cut', () => {
+  const run = (maxOutputChars: number): unknown => {
+    const out = new ResultBuilder('docx', resolveOptions({ limits: { maxOutputChars }, onOutputLimit: 'error' }))
+    const wb = new WordprocBuilder(out)
+    try {
+      wb.beginStory('body')
+      wb.beginTable()
+      wb.beginRow()
+      wb.beginCell()
+      wb.beginTable()
+      wb.beginRow()
+      cell(wb, 'icerdeki tablo')
+      cell(wb, 'ikinci')
+      wb.endRow()
+      wb.endTable()
+      wb.endCell()
+      wb.endRow()
+      wb.endTable()
+      wb.endStory()
+    } catch (err) {
+      return err
+    }
+    return out.finish({}).text
+  }
+  for (const max of [0, 5, 13, 22])
+    expect(run(max)).toMatchObject({ name: 'DocError', code: 'LIMIT_EXCEEDED', limit: 'maxOutputChars' })
+  expect(run(23)).toBe('icerdeki tablo | ikinci')
+})
+it('a nested cell that holds only line breaks, blanks or deleted characters is an empty position', () => {
+  const r = build((wb) => {
+    wb.beginStory('body')
+    wb.beginTable()
+    wb.beginRow()
+    wb.beginCell()
+    wb.beginTable()
+    wb.beginRow()
+    cell(wb, 'a')
+    cell(wb, '\n \t', '\u00ad', '\r\n')
+    cell(wb, 'b\r', '\nc')
+    cell(wb, '\u200b')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, ' ', '')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, '\n')
+    cell(wb, 'd')
+    wb.endRow()
+    wb.endTable()
+    wb.endCell()
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+  })
+  // The lines are 'a |  | b c', '' and ' | d' (tableLine); the cell that holds them trims each and joins its blanks.
+  expect(rowsOf(r)).toEqual([['a | | b c\n\n| d']])
 })

@@ -1,6 +1,7 @@
 // The adversarial set of Plan 2 (roadmap §8.2, DOCX row), through the public entry point.
 import { EDGE_LIMITS } from '../../src/api/limits.ts'
 import { extract } from '../../src/index.ts'
+import { TextBuffer } from '../../src/text/normalize.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { buildDocx, DOCX_REL, type DocxSpec, w } from '../helpers/docx.ts'
 import { heldWhileReading, MiB } from '../helpers/heap.ts'
@@ -324,4 +325,41 @@ it('style chains resolve in bounded time: 50k styles whose chains are maxXmlDept
     [511, true],
   ] as const)
     expect(await timed(n, cyclic, 'S510')).toBeLessThan(3 * baseline + 300)
+})
+
+describe('tables nested in tables (DOCX-24)', () => {
+  const nested = (depth: number, inner: string) =>
+    `${'<w:tbl><w:tr><w:tc>'.repeat(depth)}${inner}${'</w:tc></w:tr></w:tbl>'.repeat(depth)}`
+  const words = (chars: number) => 'kelime '.repeat(Math.ceil(chars / 7)).slice(0, chars)
+
+  it('150 nested tables around 200,000 characters read them as often as one table does', async () => {
+    /** The characters given to TextBuffer.append while the document is read. */
+    const read = async (depth: number): Promise<number> => {
+      const doc = buildDocx({ body: nested(depth, w.para(words(200_000))) })
+      const append = vi.spyOn(TextBuffer.prototype, 'append')
+      const r = asSuccess(await extract(doc))
+      const chars = append.mock.calls.reduce((n, [raw]) => n + raw.length, 0)
+      append.mockRestore()
+      expect([r.status, r.text.length, r.warnings]).toEqual(['ok', 200_000, []])
+      return chars
+    }
+    // Twice: as the paragraph is read, and as it is written into its cell. 2.4.0 read it 300 times at depth 150.
+    expect([await read(1), await read(150)]).toEqual([400_000, 400_000])
+  })
+  it('150 nested tables around 2M characters take no longer than five tables around them', {
+    timeout: 60_000,
+  }, async () => {
+    const timed = async (depth: number) => {
+      const doc = buildDocx({ body: nested(depth, w.para(words(2_000_000))) })
+      const started = performance.now()
+      const r = asSuccess(await extract(doc))
+      return { ms: performance.now() - started, chars: r.stats.chars }
+    }
+    await timed(5) // compiles the path first
+    const baseline = await timed(5)
+    const probe = await timed(150)
+    expect(probe.chars).toBe(baseline.chars)
+    // 2.4.0 took some 40 ms for each level here: 6 seconds, in one piece that no signal could stop.
+    expect(probe.ms).toBeLessThan(5 * baseline.ms + 500)
+  })
 })
