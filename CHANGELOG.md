@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.3.0
+
 ### Added
 
 - `js-officeparser/libreoffice` (Node.js only): `libreOffice()`, a converter for the `convert` hook that runs
