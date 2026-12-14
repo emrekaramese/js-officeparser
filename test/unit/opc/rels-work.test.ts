@@ -132,3 +132,23 @@ it('reads the relationships of a part whose name is exactly at the bound', async
   )
   expect((await pkg.rels(name)).get('rId1')?.target).toBe(name.replace('/s.xml', '/n.xml'))
 })
+
+it('counts an escape in a Target as one character against the bound, as names of non-Latin letters are written', async () => {
+  // 120 letters of three bytes: 1,091 characters as written (each letter is %XX%XX%XX), 371 with an escape as one.
+  const name = '中'.repeat(120)
+  const written = `slides/${encodeURIComponent(name)}.xml`
+  // 1,100 escapes: 3,311 characters as written, 1,111 with an escape as one, past the bound.
+  const past = `slides/${'%41'.repeat(1100)}.xml`
+  const pkg = await openPackage(
+    ...(await zipOf({
+      'ppt/_rels/presentation.xml.rels': RELS(REL('rId1', 'slide', written), REL('rId2', 'slide', past)),
+      [`ppt/slides/${name}.xml`]: '<a/>',
+    })),
+  )
+  const rels = await pkg.rels('ppt/presentation.xml')
+  expect(written.length).toBe(1091)
+  expect(rels.targetAt(0)).toBe(`ppt/slides/${name}.xml`)
+  expect(pkg.has(rels.targetAt(0))).toBe(true)
+  expect(rels.targetAt(1).endsWith(`…3311:${hash(past)}`)).toBe(true)
+  expect(pkg.has(rels.targetAt(1))).toBe(false)
+})

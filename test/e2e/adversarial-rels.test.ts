@@ -379,3 +379,19 @@ describe('a part whose own name is past the bound: its relationships are not rea
     expect(f.error).toMatchObject({ code: 'CORRUPT', part: `${folder}/_rels/workbook.xml.rels`, message: MESSAGE })
   })
 })
+
+it('DOCX: a header whose name of 170 Turkish letters is written with escapes is read as before', async () => {
+  // Each letter is two bytes, %XX%XX as written: a Target of 1,037 characters, a name of 182.
+  const name = `ust-${'ğ'.repeat(170)}`
+  const target = `${encodeURIComponent(name)}.xml`
+  expect(target.length).toBeGreaterThan(1024)
+  const r = await read(
+    buildDocx({
+      body: w.p(w.r('x'), '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'),
+      rels: [{ id: 'rIdH', type: DOCX_REL.header, target }],
+      parts: { [`word/${name}.xml`]: storyXml('hdr', 'Üst bilgi') },
+    }),
+  )
+  expect([r.status, r.warnings]).toEqual(['ok', []])
+  expect(r.blocks.filter((b) => b.source.part === 'header').map((b) => b.text)).toEqual(['Üst bilgi'])
+})

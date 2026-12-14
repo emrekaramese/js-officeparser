@@ -1,10 +1,10 @@
 import { normalizeZipName } from '../zip/archive'
 
 /**
- * The longest part name a relationship is followed from or to, in UTF-16 code units: the name of a part whose
- * relationships are read (OpcPackage.rels), and a Target as written (RelsReader). Longer ones lead nowhere (spec §9):
- * what following a relationship costs is bounded by this, not by what the document writes. It is what a PART_SKIPPED
- * warning shows of a part name; the names Office and LibreOffice write have a few dozen characters.
+ * The longest Target a relationship is followed by, as written with an escape (`%XX`) counting as one character
+ * (RelsReader), and the longest name of a part whose relationships are read (OpcPackage.rels), in UTF-16 code units. Longer ones lead nowhere (spec §9): what following a
+ * relationship costs is bounded by this, not by what the document writes. It is what a PART_SKIPPED warning shows of a
+ * part name; the names Office and LibreOffice write have a few dozen characters.
  */
 export const MAX_PART_NAME_CHARS = 1024
 

@@ -67,8 +67,9 @@ export function relKind(type: string): string {
  * when it is followed (see FOLLOWED), its kind and its target as written. The texts are one string, about one byte
  * per character (two for all of them once one is not Latin-1), and the rest two Int32Arrays: 12 bytes per relationship
  * and 4 for the index by Id (see idKey). A target is resolved against the source part when it is asked for, the same
- * way each time, and one asked for a second time is kept, within about twice the text (see targetAt). The Id of a relationship that is not followed is kept because it still hides a later
- * relationship with that Id from a lookup (see indexOf).
+ * way each time, and one asked for a second time is kept, within about twice the text (see targetAt). The Id of a
+ * relationship that is not followed is kept because it still hides a later relationship with that Id from a lookup
+ * (see indexOf).
  */
 export class Rels {
   /** No relationships: a part without a rels part, or one whose rels part was skipped. */
@@ -180,7 +181,8 @@ export class Rels {
     this.#asked ??= new Uint8Array(this.length)
     if (this.#asked[index] === 0) this.#asked[index] = 1
     else if (this.#keptChars + part.length <= 2 * this.#text.length + KEPT_SLACK) {
-      this.#kept.set(index, part)
+      // A copy: a name resolved to one piece of the target would be a slice of it and keep all of it alive.
+      this.#kept.set(index, detach(part))
       this.#keptChars += part.length
     }
     return part
@@ -235,6 +237,22 @@ const KEPT_SLACK = 4096
 function standIn(target: string): string {
   // A copy: the slice would keep the whole attribute value alive.
   return detach(`${target.slice(0, MAX_PART_NAME_CHARS)}…${target.length}:${hash(target)}`)
+}
+
+/** An escape in a Target, `%` and two hex digits: one byte of the name it is written for. */
+const ESCAPE = /%[0-9A-Fa-f]{2}/g
+
+/**
+ * Whether the Target `target`, as written, is longer than MAX_PART_NAME_CHARS, each escape (`%XX`) counting as one
+ * character: a name of non-Latin letters is written with an escape for each of their bytes, six or nine characters
+ * for a letter, and stays within the bound as long as its bytes do. A Target of more than three times the bound is
+ * past it however it is written, so no more than that is ever scanned.
+ */
+function pastBound(target: string): boolean {
+  if (target.length <= MAX_PART_NAME_CHARS) return false
+  if (target.length > 3 * MAX_PART_NAME_CHARS) return true
+  const escapes = target.match(ESCAPE)?.length ?? 0
+  return target.length - 2 * escapes > MAX_PART_NAME_CHARS
 }
 
 /** Where the Id of the relationship at `index` of `entries` (see Rels) starts in the text: where the one before ends. */
@@ -327,8 +345,8 @@ function merge(
 
 /**
  * Collects the relationships of a rels part in document order (see Rels). A Relationship without a Type or a Target
- * is left out; a missing Id reads as ''. A followed target longer than MAX_PART_NAME_CHARS is kept as its stand-in
- * (see standIn).
+ * is left out; a missing Id reads as ''. A followed target longer than MAX_PART_NAME_CHARS (see pastBound) is kept as
+ * its stand-in (see standIn).
  */
 export class RelsReader implements XmlHandler {
   readonly #text = new StringJoiner()
@@ -344,7 +362,7 @@ export class RelsReader implements XmlHandler {
     const text = this.#text
     text.append(attrs.get('Id') ?? '')
     this.#entries.push(text.length)
-    if (code !== 0) text.append(target.length > MAX_PART_NAME_CHARS ? standIn(target) : target)
+    if (code !== 0) text.append(pastBound(target) ? standIn(target) : target)
     this.#entries.push(text.length)
     this.#entries.push(code)
   }
