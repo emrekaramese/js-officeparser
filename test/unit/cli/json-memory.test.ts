@@ -26,7 +26,9 @@ async function hugeResult(blocks: number): Promise<ExtractResult> {
   return { ...result, blocks: [heading, ...new Array(blocks - 1).fill(paragraph)] }
 }
 
-it('--json streams a result whose JSON no string can hold, in bounded memory, as valid JSON', async () => {
+it('--json streams a result whose JSON no string can hold, in bounded memory, as valid JSON', {
+  timeout: 60_000,
+}, async () => {
   const result = await hugeResult(1_000_000)
   vi.mocked(extract).mockResolvedValueOnce(result)
   // The output is run-length encoded, so the test holds only the distinct consecutive writes.

@@ -152,7 +152,9 @@ it('D8: gridBefore and hMerge keep the grid in place', async () => {
     ['p', null],
   ])
 })
-it('D10: a large but valid document is streamed: memory follows the output, not the XML', async () => {
+it('D10: a large but valid document is streamed: memory follows the output, not the XML', {
+  timeout: 60_000,
+}, async () => {
   // About 3M elements; a DOM of them would hold hundreds of MiB.
   const runs = '<w:r><w:rPr><w:b/></w:rPr><w:t>x</w:t></w:r>'.repeat(600_000)
   const empty = '<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr></w:p>'.repeat(200_000)

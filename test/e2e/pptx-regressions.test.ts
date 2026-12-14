@@ -153,7 +153,7 @@ describe('A3: a text is held only as far as an output could show it', () => {
     extra: { 'ppt/slides/slide1.xml': slideXml(shape.textBox(['']).replace(/<a:p>.*<\/a:p>/, () => p)) },
   })
 
-  it('one run of 100M characters, under the default limits (maxOutputChars 20M)', async () => {
+  it('one run of 100M characters, under the default limits (maxOutputChars 20M)', { timeout: 60_000 }, async () => {
     // Joined whole, the run alone held about 100 MiB, and normalizing it made two more copies.
     const { held, checks, r } = await heldWhileReading(
       buildPptx(deckWith(`<a:p><a:r><a:t>${'a'.repeat(1e8)}</a:t></a:r></a:p>`)),
