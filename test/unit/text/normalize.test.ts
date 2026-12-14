@@ -294,6 +294,82 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
       { numRuns: 20_000 },
     )
   })
+  it('a line: holds each run of line breaks between two characters as the one space tableLine makes of it', () => {
+    const line = new TextBuffer(Infinity, 'line')
+    line.append('\n a\n\nb \r\n c\td')
+    line.append('\n')
+    expect([line.length, line.take()]).toEqual([7, '\na b c d\n'])
+    fc.assert(
+      fc.property(appended, max, (pieces, limit) => {
+        const text = pieces.join('')
+        const buffer = new TextBuffer(limit, 'line')
+        for (const p of pieces) buffer.append(p)
+        const given = tableLine([text])
+        if (buffer.full) expect(given.length).toBeGreaterThan(limit)
+        else {
+          // Its length is that of its line, and no line break is left between two characters of what it holds.
+          expect(buffer.length).toBe(given.length)
+          const held = buffer.take()
+          expect(tableLine([held])).toBe(given)
+          expect(normalizeText(held)).toBe(given)
+        }
+      }),
+      { numRuns: 20_000 },
+    )
+  })
+  it('a table text that takes in the lines of cells (absorbLine) holds what appending each line would', () => {
+    const cell = fc.record({ between: raw, pieces: appended })
+    fc.assert(
+      fc.property(
+        fc.array(cell, { maxLength: 5 }),
+        max,
+        fc.constantFrom<TextKind>('block', 'cell', 'line'),
+        (cells, limit, kind) => {
+          const taken = new TextBuffer(limit, kind)
+          const scanned = new TextBuffer(limit, kind)
+          for (const c of cells) {
+            // What a flattened table writes between two cells or rows, then the cell.
+            taken.append(c.between)
+            scanned.append(c.between)
+            const fill = (): TextBuffer => {
+              const buffer = new TextBuffer(Infinity, 'line')
+              for (const p of c.pieces) buffer.append(p)
+              return buffer
+            }
+            taken.absorbLine(fill())
+            scanned.append(tableLine([fill().take()]))
+          }
+          // Full the same way; else the same text, to the character.
+          expect(taken.full).toBe(scanned.full)
+          if (!scanned.full) {
+            expect(taken.length).toBe(scanned.length)
+            expect(taken.take()).toBe(scanned.take())
+          }
+        },
+      ),
+      { numRuns: 20_000 },
+    )
+  })
+  it('a buffer that takes in a full one is full only past its own limit, as appending the text that one holds', () => {
+    const cut = (): TextBuffer => {
+      const buffer = new TextBuffer(3, 'cell')
+      buffer.append('abcdefgh')
+      return buffer
+    }
+    expect([cut().full, cut().length, cut().take()]).toEqual([true, 4, 'abcd'])
+    // Room for it: not full, and what comes after is still held.
+    const roomy = new TextBuffer(10, 'cell')
+    roomy.append('x ')
+    roomy.absorb(cut())
+    expect([roomy.full, roomy.length]).toEqual([false, 6])
+    roomy.append(' yz')
+    expect([roomy.full, roomy.take()]).toEqual([false, 'x abcd yz'])
+    // No room for it: full, as before.
+    const tight = new TextBuffer(5, 'cell')
+    tight.append('x ')
+    tight.absorb(cut())
+    expect([tight.full, tight.length]).toEqual([true, 6])
+  })
   it('keeps a CR last and a LF first at its edges, so a CRLF across two texts stays one line break', () => {
     const held = (text: string) => hold([text], 3, 'block').held
     expect(normalizeText(`x${held('a\r')}${held('\nb')}`)).toBe('xa\nb')

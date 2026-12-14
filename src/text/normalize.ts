@@ -157,9 +157,11 @@ const SOFT_HYPHEN = String.fromCharCode(0xad)
 /**
  * What a TextBuffer holds, which sets how its line breaks count towards the output: 'block', the text of a block,
  * where normalizeText keeps each line break between two characters; 'cell', the text of a table cell, whose line in
- * the table text makes those line breaks one space (tableLine) while its value in `rows` keeps them all.
+ * the table text makes those line breaks one space (tableLine) while its value in `rows` keeps them all; 'line', the
+ * text of a cell that is only ever shown as its line (a cell of a table flattened into text), which holds each run of
+ * line breaks between two characters as the one space it becomes.
  */
-export type TextKind = 'block' | 'cell'
+export type TextKind = 'block' | 'cell' | 'line'
 
 /**
  * Joins the raw text of a block or a table cell as it is read, holding no more of it than an output could show (spec
@@ -170,7 +172,8 @@ export type TextKind = 'block' | 'cell'
  *
  * - Characters normalizeText keeps (isKept) are held as they are.
  * - The other characters between two kept ones are held as normalizeText writes them: their line breaks (a CRLF
- *   counting as one) as '\n', else one space when there is a blank among them, else nothing.
+ *   counting as one) as '\n', else one space when there is a blank among them, else nothing. A 'line' holds those
+ *   line breaks as the one space tableLine makes of them.
  * - Those before the first kept character and after the last are held as as many line breaks, else one space, else
  *   (deleted characters only) one soft hyphen; a LF stays first and a CR last, so that joined after a CR or before a
  *   LF they make one line break with it exactly when they did.
@@ -183,12 +186,12 @@ export type TextKind = 'block' | 'cell'
  * line breaks) costs no more than its length. What it holds before its first kept character and after its last is
  * kept as counts until `take`, so a run of line breaks there costs nothing however long it is.
  *
- * A buffer can take in another (absorb) without reading its text again: a text joined from buffers nested to any
- * depth (OMML structures) costs one pass over its characters.
+ * A buffer can take in another (absorb, absorbLine) without reading its text again: a text joined from buffers nested
+ * to any depth (OMML structures, tables in tables) costs one pass over its characters.
  */
 export class TextBuffer {
   readonly #max: number
-  readonly #cell: boolean
+  readonly #kind: TextKind
   /** The text held from the first kept character on (see #leadSpace). */
   readonly #out = new StringJoiner()
   /**
@@ -216,7 +219,12 @@ export class TextBuffer {
 
   constructor(max: number, kind: TextKind) {
     this.#max = max
-    this.#cell = kind === 'cell'
+    this.#kind = kind
+  }
+
+  /** What it holds (see TextKind). */
+  get kind(): TextKind {
+    return this.#kind
   }
 
   /** Whether no output can show the text any more, so nothing more is held (see the class). */
@@ -266,8 +274,9 @@ export class TextBuffer {
 
   /**
    * Appends the text `b` holds as appending the text appended to `b` would, without reading it again: only the counts
-   * at its edges are joined with this buffer's. Once that is past `max` (or `b` is full), this buffer is full, with all
-   * of `b`'s text held. `b` is not to be used again.
+   * at its edges are joined with this buffer's. Once that is past `max`, this buffer is full, with all of `b`'s text
+   * held. A full `b` gives the text it holds, as `append(b.take())` would: this buffer is full only once its own
+   * length is past its own `max`, which may leave more room than `b` had. `b` is not to be used again.
    */
   absorb(b: TextBuffer): void {
     if (this.#full) return
@@ -276,12 +285,26 @@ export class TextBuffer {
       this.#separate()
       this.#out.absorb(b.#out)
       this.#length += b.#length
-      if (b.#full || this.#length > this.#max) {
+      if (this.#length > this.#max) {
         this.#full = true
         return
       }
     }
     if (b.#pending) this.#join(b.#firstLf, b.#breaks, b.#blank, b.#cr)
+  }
+
+  /**
+   * Appends the line of the cell text `b` holds, a buffer of kind 'line', as `append(tableLine([b.take()]))` would,
+   * without reading it again: its text from its first kept character to its last, and nothing of what it holds before
+   * and after them (a line is trimmed). A `b` without a kept character adds nothing. Full as in absorb. `b` is not to
+   * be used again.
+   */
+  absorbLine(b: TextBuffer): void {
+    if (this.#full || !b.#started) return
+    this.#separate()
+    this.#out.absorb(b.#out)
+    this.#length += b.#length
+    if (this.#length > this.#max) this.#full = true
   }
 
   /** Returns the text held (see the class) and starts again empty. */
@@ -351,8 +374,9 @@ export class TextBuffer {
         this.#leadSpace = breaks > 0 ? !this.#firstLf : this.#blank
         this.#leadBreaks = breaks
       } else if (breaks > 0) {
-        this.#out.append('\n'.repeat(breaks))
-        this.#length += this.#cell ? 1 : breaks
+        // In a line they are the one space tableLine makes of them.
+        this.#out.append(this.#kind === 'line' ? ' ' : '\n'.repeat(breaks))
+        this.#length += this.#kind === 'block' ? breaks : 1
       } else if (this.#blank) {
         this.#out.append(' ')
         this.#length++
@@ -373,7 +397,7 @@ export class TextBuffer {
 
   /** The line breaks not held yet, as many as are held for them (see the class). */
   #heldBreaks(): number {
-    return this.#cell ? this.#breaks : Math.min(this.#breaks, this.#max + 1)
+    return this.#kind === 'block' ? Math.min(this.#breaks, this.#max + 1) : this.#breaks
   }
 
   #clear(): void {
