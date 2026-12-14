@@ -9,6 +9,7 @@ import {
 const SCRIPTING = '/org.openoffice.Office.Common/Security/Scripting'
 // [path, name, value, type]. AutoCheckEnabled sits in an extensible group, where LibreOffice needs the value's type:
 // without it LibreOffice stops reading the file there and silently drops every later item (the en-US locale with them).
+// It comes last: its path also depends on onlineupdate.xcd, which distribution builds often leave out.
 const ITEMS: Array<[string, string, string, string?]> = [
   [SCRIPTING, 'MacroSecurityLevel', '3'],
   [SCRIPTING, 'DisableMacrosExecution', 'true'],
@@ -19,15 +20,15 @@ const ITEMS: Array<[string, string, string, string?]> = [
   ['/org.openoffice.Office.Calc/Content/Update', 'Link', '1'],
   ['/org.openoffice.Office.Recovery/AutoSave', 'Enabled', 'false'],
   ['/org.openoffice.Office.Recovery/RecoveryInfo', 'Enabled', 'false'],
+  ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
+  ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
+  ['/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'en-US'],
   [
     "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments",
     'AutoCheckEnabled',
     'false',
     'xs:boolean',
   ],
-  ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
-  ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
-  ['/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'en-US'],
 ]
 
 describe('libreoffice profile', () => {
@@ -48,6 +49,13 @@ describe('libreoffice profile', () => {
       )
     }
     expect(xcu.match(/<item /g)).toHaveLength(ITEMS.length)
+    // Decision 58: no item can follow the one in an extensible group whose path rests on an optional .xcd.
+    expect(
+      xcu
+        .split('\n')
+        .filter((l) => l.startsWith('<item '))
+        .at(-1),
+    ).toContain("Job['UpdateCheck']/Arguments")
   })
 
   it('builds the command line as one element per argument', () => {

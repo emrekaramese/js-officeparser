@@ -3,10 +3,10 @@
 // first: if that does not fire, "nothing happened" under the hardened profile proves nothing. The macro case pins
 // LibreOffice's own behaviour instead (see there).
 // The macro writes only into a scratch folder; the link servers listen on 127.0.0.1 only and close in `finally`.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { strFromU8, unzipSync } from 'fflate'
 import { runSoffice, type SofficeRun } from '../../src/libreoffice/process.ts'
@@ -24,6 +24,8 @@ const SRC_IMAGE = new URL('linked-image.fodt', SRC)
 
 interface Probe {
   fodt: string
+  /** The scratch path `__MARKER__` became. */
+  marker: string
   /** True once the marker file exists or the server got at least one request. */
   fired(): boolean
   /** Closes the server, if there is one. */
@@ -38,7 +40,7 @@ async function probe(src: URL): Promise<Probe> {
   let fodt = readFileSync(src, 'utf8')
   const marker = join(scratchDir(), 'fired')
   fodt = fodt.replaceAll('__MARKER__', marker)
-  if (!fodt.includes('__PORT__')) return { fodt, fired: () => existsSync(marker), close: () => {} }
+  if (!fodt.includes('__PORT__')) return { fodt, marker, fired: () => existsSync(marker), close: () => {} }
   let requests = 0
   const server = createServer((_req, res) => {
     requests++
@@ -51,6 +53,7 @@ async function probe(src: URL): Promise<Probe> {
   const { port } = server.address() as AddressInfo
   return {
     fodt: fodt.replaceAll('__PORT__', String(port)),
+    marker,
     fired: () => existsSync(marker) || requests > 0,
     close: () => {
       server.close()
@@ -131,6 +134,22 @@ function profileItems(xcu: string): Map<string, string | undefined> {
   return items
 }
 
+/** The registry folder of the installation `path` belongs to: ../share/registry (Linux) or ../Resources/registry
+ *  (macOS) from the folder of the real program file. Throws when neither holds a main.xcd. */
+function registryDir(path: string): string {
+  const program = dirname(realpathSync(path))
+  const dirs = [join(program, '..', 'share', 'registry'), join(program, '..', 'Resources', 'registry')]
+  const dir = dirs.find((d) => existsSync(join(d, 'main.xcd')))
+  if (dir === undefined) throw new Error(`No LibreOffice registry folder (main.xcd) in ${dirs.join(' or ')}`)
+  return dir
+}
+
+const UPDATE_CHECK =
+  "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments AutoCheckEnabled"
+
+/** The text of a DOCX's main document part. */
+const documentXml = (docx: Uint8Array): string => strFromU8(unzipSync(docx)['word/document.xml'] ?? new Uint8Array())
+
 // POSIX only, like every test that starts a process.
 describe.runIf(soffice !== undefined && process.platform !== 'win32')('oracle: the hardened profile', () => {
   // A pin of LibreOffice's behaviour, not a control-then-hardened check (developer decision). LibreOffice 26.8.2.2's
@@ -145,12 +164,27 @@ describe.runIf(soffice !== undefined && process.platform !== 'win32')('oracle: t
     timeout: 360_000,
   }, async () => {
     const open = await probe(SRC_MACRO)
-    await convertWithProfile(soffice as string, open.fodt, OPEN)
+    // The probe is armed: the macro writes the marker, and the load binding resolves (decision 71: without xmlns:dom,
+    // LibreOffice dropped the binding on import, and "no marker" would prove nothing about macros).
+    expect(open.fodt).toContain(`Open "${open.marker}" For Output`)
+    expect(open.fodt).toContain('xmlns:dom="http://www.w3.org/2001/xml-events"')
+    expect(open.fodt).toContain(
+      'script:event-name="dom:load" xlink:type="simple" xlink:href="vnd.sun.star.script:Standard.Module1.Main?language=Basic&amp;location=document"',
+    )
+    const { run, output } = await convertWithProfile(soffice as string, open.fodt, OPEN)
+    expect(run).toMatchObject({ code: 0, signal: null, timedOut: false })
+    expect(documentXml(readFileSync(output))).toContain('Macro probe.')
     expect(open.fired(), 'LibreOffice ran a document macro during a conversion: recheck the hardened profile').toBe(
       false,
     )
     const hardened = await probe(SRC_MACRO)
-    await convertWithLibreOffice(enc(hardened.fodt), { path: soffice as string, to: 'docx', extension: 'fodt' })
+    expect(hardened.fodt).toContain(`Open "${hardened.marker}" For Output`)
+    const docx = await convertWithLibreOffice(enc(hardened.fodt), {
+      path: soffice as string,
+      to: 'docx',
+      extension: 'fodt',
+    })
+    expect(documentXml(docx)).toContain('Macro probe.')
     expect(hardened.fired()).toBe(false)
   })
 
@@ -184,18 +218,26 @@ describe.runIf(soffice !== undefined && process.platform !== 'win32')('oracle: t
     expect(existsSync(output)).toBe(true)
     const written = profileItems(registryModifications())
     expect(written.size).toBe(registryModifications().match(/<item /g)?.length)
+    expect(written.has(UPDATE_CHECK)).toBe(true)
     const after = profileItems(readFileSync(join(profile, 'user', 'registrymodifications.xcu'), 'utf8'))
     expect(after.size, 'LibreOffice rewrote the profile with its own items').toBeGreaterThan(written.size)
+    // The UpdateCheck job is defined only by onlineupdate.xcd, which distribution builds often leave out. LibreOffice
+    // then ignores the item for the missing set member ("item of bad path"), reads on, and leaves it out of its rewrite.
+    // Only that one item is excused, and only then: every other item must survive with its value.
+    if (!existsSync(join(registryDir(soffice as string), 'onlineupdate.xcd'))) {
+      expect(after.has(UPDATE_CHECK), 'without onlineupdate.xcd LibreOffice ignores the UpdateCheck item').toBe(false)
+      written.delete(UPDATE_CHECK)
+    }
     expect(Object.fromEntries([...written.keys()].map((k) => [k, after.get(k)]))).toEqual(Object.fromEntries(written))
 
-    const doc = readFileSync(new URL('../fixtures/real/legacy-word.doc', import.meta.url))
+    // The locale must come from the profile: the source sets no language of its own.
+    expect(source).not.toMatch(/fo:language|fo:country|dc:language/)
     const parts = unzipSync(
-      await convertWithLibreOffice(doc, { path: soffice as string, to: 'docx', extension: 'doc' }),
+      await convertWithLibreOffice(enc(source), { path: soffice as string, to: 'docx', extension: 'fodt' }),
     )
     for (const [part, data] of Object.entries(parts))
       if (/\.(xml|rels)$/.test(part)) expect(strFromU8(data), part).not.toMatch(/en-TR|fo:country="TR"/)
-    const core = parts['docProps/core.xml']
-    const language = core && /<dc:language>([^<]*)<\/dc:language>/.exec(strFromU8(core))?.[1]
-    if (language !== undefined) expect(language).toBe('en-US')
+    expect(strFromU8(parts['docProps/core.xml'] ?? new Uint8Array())).toContain('<dc:language>en-US</dc:language>')
+    expect(strFromU8(parts['word/styles.xml'] ?? new Uint8Array())).toContain('w:lang w:val="en-US"')
   })
 })

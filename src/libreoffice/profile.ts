@@ -25,7 +25,9 @@ const SCRIPTING = '/org.openoffice.Office.Common/Security/Scripting'
 
 // [path, name, value, type]; Link 0 (Writer) and 1 (Calc, LM_NEVER) both mean "never update links". A prop of an
 // extensible group (the UpdateCheck job's Arguments) needs its type: without it LibreOffice stops reading the file there
-// and silently drops every later item, the en-US locale included.
+// and silently drops every later item, the en-US locale included. That item comes last, so no other item can depend on
+// it: it is the only one in an extensible group, and its job is defined only by onlineupdate.xcd, which distribution
+// builds often leave out (LibreOffice then ignores the item).
 const PROFILE_ITEMS: ReadonlyArray<readonly [string, string, string, string?]> = [
   [SCRIPTING, 'MacroSecurityLevel', '3'],
   [SCRIPTING, 'DisableMacrosExecution', 'true'],
@@ -36,15 +38,15 @@ const PROFILE_ITEMS: ReadonlyArray<readonly [string, string, string, string?]> =
   ['/org.openoffice.Office.Calc/Content/Update', 'Link', '1'],
   ['/org.openoffice.Office.Recovery/AutoSave', 'Enabled', 'false'],
   ['/org.openoffice.Office.Recovery/RecoveryInfo', 'Enabled', 'false'],
+  ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
+  ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
+  ['/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'en-US'],
   [
     "/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments",
     'AutoCheckEnabled',
     'false',
     'xs:boolean',
   ],
-  ['/org.openoffice.Setup/L10N', 'ooLocale', 'en-US'],
-  ['/org.openoffice.Setup/L10N', 'ooSetupSystemLocale', 'en-US'],
-  ['/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'en-US'],
 ]
 
 const escapeAttr = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
