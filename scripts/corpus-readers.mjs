@@ -96,6 +96,44 @@ export const READERS = {
       return FAILED
     }
   },
+  /** SheetJS (the xlsx dev dependency): every cell with a value of every sheet, hidden ones too; a row per line. */
+  async sheetjs(bytes, extension) {
+    if (familyOf(extension) !== 'calc') return { status: 'unsupported', text: '' }
+    try {
+      const XLSX = await import('xlsx')
+      const book = XLSX.read(bytes, { type: 'array', dense: true })
+      /** @type {string[]} */
+      const lines = []
+      for (const name of book.SheetNames) {
+        /** @type {import('xlsx').CellObject[][] | undefined} */
+        const rows = book.Sheets[name]?.['!data']
+        for (const row of rows ?? []) {
+          if (row === undefined) continue
+          /** @type {string[]} */
+          const cells = []
+          for (const cell of row) if (cell !== undefined && cell.v !== undefined) cells.push(cellText(cell))
+          lines.push(cells.join('\t'))
+        }
+      }
+      return { status: 'ok', text: lines.join('\n') }
+    } catch {
+      return FAILED
+    }
+  },
+}
+
+/**
+ * The text of a SheetJS cell that has a value: TRUE or FALSE for a boolean, the error text for an error, an ISO date
+ * for a date, the value as a string otherwise.
+ *
+ * @param {import('xlsx').CellObject} cell
+ * @returns {string}
+ */
+function cellText(cell) {
+  if (cell.t === 'b') return cell.v ? 'TRUE' : 'FALSE'
+  if (cell.t === 'e') return cell.w ?? ''
+  if (cell.v instanceof Date) return cell.v.toISOString()
+  return String(cell.v)
 }
 
 /**
