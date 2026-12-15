@@ -10,6 +10,7 @@ import { lastSegment, unsupportedKind } from '../drawingml/graphic'
 import { TextBodyReader } from '../drawingml/text-body'
 import { OmmlLinearizer } from '../omml'
 import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
+import { knownColumns, spanAt } from '../wordproc/grid'
 import type { ChunkContent } from './altchunk'
 import type { Diagrams } from './diagrams'
 import { checkBoxText, FieldStack } from './fields'
@@ -23,7 +24,7 @@ import {
   type StyleSheet,
   type ToggleState,
 } from './styles'
-import { isSymbolFont, symbolChar, symbolText } from './sym'
+import { symbolChar, symbolFont, symbolsIn } from './sym'
 
 /** What a StoryReader needs to know about the story part it reads. */
 export interface StoryEnv {
@@ -106,6 +107,16 @@ export const TYPE_ORDER: Readonly<Record<SectionRef['type'], number>> = { first:
 /** The kinds of the parts a section's references name. */
 const SECTION_KINDS: readonly SectionRef['kind'][] = ['header', 'footer']
 
+/** The `first` header or footer reference in force after a section of the body (see StoryReader.#endSection). */
+interface FirstInForce {
+  /** Its `r:id`. */
+  readonly id: string
+  /** Whether it names a part of its kind (StoryEnv.sectionKind). */
+  readonly names: boolean
+  /** Whether it is in StoryReader.shownFirst already. */
+  shown: boolean
+}
+
 /** The `w` elements a reader that drains skips in an anchor it still reads (see StoryReader, Draining). */
 const DRAIN_SKIPPED: ReadonlySet<string> = new Set(['p', 'tbl', 'txbxContent', 'altChunk'])
 
@@ -134,8 +145,8 @@ interface OpenRun extends RunFormat {
   /** Whether it is in a hidden run's content (see StoryReader.#outerHidden): then it is hidden whatever it says. */
   readonly outer: boolean
   /**
-   * The symbol font (isSymbolFont) its own first `w:rFonts` names, by its `w:ascii`, else its `w:hAnsi`; undefined
-   * when that names none, or there is no `w:rFonts` (DOCX-8).
+   * The symbol font its own first `w:rFonts` names, by its `w:ascii`, else its `w:hAnsi`, in lower case (symbolFont,
+   * taken once for all its text); undefined when that names none, or there is no `w:rFonts` (DOCX-8).
    */
   symbols: string | undefined
   /** Whether its own first `w:rFonts` has been read. */
@@ -235,7 +246,10 @@ interface OpenRow {
   deleted: boolean
   /** Its open `w:tc`; undefined when none. */
   cell: OpenCell | undefined
-  /** The grid position (from 0) of its next cell: after its `w:gridBefore`, then past each cell decided. */
+  /**
+   * The grid position (from 0) of its next cell: after its `w:gridBefore`, then past each cell decided, each taking the
+   * positions TableGrid gives it (spanAt, with the table's columns), so a position is the one the sink writes at.
+   */
   at: number
   /**
    * The positions below MERGE_COLUMNS where its cells open or continue a vertical merge (see StoryReader.#beginCell);
@@ -698,7 +712,7 @@ export class StoryReader implements XmlHandler {
   /** The open section's own `first` references, the first of each kind (their `r:id`). */
   #ownFirst: { header?: string; footer?: string } = {}
   /** The `first` reference of each kind in force after the sections ended so far: its own or an earlier one's. */
-  readonly #first: { header?: string; footer?: string } = {}
+  readonly #first: { header?: FirstInForce; footer?: FirstInForce } = {}
   /** The `first` references a page shows (see shownFirst). */
   readonly #shownFirst = new Set<string>()
 
@@ -1090,7 +1104,7 @@ export class StoryReader implements XmlHandler {
     this.#sink.beginRow()
     const before = gridCount(row.before, 0)
     if (before >= 1) this.#sink.skipCells(before)
-    row.at = before >= 1 ? before : 0
+    row.at = before >= 1 ? spanAt(before, knownColumns(table.columns), 0) : 0
   }
 
   /**
@@ -1109,7 +1123,7 @@ export class StoryReader implements XmlHandler {
     const row = table.row as OpenRow
     const span = gridCount(cell.span, 1)
     const at = row.at
-    row.at += Math.max(span, 1)
+    row.at += spanAt(span, knownColumns(table.columns), at)
     const tracked = at < MERGE_COLUMNS
     // A continuation covers only where the row above has a merge at this position (DOCX-22).
     const vCovered = cell.vMerge === true && (!tracked || table.merges.has(at))
@@ -1596,10 +1610,13 @@ export class StoryReader implements XmlHandler {
   #endSection(): void {
     for (const kind of SECTION_KINDS) {
       const own = this.#ownFirst[kind]
-      if (own !== undefined) this.#first[kind] = own
-      const id = this.#first[kind]
-      if (this.#titlePg === true && id !== undefined && this.#env.sectionKind(id) === kind)
-        this.#shownFirst.add(`${kind} ${id}`)
+      // Looked up once, as it comes in force: the sections that inherit it cost no more (the same work once).
+      if (own !== undefined) this.#first[kind] = { id: own, names: this.#env.sectionKind(own) === kind, shown: false }
+      const first = this.#first[kind]
+      if (this.#titlePg === true && first?.names === true && !first.shown) {
+        first.shown = true
+        this.#shownFirst.add(`${kind} ${first.id}`)
+      }
     }
     this.#titlePg = undefined
     this.#ownFirst = {}
@@ -1613,7 +1630,7 @@ export class StoryReader implements XmlHandler {
       if (run.fontRead) return
       run.fontRead = true
       const font = attrs.get('ascii', NS.w) ?? attrs.get('hAnsi', NS.w)
-      if (isSymbolFont(font)) run.symbols = font
+      run.symbols = symbolFont(font)
     } else readFormat(run, name.local, attrs)
   }
 
@@ -1625,7 +1642,7 @@ export class StoryReader implements XmlHandler {
     const run = this.#runs.at(-1)
     const paragraph = this.#paragraphs.at(-1)
     if (run?.symbols === undefined || paragraph === undefined || run.depth <= paragraph.depth) return text
-    return symbolText(run.symbols, text)
+    return symbolsIn(run.symbols, text)
   }
 
   /** A child of the innermost open control's own `w:sdtPr`. */

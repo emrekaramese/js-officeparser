@@ -1,6 +1,6 @@
 import type { ExtractOptions, ExtractSuccess } from '../../../src/api/types.ts'
 import { Numbering } from '../../../src/formats/docx/numbering.ts'
-import { type SectionRef, type StoryEnv, StoryReader } from '../../../src/formats/docx/story.ts'
+import { type StoryEnv, StoryReader } from '../../../src/formats/docx/story.ts'
 import { StyleSheet } from '../../../src/formats/docx/styles.ts'
 import type { WordprocSink } from '../../../src/formats/wordproc/builder.ts'
 import { parseXml } from '../../../src/xml/parse.ts'
@@ -362,6 +362,15 @@ describe('relationships and parts', () => {
     })
     expect(parts(replaced)).toEqual(['body:Bölüm 1', 'body:Bölüm 2', 'header:Varsayılan', 'header:Yeni ilk'])
   })
+  it('a section inherits the first-page footer of an earlier section too; a first reference is shown once (DOCX-9)', async () => {
+    const body =
+      w.p(w.r('Bölüm 1'), sect(ref('footer', 'first', 'rIdF'))) +
+      w.p(w.r('Bölüm 2'), sect(TITLE)) +
+      w.para('Bölüm 3') +
+      sect(TITLE)
+    const r = await read({ body, footers: { rIdF: w.para('İlk alt') } })
+    expect(parts(r)).toEqual(['body:Bölüm 1', 'body:Bölüm 2', 'body:Bölüm 3', 'footer:İlk alt'])
+  })
   it('a settings part that cannot be read is skipped with a warning, and the even headers are not read', async () => {
     const r = await read({
       body: w.para('x') + sect(ref('header', 'even', 'rIdE')),
@@ -503,11 +512,11 @@ describe('StoryReader.sections', () => {
     rId5: 'header',
     rIdH: 'header',
   })
-  const sections = async (
+  const readerOf = async (
     xml: string,
     root: 'document' | 'hdr' = 'document',
     sectionKind = PARTS,
-  ): Promise<readonly SectionRef[]> => {
+  ): Promise<StoryReader> => {
     const env = {
       part: 'word/document.xml',
       root,
@@ -530,9 +539,23 @@ describe('StoryReader.sections', () => {
       yield enc(xml)
     }
     await parseXml(one(), reader, ctx(), 'word/document.xml')
-    return reader.sections
+    return reader
   }
+  const sections = async (xml: string, root: 'document' | 'hdr' = 'document', sectionKind = PARTS) =>
+    (await readerOf(xml, root, sectionKind)).sections
   const doc = (body: string) => docxFiles({ body })['word/document.xml'] as string
+
+  it('looks a first reference up once, however many later sections show it (DOCX-9)', async () => {
+    let lookups = 0
+    const counted: StoryEnv['sectionKind'] = (id) => {
+      lookups++
+      return PARTS(id)
+    }
+    const body = w.p('', sect(ref('header', 'first', 'rIdH'))) + w.p('', sect(TITLE)).repeat(1000) + sect(TITLE)
+    const reader = await readerOf(doc(body), 'document', counted)
+    // One lookup for the reference as it is collected, one as it comes in force.
+    expect([lookups, [...reader.shownFirst]]).toEqual([2, ['header rIdH']])
+  })
 
   it('collects the references of every section of the body, in order: paragraph ones, the body’s own', async () => {
     const body =

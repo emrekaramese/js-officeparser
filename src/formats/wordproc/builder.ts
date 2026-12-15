@@ -671,8 +671,8 @@ export class WordprocBuilder {
     const { part, repeats } = this.#story as Story
     const body = part === 'body'
     const level = body && kind.kind === 'heading' ? kind.level : undefined
-    // A heading is one line (XP-21): its line breaks become a space, in its text and so in the path. A body heading's text
-    // goes into the stack, a header or footer block's into the story's text: as the block has it.
+    // A heading is one line (XP-21): its line breaks become a space, in its text and so in the path. A body heading's
+    // text goes into the stack, a header or footer block's into the story's text: as the block has it.
     const text = kind.kind === 'heading' ? tableLine([raw]) : repeats !== undefined ? normalizeText(raw) : raw
     if (text === '') return
     const stack = this.#headings

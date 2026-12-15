@@ -133,7 +133,16 @@ function isSymbolName(name: string | undefined): boolean {
 
 /** Whether `font` is a symbol font (see symbolText). */
 export function isSymbolFont(font: string | undefined): boolean {
-  return isSymbolName(font?.toLowerCase())
+  return symbolFont(font) !== undefined
+}
+
+/**
+ * The name of `font` in lower case when it is a symbol font (see symbolText), for symbolsIn; undefined otherwise. A
+ * reader that writes many texts in one font calls it once: the name is as long as the file makes it.
+ */
+export function symbolFont(font: string | undefined): string | undefined {
+  const name = font?.toLowerCase()
+  return isSymbolName(name) ? name : undefined
 }
 
 /**
@@ -184,11 +193,18 @@ function symbolOf(name: string | undefined, code: number, pua: boolean): string 
  * every other character, and all of `text` in any other font, stays as it is.
  *
  * In any other font `text` itself is given, not a copy; in a symbol font it is read once, with fixed work per UTF-16
- * code unit.
+ * code unit (see symbolsIn).
  */
 export function symbolText(font: string | undefined, text: string): string {
-  const name = font?.toLowerCase()
-  if (!isSymbolName(name)) return text
+  const name = symbolFont(font)
+  return name === undefined ? text : symbolsIn(name, text)
+}
+
+/**
+ * `text` in the symbol font whose lower-case name is `name` (a result of symbolFont), as symbolText gives it: read
+ * once, with fixed work per UTF-16 code unit, whatever the length of the name.
+ */
+export function symbolsIn(name: string, text: string): string {
   let out = ''
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i)

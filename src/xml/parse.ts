@@ -188,8 +188,11 @@ interface Frame {
   readonly saved: readonly Binding[] | undefined
   /** The namespaces this element's mc:Ignorable counted as ignorable, each once, to count down when it ends. */
   readonly ignored: ReadonlySet<string> | undefined
-  /** The keys this element's mc:ProcessContent added (see PartReader.processContent), to count down when it ends. */
-  readonly processed: ReadonlySet<string> | undefined
+  /**
+   * The names this element's mc:ProcessContent added (see PartReader.processContent), by namespace, each once, to count
+   * down when it ends.
+   */
+  readonly processed: ReadonlyMap<string, ReadonlySet<string>> | undefined
   /** ALTERNATES: its state. CHOICE: the state of its mc:AlternateContent. */
   readonly alternates: Alternates | undefined
   /** CHOICE: its branch. */
@@ -265,11 +268,12 @@ class PartReader implements TokenSink {
   /** The unknown namespaces (by canonical key, their URI) ignorable here, with the number of open elements saying so. */
   private readonly ignorable = new Map<string, number>()
   /**
-   * The ignored elements whose content is read here (mc:ProcessContent; CEK-16), with the number of open elements
-   * saying so: by `${local} ${ns}` for one name, `* ${ns}` for every element of a namespace (`ns` its canonical key). A
-   * local name holds no space, so the key is unambiguous.
+   * The ignored elements whose content is read here (mc:ProcessContent; CEK-16): by namespace, the local names (`*` for
+   * every element of it) with the number of open elements saying so. The namespace is its canonical key, the string
+   * the bindings hold, never a copy: the URI of an unknown namespace may be long, and neither is it held again for each
+   * name nor hashed again for each element looked up.
    */
-  private readonly processContent = new Map<string, number>()
+  private readonly processContent = new Map<string, Map<string, number>>()
   /** The number of open SKIP elements. */
   private skipping = 0
   /**
@@ -361,7 +365,13 @@ class PartReader implements TokenSink {
       }
     }
     if (frame.ignored !== undefined) countDown(this.ignorable, frame.ignored)
-    if (frame.processed !== undefined) countDown(this.processContent, frame.processed)
+    if (frame.processed !== undefined) {
+      for (const [ns, locals] of frame.processed) {
+        const names = this.processContent.get(ns) as Map<string, number>
+        countDown(names, locals)
+        if (names.size === 0) this.processContent.delete(ns)
+      }
+    }
     switch (frame.role) {
       case EMIT:
         this.end(frame.name)
@@ -549,16 +559,17 @@ class PartReader implements TokenSink {
 
   /**
    * Adds the names an mc:ProcessContent `value` lists (`prefix:local`, or `prefix:*` for every element of a namespace),
-   * resolving their prefixes in the current scope; each key is counted once, however many times the value names it.
+   * resolving their prefixes in the current scope; each name is counted once, however many times the value names it.
    * A name without a prefix, with an unbound prefix or in a known namespace is left out; none makes the part corrupt.
-   * Of one value at most MAX_PROCESS_CONTENT keys are taken, and the rest is not read: what is held is bounded by the
-   * open elements, and the work by the value's length.
+   * Of one value at most MAX_PROCESS_CONTENT names are taken, and the rest is not read. What is held is at most the
+   * local names the value spells, and the work is linear in the value's length.
    */
-  private addProcessContent(value: string): Set<string> | undefined {
-    let added: Set<string> | undefined
+  private addProcessContent(value: string): Map<string, Set<string>> | undefined {
+    let added: Map<string, Set<string>> | undefined
+    let taken = 0
     const end = value.length
     let i = 0
-    while ((added?.size ?? 0) < MAX_PROCESS_CONTENT) {
+    while (taken < MAX_PROCESS_CONTENT) {
       while (i < end && isXmlSpace(value.charCodeAt(i))) i++
       if (i === end) break
       const start = i
@@ -569,25 +580,35 @@ class PartReader implements TokenSink {
         if (isXmlSpace(c)) break
         if (c === COLON && colon === -1) colon = i
       }
-      if (colon === -1) continue
+      if (colon <= start) continue
       const uri = this.bindings.get(value.slice(start, colon))
       if (uri === undefined) continue
+      // The bindings' own string: canonicalNs gives an unknown namespace's URI as it is.
       const ns = canonicalNs(uri)
       if (isKnownNs(ns)) continue
-      // Owned: a key built from slices of the value would keep all of it alive while the element is open.
-      const key = detach(`${value.slice(colon + 1, i)} ${ns}`)
-      if (added?.has(key)) continue
-      this.processContent.set(key, (this.processContent.get(key) ?? 0) + 1)
-      added ??= new Set()
-      added.add(key)
+      const local = value.slice(colon + 1, i)
+      const mine = added?.get(ns)
+      if (mine?.has(local)) continue
+      // Owned: a slice of the value would keep all of it alive while the element is open.
+      const owned = detach(local)
+      let names = this.processContent.get(ns)
+      if (names === undefined) {
+        names = new Map()
+        this.processContent.set(ns, names)
+      }
+      names.set(owned, (names.get(owned) ?? 0) + 1)
+      added ??= new Map()
+      if (mine === undefined) added.set(ns, new Set([owned]))
+      else mine.add(owned)
+      taken++
     }
     return added
   }
 
   /** Whether mc:ProcessContent names the ignored element `name` here, by name or by its namespace. */
   private processes(name: XmlName): boolean {
-    const keys = this.processContent
-    return keys.size > 0 && (keys.has(`${name.local} ${name.ns}`) || keys.has(`* ${name.ns}`))
+    const names = this.processContent.get(name.ns)
+    return names !== undefined && (names.has(name.local) || names.has('*'))
   }
 
   /**

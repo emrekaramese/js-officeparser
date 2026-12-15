@@ -364,3 +364,15 @@ describe('tables nested in tables (DOCX-24)', () => {
     expect(probe.ms).toBeLessThan(5 * baseline.ms + 500)
   })
 })
+it('a symbol font name of 100,000 characters is lowered once for its run, not once for each text of it (DOCX-8)', async () => {
+  const font = `Wingdings${'x'.repeat(100_000)}`
+  const lower = vi.spyOn(String.prototype, 'toLowerCase')
+  try {
+    const texts = `<w:r><w:rPr><w:rFonts w:ascii="${font}"/></w:rPr>${'<w:t>J</w:t>'.repeat(1000)}</w:r>`
+    // A Wingdings font without a table: each character leaves U+FFFD.
+    expect(asSuccess(await run({ body: w.p(texts) })).text).toBe('�'.repeat(1000))
+    expect(lower.mock.contexts.filter((s) => String(s).length === font.length)).toHaveLength(1)
+  } finally {
+    lower.mockRestore()
+  }
+})

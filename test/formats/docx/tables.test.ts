@@ -73,6 +73,18 @@ it('a merge is followed by its grid position: gridBefore and spans count, a dele
     ['kaymış', 'e', 'f'],
   ])
 })
+it('a merge is followed at the position the grid writes the cell at: a gridBefore or span past the columns is cut', async () => {
+  // Two columns: gridBefore=2000 and a span of 5 take two positions, as in the grid; a cell past them widens it.
+  const rows =
+    w.tr(tc('YETİM', '<w:vMerge/>'), '<w:gridBefore w:val="2000"/>') +
+    w.tr(tc('x', span(5)) + tc('üst', '<w:vMerge w:val="restart"/>')) +
+    w.tr(tc('y', span(2)) + tc('alt', '<w:vMerge/>'))
+  expect(await table(w.tbl(rows, 2))).toEqual([
+    [null, null, 'YETİM'],
+    ['x', null, 'üst'],
+    ['y', null, null],
+  ])
+})
 it('counts gridBefore, gridAfter and the legacy hMerge in the grid (DOCX-06, D8)', async () => {
   const rows =
     w.tr(tc('x') + tc('y'), '<w:gridBefore w:val="1"/>') +

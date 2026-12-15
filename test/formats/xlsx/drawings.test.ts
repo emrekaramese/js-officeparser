@@ -641,3 +641,9 @@ it('reads anchors and shapes inside wrappers of unknown namespaces; a wrapped ch
     [],
   ])
 })
+it('reads the paragraphs and runs of a text body inside wrappers of unknown namespaces (D02)', async () => {
+  const X = 'xmlns:x="urn:example:x"'
+  const drawing = xdr.textBox(['sarılı paragraf']).replace('<a:p>', `<x:w ${X}><a:p>`).replace('</a:p>', '</a:p></x:w>')
+  const r = await book({ sheets: [{ name: 'S', rows: [['a']], drawing }] })
+  expect([drawing.includes('<x:w '), texts(r), r.warnings]).toEqual([true, ['sarılı paragraf'], []])
+})

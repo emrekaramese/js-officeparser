@@ -378,6 +378,22 @@ describe('markup compatibility', () => {
     expect(seenBeforeChoiceEnd).toEqual(['+a', '+pic', '-pic', '+t', '"new"', '-t', '+graphicData', '-graphicData'])
     expect(ev.join(' ')).toBe('+a +pic -pic +t "new" -t +graphicData -graphicData -a')
   })
+  it('holds the namespace of the names of mc:ProcessContent once, however many names and elements give it', async () => {
+    // 16 open elements, each naming 64 elements of one namespace whose URI is 256 Ki characters long: a copy of the
+    // URI for each name would hold 256 MiB.
+    const names = Array.from({ length: 64 }, (_, i) => `z:n${i}`).join(' ')
+    const xml =
+      `<p:a ${P} ${MC} xmlns:z="urn:${'u'.repeat(256 * 1024)}" mc:Ignorable="z">` +
+      `${`<p:b mc:ProcessContent="${names}">`.repeat(16)}<z:n0>in</z:n0>${'</p:b>'.repeat(16)}</p:a>`
+    let held = Number.POSITIVE_INFINITY
+    const base = retainedBytes()
+    const handler: XmlHandler = { start: () => {}, end: () => {}, text: () => (held = retainedBytes() - base) }
+    async function* one() {
+      yield enc(xml)
+    }
+    await parseXml(one(), handler, createCtx(resolveOptions({})), 'x.xml')
+    expect(held).toBeLessThan(8 * MiB)
+  })
   it('never skips an a14:m equation as ignorable: its Choice wins over the Fallback (XP-25)', async () => {
     const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
     const xml =

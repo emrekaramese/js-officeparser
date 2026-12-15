@@ -76,3 +76,15 @@ it('skips the same wrapper when the slide marks its namespace ignorable', async 
   )
   expect((await read({ slides: [{ shapes: '' }], extra: { 'ppt/slides/slide1.xml': xml } })).text).toBe('kalır')
 })
+it('reads the shapes of a SmartArt drawing part inside wrappers', async () => {
+  const deck = smartArtDeck({
+    data: [{ type: 'doc' }, { text: 'model' }],
+    cxn: [{ src: 0, dest: 1 }],
+    drawing: ['çizim'],
+  })
+  const part = 'ppt/diagrams/drawing1.xml'
+  const drawing = String(deck.extra?.[part])
+    .replace('<dsp:spTree>', `<dsp:spTree><x:w ${X}>`)
+    .replace('</dsp:spTree>', '</x:w></dsp:spTree>')
+  expect((await read({ ...deck, extra: { ...deck.extra, [part]: drawing } })).text).toBe('çizim')
+})

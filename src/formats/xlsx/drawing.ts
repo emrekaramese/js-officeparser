@@ -106,11 +106,11 @@ export async function readSheetDrawing(sheetPart: string, relId: string | undefi
  * holds, except an `xdr:sp` whose `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: it stands in for a legacy (VML)
  * form control, which Office shows, so its own `hidden` is ignored (spec §8.6) and its label is read as any text; a
  * hidden group around it still hides it. DrawingML 2010 (`a14`) is not a namespace the parser knows (an `mc:Ignorable`
- * that names it skips the `a14:compatExt`, as it skips an `a14:m` in every format), so the element is matched by its
- * namespace URI (A14). Text is left out when the sheet or the shape is hidden and include.hidden is
- * off; then only whether a hidden scope has text is kept, and a left-out chart is not reported. The outermost hidden
- * scope is counted once, as its first item that gives text is added (a SmartArt frame's once its text is read), never
- * on a hidden sheet, where the sheet is what is counted. An excluded hidden sheet's parse stops at its first text,
+ * that names it skips the `a14:compatExt`; only an `a14:m` equation is never skipped), so the element is matched by
+ * its namespace URI (A14). Text is left out when the sheet or the shape is hidden and include.hidden is off; then
+ * only whether a hidden scope has text is kept, and a left-out chart is not reported. The outermost hidden scope is
+ * counted once, as its first item that gives text is added (a SmartArt frame's once its text is read), never on a
+ * hidden sheet, where the sheet is what is counted. An excluded hidden sheet's parse stops at its first text,
  * which is given to the sheet builder alone, to count the sheet; with none, its SmartArt frames are read, as a probe
  * (`ctx.probed`), until one has text. A SmartArt frame whose text is left out is read as a probe too, and not at all
  * once its scope is known to have text.
