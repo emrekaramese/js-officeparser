@@ -768,3 +768,16 @@ describe('relationships and content types', () => {
     ])
   })
 })
+
+it('names the outer part for bytes an embedded document could not decode (CEK-8)', async () => {
+  const main = enc(
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r>' +
+      '<w:t>iç_metin</w:t></w:r></w:p></w:body></w:document>',
+  )
+  main[main.indexOf(0x5f)] = 0xff
+  const files = docxFiles({ body: '' })
+  files['word/document.xml'] = main
+  const r = await read(outer(chunk('afchunk.docx', DOCX_PACKAGE, zip(files))))
+  expect(r.warnings.map((x) => [x.code, x.part, x.count])).toEqual([['UNSUPPORTED_ENCODING', 'word/afchunk.docx', 1]])
+  expect(r.text).toContain('iç�metin')
+})

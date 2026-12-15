@@ -874,3 +874,20 @@ describe('errors', () => {
     expect(long).toBe(`Unexpected root element <{urn:${'n'.repeat(36)}…}${'l'.repeat(40)}…>`)
   })
 })
+
+it('reports what the decoder could not decode to the context, also when the parse fails', async () => {
+  const ctx = createCtx(resolveOptions({}))
+  const ignore: XmlHandler = { start() {}, end() {}, text() {} }
+  async function* bad() {
+    yield Uint8Array.of(0x3c, 0x61, 0x3e, 0xff, 0x3c, 0x2f, 0x61, 0x3e) // <a>\xFF</a>
+  }
+  await parseXml(bad(), ignore, ctx, 'x.xml')
+  async function* broken() {
+    yield Uint8Array.of(0x3c, 0x61, 0x3e, 0xff, 0xfe) // <a>\xFF\xFE, never closed
+  }
+  await expect(parseXml(broken(), ignore, ctx, 'y.xml')).rejects.toMatchObject({ code: 'CORRUPT' })
+  expect(ctx.decoding.notes).toEqual([
+    { part: 'x.xml', encoding: undefined, replaced: 1 },
+    { part: 'y.xml', encoding: undefined, replaced: 2 },
+  ])
+})

@@ -172,7 +172,8 @@ function mediaType(contentType: string | undefined): string {
  * their own (detect), which must be a DOCX file and not encrypted, else the part is broken. Before any of its parts is
  * read past what detect reads, its ZIP entries are added to `budget.entries`: when that total, the outer archive's
  * entries and those of every embedded archive opened so far, is more than maxEntries, the document fails
- * (LIMIT_EXCEEDED). Then only its body is read (see readBody), with its own styles and numbering definitions.
+ * (LIMIT_EXCEEDED). Then only its body is read (see readBody), with its own styles and numbering definitions. What its
+ * XML parts could not decode is reported as `part` (DecodeLog.under).
  *
  * Every DocError of the embedded document is the part's: rethrown naming `part`, and no format, so a broken embedded
  * document (CORRUPT, ENCRYPTED, a structural problem of its archive included) skips the part (ruling F5), and a limit
@@ -190,7 +191,12 @@ async function readEmbedded(
   const bytes = await readEntryBytes(pkg.zip, entry, ctx)
   try {
     // maxEntryBytes and maxTotalBytes have bounded the bytes as they were read; maxInputBytes is the input's.
-    const inner = await detect(await toSource(bytes, Number.POSITIVE_INFINITY, ctx.opts.signal), ctx, true)
+    // What its parts could not decode is reported as this part (CEK-8).
+    const inner = await detect(
+      await toSource(bytes, Number.POSITIVE_INFINITY, ctx.opts.signal),
+      { ...ctx, decoding: ctx.decoding.under(part) },
+      true,
+    )
     if (inner.encrypted) throw new DocError('CORRUPT', 'The embedded document is encrypted')
     if (inner.format !== 'docx' || inner.pkg === undefined || inner.mainPart === undefined)
       throw new DocError('CORRUPT', 'The embedded file is not a DOCX document')

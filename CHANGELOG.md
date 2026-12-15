@@ -19,6 +19,8 @@
 - The `CONVERSION_SKIPPED` warning: the converter was called and gave no file that could be read; its message says why.
 - `UNSUPPORTED_CONTENT` warnings of kind `'image'`: given when a file gives no text but holds pictures (a scanned
   document), one per part with the number of pictures.
+- `UNSUPPORTED_ENCODING` warnings: a part declares a text encoding the runtime cannot decode, or holds bytes that are
+  not valid in its encoding; `count` is the number of U+FFFD written for them.
 
 ### Changed
 
@@ -89,6 +91,8 @@
   of the part's name followed by '…', as that of the other warnings does.
 - An XML part that declares a single-byte or multi-byte encoding (`<?xml … encoding="windows-1254"?>`) is decoded in
   it when the runtime has a decoder for it; it was read as UTF-8 before, which turned its non-ASCII letters into U+FFFD.
+- Bytes that are not valid in the encoding of an XML part still become U+FFFD, and now give `status: 'partial'` and
+  an `UNSUPPORTED_ENCODING` warning that names the part.
 
 ## 2.4.1
 

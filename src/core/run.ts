@@ -254,6 +254,8 @@ class Run {
       // The output budget is full: a normal end.
       if (!(err instanceof StopReading)) throw err
     }
+    // Every part read so far, those read to detect the file included, used this context.
+    for (const n of ctx.decoding.notes) out.warnEncoding(n.part, n.encoding, n.replaced)
     return out.handOver(metadata, this.#conversion, this.#inputFormat)
   }
 

@@ -49,6 +49,9 @@ const EMPTY_CHUNK = new Uint8Array(0)
  * (HELD.tagChar a character) until it ends, so one longer than about a third of `maxHeldBytes` throws `DocError`
  * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. Errors from `handler`, `chunks` and the scheduler (such as the signal's
  * reason) pass through unchanged.
+ *
+ * What the decoder could not decode (a declared encoding the runtime lacks, bytes replaced with U+FFFD; see
+ * createXmlDecoder) is reported to `ctx.decoding` as `part` when the parse ends, also when it fails.
  */
 export async function parseXml(
   chunks: AsyncIterable<Uint8Array>,
@@ -98,6 +101,9 @@ export async function parseXml(
   } finally {
     // A part that ends in an error inside a tag leaves nothing of it charged.
     ctx.held.release(tagHeld)
+    // What could not be decoded is reported even when the part fails or is left before its end.
+    const problem = decoder.problem
+    if (problem !== undefined) ctx.decoding.report(part, problem.encoding, problem.replaced)
   }
 }
 
