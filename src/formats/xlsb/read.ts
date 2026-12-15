@@ -186,8 +186,8 @@ class SheetLoop {
     const read = await readSecondary(out, part, async () => {
       extras = await readSheet(pkg, part, sb, this.#ctx, excluded)
       if (extras.richValues > 0) out.warnUnsupported(part, 'richvalue', extras.richValues)
-      // end() is synchronous and bounded by what is held (see SheetBuilder.end): the reading yields just before it.
-      await pkg.ctx.scheduler.tick()
+      // prepare() builds the table in slices that yield; end(), synchronous, then adds it (see SheetBuilder.end).
+      await sb.prepare(() => pkg.ctx.scheduler.tick())
       sb.end()
     })
     // No extras: the output had stopped before the part was read, so there is no drawing to read either.

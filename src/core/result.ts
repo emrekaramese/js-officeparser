@@ -38,6 +38,8 @@ export interface TableInput {
   rows: Cell[][]
   /** The text of each cell for the block text; derived from `rows` when absent (null → ''). */
   display?: string[][]
+  /** The line of each row (rowLine), when the reader has built them; `display` is then not read. */
+  lines?: string[]
   path: string[]
   source: Source
   rowNumbers?: number[]
@@ -264,7 +266,9 @@ export class ResultBuilder implements BlockSink {
     if (!t.rows.some(rowHasText)) return 'empty'
     const rows = t.rawStrings === true ? t.rows : t.rows.map((row) => row.map(normalizeCell))
     const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
-    const lines = rows.map((row, i) => rowLine(row, t.display?.[i]))
+    // Given lines were built from the display texts, so these are read only when the lines are not given.
+    const shown = t.lines === undefined ? t.display : undefined
+    const lines = t.lines ?? rows.map((row, i) => rowLine(row, shown?.[i]))
 
     // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
     let fit = 0
@@ -294,7 +298,7 @@ export class ResultBuilder implements BlockSink {
         if (narrows) {
           // Each row is scanned only outside the columns already kept, so the scans are linear in the cells.
           const row = rows[k] as Cell[]
-          const display = t.display?.[k]
+          const display = shown?.[k]
           const n = Math.max(row.length, display === undefined ? 0 : display.length)
           for (let j = 0; j < l && j < n; j++)
             if (usesColumn(row, display, j)) {

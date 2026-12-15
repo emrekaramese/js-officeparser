@@ -819,3 +819,36 @@ it('handOver and finish give equal results', () => {
   }
   expect(make().handOver({})).toEqual(make().finish({}))
 })
+it('addTable takes the lines of the rows when the reader gives them', () => {
+  const b = new ResultBuilder('xlsx', resolveOptions({}))
+  const source = {
+    format: 'xlsx',
+    sheet: 'S',
+    sheetNumber: 1,
+    hidden: false,
+    part: 'table',
+    firstRow: 1,
+    lastRow: 2,
+    firstColumn: 1,
+    lastColumn: 2,
+  } as const
+  b.addTable({
+    rows: [
+      [0.19, 'a'],
+      [null, 'b'],
+    ],
+    lines: ['19% | a', ' | b'],
+    path: [],
+    source,
+    rowNumbers: [1, 2],
+    columnNumbers: [1, 2],
+    rawStrings: true,
+  })
+  expect(b.finish({}).blocks[0]).toMatchObject({
+    text: '19% | a\n | b',
+    rows: [
+      [0.19, 'a'],
+      [null, 'b'],
+    ],
+  })
+})

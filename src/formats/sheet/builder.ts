@@ -7,6 +7,7 @@ import {
   cellHasText,
   type OutputLimit,
   type ResultBuilder,
+  rowLine,
   StopReading,
   type TableInput,
   type TextBlock,
@@ -30,6 +31,9 @@ export const MAX_COLUMNS = 16_384
 /** The merge bound of the default limits: DEFAULT_LIMITS.maxCells + MAX_COLUMNS (see SheetBuilder.#visitBound). */
 const DEFAULT_VISITS = DEFAULT_LIMITS.maxCells + MAX_COLUMNS
 
+/** The table cells SheetBuilder.prepare builds between two turns of the event loop (at least). */
+const PREPARE_SLICE = 65_536
+
 export interface SheetInfo {
   readonly name: string
   /** 1-based tab order, chart sheets and hidden sheets counted (XLSX-26). */
@@ -41,6 +45,19 @@ export interface SheetInfo {
 interface Drawing {
   readonly kind: ParaKind
   readonly text: string
+}
+
+/** The table of a sheet while it is prepared: set by step 1, filled by step 2. */
+interface Preparation {
+  readonly store: RunStore // taken from the builder
+  readonly count: number // the rows of `store` that stay: the half row left out
+  readonly first: number // the column range of what stays
+  readonly last: number
+  readonly cells: Cell[][]
+  readonly lines: string[]
+  readonly rowNumbers: number[]
+  readonly hiddenRows: number[]
+  next: number // the next row of `store` that step 2 builds
 }
 
 /**
@@ -131,6 +148,13 @@ export class SheetBuilder {
   #cut: OutputLimit | undefined = undefined
   /** The sheet was cut within its last held row, which is then not output. */
   #half = false
+  /** The table being prepared (prepare), from its first step until end() takes it. */
+  #preparation: Preparation | undefined = undefined
+  /**
+   * A merge changed a row between rows that share their runs (repeatRow), so rows after it still read runs that rows
+   * before it read: the preparation then forgets no display text (see #applyMerges and #prepareRows).
+   */
+  #keepDisplays = false
   #ended = false
 
   constructor(out: ResultBuilder, sheet: SheetInfo) {
@@ -254,11 +278,12 @@ export class SheetBuilder {
    *  Only records the range: end() applies it, to the rows held then. The corners of a reversed range are swapped. A
    *  range that starts before row 1 or column 1 is dropped (as cells outside the sheet are); the part past MAX_ROWS
    *  and MAX_COLUMNS is clipped. A range of one cell after that is not recorded and costs no visit. A coordinate that
-   *  is not an integer drops the merge, as do a call after end(), a stopped output and an excluded hidden sheet. At
+   *  is not an integer drops the merge, as do a call after prepare() or end(), a stopped output and an excluded hidden
+   *  sheet. At
    *  most as many merges are recorded as #visitBound gives for the rows and runs held so far: end() could apply no
    *  more (see #applyMerges); with maxCells Infinity there is no such bound. */
   merge(firstRow: number, firstColumn: number, lastRow: number, lastColumn: number): void {
-    if (this.#ended || this.#out.stopped || this.#excludedSheet) return
+    if (this.#ended || this.#preparation !== undefined || this.#out.stopped || this.#excludedSheet) return
     const integers =
       Number.isInteger(firstRow) &&
       Number.isInteger(firstColumn) &&
@@ -343,6 +368,20 @@ export class SheetBuilder {
     out.countUnit()
   }
 
+  /** Builds the sheet's table in slices of at least PREPARE_SLICE cells and awaits `tick` after each, so that the event
+   *  loop gets a turn while a large sheet becomes rows; end() then adds what it built. From the first call on, cells,
+   *  repeatRow and merge take nothing more. A second call, or a call after end(), does nothing. Optional: end() builds
+   *  what is not built yet. */
+  async prepare(tick: () => Promise<void>): Promise<void> {
+    if (this.#preparation !== undefined || this.#ended) return
+    const p = this.#prepareStart()
+    this.#preparation = p
+    while (p.next < p.count) {
+      this.#prepareRows(p, PREPARE_SLICE)
+      await tick()
+    }
+  }
+
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
@@ -350,9 +389,10 @@ export class SheetBuilder {
    *  (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held follows the
    *  table, unless the sheet was cut.
    *
-   *  Synchronous: its one pass is bounded by what is held and by the merge visits, which never pass the default
-   *  limits' bound or the held rows and runs + MAX_COLUMNS, whichever is larger, so that the pass stays linear in what
-   *  is held (see #visitBound). The reader yields just before it. A second call does nothing. */
+   *  Synchronous: it builds the rows of the table that prepare() did not (all of them when it was not called), in one
+   *  pass bounded by what is held and by the merge visits, which never pass the default limits' bound or the held rows
+   *  and runs + MAX_COLUMNS, whichever is larger, so that the pass stays linear in what is held (see #visitBound). The
+   *  reader awaits prepare() just before it. A second call does nothing. */
   end(): void {
     if (this.#ended) return
     this.#ended = true
@@ -360,26 +400,13 @@ export class SheetBuilder {
     if (this.#rowsHidden > 0) out.countHidden('rows', this.#rowsHidden)
     if (this.#columnsHidden > 0) out.countHidden('columns', this.#columnsHidden)
     if (this.#formulas > 0) out.warnFormulaResultMissing(this.#formulaPart, this.#formulas)
-    const store = this.#store
-    this.#store = new RunStore()
-    // The rows that stay: the half row is left out.
-    const count = store.rows - (this.#half ? 1 : 0)
-    const merges = this.#merges
-    this.#merges = undefined
-    if (merges !== undefined && count > 0) this.#applyMerges(store, count, merges)
-    // The column range of what is left: a row the merges left without a run adds none.
-    let first = MAX_COLUMNS + 1
-    let last = 0
-    for (let i = 0; i < count; i++) {
-      const from = store.runFrom(i)
-      const to = store.runTo(i)
-      if (from === to) continue
-      first = Math.min(first, store.column(from))
-      last = Math.max(last, store.column(to - 1) + store.count(to - 1) - 1)
-    }
+    const p = this.#preparation ?? this.#prepareStart()
+    // The builder keeps nothing of the table once it is added (it reads the sheet's drawing after this).
+    this.#preparation = undefined
+    this.#prepareRows(p, Number.POSITIVE_INFINITY)
     const drawings = this.#drawings
     this.#drawings = []
-    this.#addBlocks(store, count, first, last, drawings)
+    this.#addBlocks(p, drawings)
     // The cut dropped rows, or holding the drawing text stopped, and the output did not report it (the table fit, or
     // no row was left): stop the output there.
     const lost = this.#cut ?? this.#drawingCut
@@ -457,25 +484,41 @@ export class SheetBuilder {
       }
       visits += Math.max(visited, 1)
     }
+    // Rows that share their runs are consecutive. One of them changed after one that kept the runs and before another
+    // that keeps them splits them: the rows after it read the runs that the rows before it read (see #keepDisplays).
+    let shared = -1
+    let kept = false
+    let split = false
     for (let i = 0; i < count; i++) {
+      const runFrom = store.runFrom(i)
+      if (runFrom !== shared) {
+        shared = runFrom
+        kept = false
+        split = false
+      }
       const next = filled[i]
-      if (next !== undefined) store.setRuns(i, filledRuns(store, store.runFrom(i), store.runTo(i), next))
+      if (next === undefined) {
+        if (split) this.#keepDisplays = true
+        kept = true
+      } else {
+        if (kept) split = true
+        store.setRuns(i, filledRuns(store, runFrom, store.runTo(i), next))
+      }
     }
   }
 
   /**
-   * The heading, the table of the first `count` rows of `store` over columns `first`…`last` and the drawing text held,
-   * after it unless the sheet was cut (it would follow rows that were lost); nothing when there is neither. The rows
-   * without a run are left out; there is none but those when `first` > `last`. The sheet is counted if a block stays.
+   * The heading, the table that `p` prepared and the drawing text held, after it unless the sheet was cut (it would
+   * follow rows that were lost); nothing when there is neither. The sheet is counted if a block stays.
    */
-  #addBlocks(store: RunStore, count: number, first: number, last: number, drawings: readonly Drawing[]): void {
-    const hasRows = first <= last
+  #addBlocks(p: Preparation, drawings: readonly Drawing[]): void {
+    const hasRows = p.cells.length > 0
     if (!hasRows && drawings.length === 0) return
     const out = this.#out
     const m = out.mark()
     this.#addHeading()
     const afterHeading = out.mark()
-    let added: AddResult = hasRows ? out.addTable(this.#table(store, count, first, last)) : 'empty'
+    let added: AddResult = hasRows ? out.addTable(this.#table(p)) : 'empty'
     if (this.#cut === undefined)
       for (const { kind, text } of drawings) {
         if (added === 'stopped') break
@@ -491,18 +534,42 @@ export class SheetBuilder {
   }
 
   /**
-   * The table of the first `count` rows of `store` that have a run (at least one) over columns `first`…`last`, without
-   * the hidden columns when they are left out (the held runs then hold none, so the columns of a run are consecutive in
-   * the table). With include.hidden on it lists the hidden rows and columns it has, the lists empty when there is none
-   * (XLSX-25).
+   * Step 1 of the preparation of the table: takes the held rows from the builder, leaves the half row out, applies the
+   * merges and finds the column range of the rows that stay. Bounded by what is held and the merge visits (see end).
    */
-  #table(store: RunStore, count: number, first: number, last: number): TableInput {
-    const width = this.#width(first, last)
-    const cells: Cell[][] = []
-    const display: string[][] = []
-    const rowNumbers: number[] = []
-    const hiddenRows: number[] = []
+  #prepareStart(): Preparation {
+    const store = this.#store
+    this.#store = new RunStore()
+    const count = store.rows - (this.#half ? 1 : 0)
+    const merges = this.#merges
+    this.#merges = undefined
+    if (merges !== undefined && count > 0) this.#applyMerges(store, count, merges)
+    // The column range of what is left: a row the merges left without a run adds none.
+    let first = MAX_COLUMNS + 1
+    let last = 0
     for (let i = 0; i < count; i++) {
+      const from = store.runFrom(i)
+      const to = store.runTo(i)
+      if (from === to) continue
+      first = Math.min(first, store.column(from))
+      last = Math.max(last, store.column(to - 1) + store.count(to - 1) - 1)
+    }
+    return { store, count, first, last, cells: [], lines: [], rowNumbers: [], hiddenRows: [], next: 0 }
+  }
+
+  /**
+   * Step 2 of the preparation: builds the rows of the table from row `p.next` of its store on, until at least `cells`
+   * table cells are built or no row is left. A row the merges left without a run is skipped. Each row becomes its cells
+   * over columns `p.first`…`p.last`, without the hidden columns when they are left out (the held runs then hold none,
+   * so the columns of a run are consecutive in the table), and its line (rowLine) of its display texts, which are not
+   * kept: once the line is built they are forgotten in the store, unless a row still to be built reads them (it shares
+   * the row's runs, see #keepDisplays).
+   */
+  #prepareRows(p: Preparation, cells: number): void {
+    const { store, count, first } = p
+    const width = this.#width(first, p.last)
+    for (let built = 0; built < cells && p.next < count; ) {
+      const i = p.next++
       const runFrom = store.runFrom(i)
       const runTo = store.runTo(i)
       if (runFrom === runTo) continue
@@ -517,17 +584,28 @@ export class SheetBuilder {
           texts[j] = text
         }
       }
-      cells.push(line)
-      display.push(texts)
-      rowNumbers.push(row)
-      if (store.rowHidden(i)) hiddenRows.push(row)
+      p.cells.push(line)
+      p.lines.push(rowLine(line, texts))
+      p.rowNumbers.push(row)
+      if (store.rowHidden(i)) p.hiddenRows.push(row)
+      if (!this.#keepDisplays && (i + 1 === count || store.runFrom(i + 1) !== runFrom))
+        for (let k = runFrom; k < runTo; k++) store.clearDisplay(k)
+      built += width
     }
+  }
+
+  /**
+   * The table that `p` prepared (at least one row), with the lines of its rows. With include.hidden on it lists the
+   * hidden rows and columns it has, the lists empty when there is none (XLSX-25).
+   */
+  #table(p: Preparation): TableInput {
+    const { first, last, rowNumbers } = p
     const columnNumbers: number[] = []
     for (let c = first; c <= last; c++) if (!this.#exclude || !this.#hidden(c)) columnNumbers.push(c)
     const { number, hidden } = this.#sheet
     return {
-      rows: cells,
-      display,
+      rows: p.cells,
+      lines: p.lines,
       path: this.#path.slice(),
       source: {
         format: 'xlsx',
@@ -542,7 +620,9 @@ export class SheetBuilder {
       },
       rowNumbers,
       columnNumbers,
-      ...(this.#exclude ? {} : { hiddenRows, hiddenColumns: columnNumbers.filter((c) => this.#hidden(c)) }),
+      ...(this.#exclude
+        ? {}
+        : { hiddenRows: p.hiddenRows, hiddenColumns: columnNumbers.filter((c) => this.#hidden(c)) }),
       rawStrings: true,
     }
   }
@@ -612,10 +692,16 @@ export class SheetBuilder {
     return Math.min(maxCells + MAX_COLUMNS, Math.max(DEFAULT_VISITS, held))
   }
 
-  /** Whether no more cells of the sheet are taken (see cells): cut, ended, output stopped, or an excluded hidden sheet
-   *  already counted. */
+  /** Whether no more cells of the sheet are taken (see cells): cut, prepared or ended, output stopped, or an excluded
+   *  hidden sheet already counted. */
   #closed(): boolean {
-    return this.#cut !== undefined || this.#ended || this.#out.stopped || (this.#excludedSheet && this.#found)
+    return (
+      this.#cut !== undefined ||
+      this.#preparation !== undefined ||
+      this.#ended ||
+      this.#out.stopped ||
+      (this.#excludedSheet && this.#found)
+    )
   }
 
   /** A filled cell or drawing text was read: a hidden sheet is counted, once (spec §8.6). */

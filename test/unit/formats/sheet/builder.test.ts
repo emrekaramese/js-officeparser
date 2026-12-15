@@ -1364,3 +1364,58 @@ describe('hidden content and drawing text: rules the tests above leave open', ()
     expect(counts(out.finish({}))).toEqual([1, 0, 0])
   })
 })
+
+it('prepare builds the table in slices that give the event loop a turn; end() then adds the same blocks', async () => {
+  const fill = (sb: SheetBuilder) => {
+    for (let r = 1; r <= 30_000; r++) for (let c = 1; c <= 10; c++) sb.cells(r, c, 1, r, String(r))
+  }
+  const a = setup()
+  fill(a.sb)
+  a.sb.end()
+  const b = setup()
+  fill(b.sb)
+  let ticks = 0
+  await b.sb.prepare(async () => {
+    ticks++
+  })
+  expect(put(b.sb, 30_001, 1, 'geç')).toBe(false)
+  b.sb.end()
+  expect(ticks).toBeGreaterThanOrEqual(4)
+  expect(b.out.finish({})).toEqual(a.out.finish({}))
+})
+it('prepare changes nothing for a sheet with merges, hidden rows and a cut', async () => {
+  const fill = (sb: SheetBuilder) => {
+    sb.hideRow(2)
+    for (let r = 1; r <= 6; r++) for (let c = 1; c <= 3; c++) put(sb, r, c, `${r}-${c}`)
+    sb.merge(1, 1, 3, 2)
+  }
+  const a = setup({ limits: { maxCells: 12 } })
+  fill(a.sb)
+  const b = setup({ limits: { maxCells: 12 } })
+  fill(b.sb)
+  await b.sb.prepare(async () => {})
+  const end = (sb: SheetBuilder) => {
+    try {
+      sb.end()
+    } catch (err) {
+      if (!(err instanceof StopReading)) throw err
+    }
+  }
+  end(a.sb)
+  end(b.sb)
+  expect(b.out.finish({})).toEqual(a.out.finish({}))
+})
+it('the text of repeated rows stays whole when a merge changes one of them in the middle', async () => {
+  // Rows 1–5 share their runs (repeatRow); the merge changes row 3 only, so rows 4 and 5 still read the runs that rows
+  // 1 and 2 read before them.
+  for (const prepared of [false, true]) {
+    const { out, sb } = setup()
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 2, 'b')
+    sb.repeatRow(1, 4)
+    sb.merge(3, 1, 3, 2)
+    if (prepared) await sb.prepare(async () => {})
+    sb.end()
+    expect(tableOf(out.finish({}))?.text).toBe('a | b\na | b\na\na | b\na | b')
+  }
+})

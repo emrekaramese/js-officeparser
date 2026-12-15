@@ -216,8 +216,8 @@ class SheetLoop {
         if (!(err instanceof StopReading)) throw err
       }
       reader.warnRichValues()
-      // end() is synchronous and bounded by what is held (see SheetBuilder.end): the reading yields just before it.
-      await pkg.ctx.scheduler.tick()
+      // prepare() builds the table in slices that yield; end(), synchronous, then adds it (see SheetBuilder.end).
+      await sb.prepare(() => pkg.ctx.scheduler.tick())
       sb.end()
     })
     if (read && !reader.probeFound)

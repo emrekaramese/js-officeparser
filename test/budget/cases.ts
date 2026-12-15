@@ -6,7 +6,7 @@ import { asFailure, asSuccess } from '../helpers/common.ts'
 import { MiB } from '../helpers/heap.ts'
 
 /** The last task of Plan 15a that is done: the suites run the cases of the tasks up to it. */
-export const DONE = 3
+export const DONE = 7
 
 export type Preset = 'default' | 'edge'
 /** What a case ends as: a status (and the limit of its OUTPUT_TRUNCATED warning), or LIMIT_EXCEEDED. */
