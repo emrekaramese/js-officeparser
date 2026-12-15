@@ -81,12 +81,12 @@ it.each(['text/html', 'application/xhtml+xml', 'message/rfc822', 'application/rt
     ])
   },
 )
-it('a body that is only an MHT altChunk (html-docx-js) is empty and warns', async () => {
+it('a body that is only an MHT altChunk (html-docx-js) is partial and warns', async () => {
   const r = await read({
     body: '<w:altChunk r:id="rIdC"/>',
     ...chunk('afchunk.mht', 'message/rfc822', 'MIME-Version: 1.0\r\n\r\n<p>x</p>'),
   })
-  expect(r).toMatchObject({ status: 'empty', text: '', blocks: [] })
+  expect(r).toMatchObject({ status: 'partial', text: '', blocks: [] })
   expect(r.warnings).toEqual([
     expect.objectContaining({ code: 'UNSUPPORTED_CONTENT', kind: 'altchunk', part: 'word/document.xml' }),
   ])

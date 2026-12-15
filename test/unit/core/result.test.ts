@@ -155,6 +155,20 @@ it('UNSUPPORTED_ENCODING is one warning per part, the first, and makes the resul
     },
   ])
 })
+it('no text but content that is not extracted is partial, not empty; with text it stays ok', () => {
+  const only = builder()
+  only.warnUnsupported('word/document.xml', 'altchunk')
+  expect(only.finish({})).toMatchObject({ status: 'partial', text: '', blocks: [] })
+  const withText = builder()
+  withText.add(p('x'))
+  withText.warnUnsupported('word/document.xml', 'chart')
+  expect(withText.finish({}).status).toBe('ok')
+  // Review Focus 5: formulas saved without their result (openpyxl, ExcelJS) lose nothing the file has.
+  const formulas = new ResultBuilder('xlsx', resolveOptions({}))
+  formulas.warnFormulaResultMissing('xl/worksheets/sheet1.xml', 3)
+  expect(formulas.finish({}).status).toBe('empty')
+  expect(builder().finish({}).status).toBe('empty')
+})
 it('rollback keeps CONTENT_SKIPPED and UNSUPPORTED_ENCODING warnings and the partial status', () => {
   const b = builder()
   const m = b.mark()

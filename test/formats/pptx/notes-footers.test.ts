@@ -45,7 +45,7 @@ it('warns once per part and kind for charts and OLE', async () => {
     },
     { code: 'UNSUPPORTED_CONTENT', message: expect.any(String), part: 'ppt/slides/slide1.xml', kind: 'ole', count: 1 },
   ])
-  expect(r.status).toBe('empty')
+  expect(r.status).toBe('partial')
 })
 it('image-only and hidden-only decks are empty, not errors', async () => {
   expect((await read({ slides: [{ shapes: shape.picture() }] })).status).toBe('empty')
@@ -68,7 +68,7 @@ it('real Office chartex markup: one chart warning, no fallback text', async () =
     "This chart isn't available in your version of PowerPoint",
   ])}</mc:Fallback></mc:AlternateContent>`
   const r = asSuccess(await read({ slides: [{ shapes: chartex }] }))
-  expect([r.status, r.text, r.warnings.map((w) => w.kind)]).toEqual(['empty', '', ['chart']])
+  expect([r.status, r.text, r.warnings.map((w) => w.kind)]).toEqual(['partial', '', ['chart']])
 })
 it('P4: media is never inflated; charts warn', async () => {
   const r = asSuccess(

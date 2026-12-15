@@ -727,7 +727,7 @@ export class ResultBuilder implements BlockSink {
       paragraphs: h.paragraphs,
     }
     const result: ExtractSuccess = {
-      status: this.#lost ? 'partial' : blocks.length === 0 ? 'empty' : 'ok',
+      status: this.#lost ? 'partial' : blocks.length > 0 ? 'ok' : this.#unsupported.size > 0 ? 'partial' : 'empty',
       format: this.#format,
       ...(inputFormat === undefined ? {} : { inputFormat }),
       text,

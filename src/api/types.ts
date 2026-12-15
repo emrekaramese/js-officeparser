@@ -149,8 +149,9 @@ interface ResultBase {
 export interface ExtractSuccess extends ResultBase {
   /**
    * partial: content is missing: a PART_SKIPPED, OUTPUT_TRUNCATED, CONTENT_SKIPPED or UNSUPPORTED_ENCODING warning
-   * exists (partial wins even when the text is empty).
-   * empty: nothing was lost, but there is no text.
+   * exists, or the result has no text while an UNSUPPORTED_CONTENT warning exists (partial wins even when the text is
+   * empty).
+   * empty: there is no text, and no warning says that content is missing.
    */
   status: 'ok' | 'partial' | 'empty'
   format: OfficeFormat

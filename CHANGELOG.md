@@ -70,6 +70,8 @@
 - A natively readable file that is corrupt and that the converter rescues gives `status: 'partial'` with a
   `PART_SKIPPED` warning; 2.4.0 gave `ok` or `empty` without a warning in `'always'` mode and `CORRUPT` in `'fallback'`
   mode.
+- A result without text whose file holds content that is not extracted (an `UNSUPPORTED_CONTENT` warning, for
+  example a document that is one HTML altChunk or one chart) has `status: 'partial'` instead of `'empty'`.
 
 ## 2.4.1
 

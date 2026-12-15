@@ -484,7 +484,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
       ['FORMULA_RESULT_MISSING', 'xl/worksheets/sheet2.xml', 1],
     ])
     // A rich-value cell without a cached value warns too, and gives no cell: no sheet has a filled cell.
-    expect([r.status, r.blocks]).toEqual(['empty', []])
+    expect([r.status, r.blocks]).toEqual(['partial', []])
   })
 
   it('an excluded hidden sheet gives no formula or rich-value warning; an included one does', async () => {
