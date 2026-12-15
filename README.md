@@ -308,7 +308,7 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   },
   "metadata": { "title": "Q3 review", "author": "Jane Doe", "application": "Microsoft Office PowerPoint", "slides": 2 },
   "warnings": [],
-  "version": 2
+  "version": 3
 }
 ```
 
@@ -376,7 +376,7 @@ and a text box, and whose second sheet is hidden</summary>
   },
   "metadata": { "title": "Q3 sales", "author": "Jane Doe" },
   "warnings": [],
-  "version": 2
+  "version": 3
 }
 ```
 
@@ -448,7 +448,7 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     `part` names the worksheet part, such as `xl/worksheets/sheet1.xml`, and `count` says how many cells. Formulas are
     never evaluated.
   - The list may grow in minor releases.
-- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules: 2 since 2.1.0; it was 1 in 2.0. See
+- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See
   [Versioning and changelog](#versioning-and-changelog).
 - **`conversion`**: `{ from, to }` whenever the converter was called and did not return `null`, on a failed result
   too; see [Convert hook](#convert-hook).
@@ -1033,9 +1033,9 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
 [changelog](CHANGELOG.md), which also ships in the package.
 
 - **The output has its own version.** `EXTRACTOR_VERSION`, the result's `version` field, is the version of the output
-  rules; it is 2 since 2.1.0; it was 1 in 2.0. A release that changes the output for a document is at least a minor
-  release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
-  never change the output.
+  rules; the changelog names the release that raised it each time. A release that changes the output for a document
+  is at least a minor release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the
+  changelog. Patch releases never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
 
 ## Security

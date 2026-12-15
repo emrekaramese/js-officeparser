@@ -18,7 +18,7 @@ async function main() {
   assert.deepEqual({ status: root.status, text: root.text }, merhaba)
   const pptx = await extractPptx(deck)
   assert.deepEqual({ status: pptx.status, text: pptx.text }, merhaba)
-  assert.equal(EXTRACTOR_VERSION, 2)
+  assert.equal(EXTRACTOR_VERSION, 3)
   assert.equal(await detectFormat(deck), 'pptx')
 
   const doc = readFileSync(docFile)

@@ -22,6 +22,10 @@
 - A `ReadableStream` input is read from its chunks without being joined, so it is held once in memory; chunks of
   64 KiB or more are kept as they are, not copied.
 
+### Output changes
+
+`EXTRACTOR_VERSION` is 3.
+
 ## 2.4.1
 
 ### Fixed
