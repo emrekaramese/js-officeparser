@@ -198,7 +198,11 @@ async function sampleOf(extract, path) {
     for (const f of FORMATS) {
       if (f === 'tab') continue
       const r = await extractAs(f)
-      const other = r.status === 'error' ? undefined : r.blocks[index]
+      if (r.status === 'error') {
+        skip(file, `the ${f} result is an error: ${r.error.code}: ${r.error.message}`)
+        return undefined
+      }
+      const other = r.blocks[index]
       if (other?.kind !== 'table') {
         skip(file, `the ${f} result has no table at block ${index}`)
         return undefined
@@ -221,7 +225,7 @@ async function sampleOf(extract, path) {
 
 /**
  * The files to read: a folder's files with one of EXTENSIONS, recursively and in code unit order; a file with one of
- * them as it is.
+ * them as it is. A file named with another extension is skipped, with a line on stderr.
  *
  * @param {string} input
  * @returns {string[]}
@@ -231,7 +235,9 @@ function filesOf(input) {
     return walk(input)
       .files.filter((f) => EXTENSIONS.has(extensionOf(f)))
       .map((f) => join(input, f))
-  return EXTENSIONS.has(extensionOf(input)) ? [input] : []
+  if (EXTENSIONS.has(extensionOf(input))) return [input]
+  skip(basename(input), `not read: the script reads ${[...EXTENSIONS].join(', ')}`)
+  return []
 }
 
 /**
