@@ -493,6 +493,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   it, those it opens end with it; its text is written where both its fields and those around it show text.
  * - DrawingML shapes (DOCX-13): an a:txBody (a shape of a locked canvas) is read as a text box too, a plain paragraph
  *   for each a:p.
+ * - VML WordArt: a v:textpath with a string (WordArt, a watermark) plays that text as a text box of one plain
+ *   paragraph.
  * - SmartArt (DOCX-36): a `dgm:relIds` in a paragraph or where blocks go whose `r:dm` names a diagram of
  *   `env.smartArt` plays that diagram's texts as a text box, a plain paragraph each, where text is written; once per
  *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
@@ -1197,8 +1199,8 @@ export class StoryReader implements XmlHandler {
   /**
    * An element `name` at `depth` of a namespace other than `w`, in a paragraph or where blocks go (`context`): an
    * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, an OLE
-   * object of a `w:object`, a picture (an `a:blip`, a `v:imagedata` outside a `w:object`), or the text body of a
-   * DrawingML shape (#startBody). Any other is read through.
+   * object of a `w:object`, a picture (an `a:blip`, a `v:imagedata` outside a `w:object`), the text body of a
+   * DrawingML shape (#startBody) or a VML WordArt (#wordArt). Any other is read through.
    */
   #foreign(name: XmlName, attrs: XmlAttrs, depth: number, context: Context): void {
     const local = name.local
@@ -1218,6 +1220,7 @@ export class StoryReader implements XmlHandler {
     } else if (name.ns === NS.a && local === 'txBody') this.#startBody(depth, context)
     else if (name.ns === NS.dgm && local === 'relIds') this.#smartArt(attrs.get('dm', NS.r), context)
     else if (name.ns === NS.o && local === 'OLEObject') this.#oleObject(context)
+    else if (name.ns === NS.v && local === 'textpath') this.#wordArt(attrs.get('string'), context)
     else if (
       (name.ns === NS.a && local === 'blip') ||
       (name.ns === NS.v && local === 'imagedata' && this.#objects.length === 0)
@@ -1245,6 +1248,24 @@ export class StoryReader implements XmlHandler {
       'block',
     )
     this.#bodyDepth = depth
+  }
+
+  /**
+   * A `v:textpath` in `context` whose `string` is `text` (VML WordArt, a watermark): where text is written and `text`
+   * has a character the output keeps, a text box of one plain paragraph; hidden as content there is (#hiddenAt), then
+   * written only with include.hidden and counted either way. One without a string (that of a `v:shapetype`) gives
+   * nothing.
+   */
+  #wordArt(text: string | undefined, context: Context): void {
+    if (text === undefined || !hasText(text) || !this.#writes()) return
+    const hidden = this.#hiddenAt(context)
+    this.#sink.beginTextBox()
+    this.#sink.paragraph(
+      hidden && !this.#env.includeHidden ? '' : this.#held(text),
+      PARAGRAPH,
+      hidden ? { hidden: true } : undefined,
+    )
+    this.#sink.endTextBox()
   }
 
   /**

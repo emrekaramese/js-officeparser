@@ -539,3 +539,22 @@ describe('StoryReader.sections', () => {
     expect(await sections(hdr, 'hdr')).toEqual([])
   })
 })
+
+it('reads VML WordArt and watermark text (v:textpath@string) as a text box of its paragraph', async () => {
+  const art = (text: string) =>
+    '<w:r><w:pict><v:shapetype id="_x0000_t136" o:spt="136"><v:textpath on="t" fitshape="t"/></v:shapetype>' +
+    `<v:shape type="#_x0000_t136"><v:textpath style="font-family:&quot;Calibri&quot;" string="${text}"/></v:shape></w:pict></w:r>`
+  const spec: DocxSpec = {
+    body: w.p(w.r('Önce') + art('WORDART')) + w.para('Sonra') + sect(ref('header', 'default', 'rIdH')),
+    headers: { rIdH: w.p(art('TASLAK GİZLİDİR')) + w.para('Normal üstbilgi') },
+  }
+  const r = await read(spec)
+  expect([parts(r), r.warnings]).toEqual([
+    ['body:Önce', 'body:WORDART', 'body:Sonra', 'header:TASLAK GİZLİDİR', 'header:Normal üstbilgi'],
+    [],
+  ])
+  const hidden = await read({
+    body: w.p(`<w:r><w:rPr><w:vanish/></w:rPr></w:r>${art('x').replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>')}`),
+  })
+  expect([parts(hidden), hidden.hidden.paragraphs]).toEqual([[], 1])
+})
