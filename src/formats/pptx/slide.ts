@@ -187,9 +187,8 @@ interface OpenShape {
  * `ole` (an OLE object) adds an UNSUPPORTED_CONTENT warning for the part, unless it is hidden content the sink leaves
  * out; so does each `p:pic` of a slide (not of a notes slide), of kind `image`: pictures are counted, and the warning
  * is given only when the result has no text (ResultBuilder). Other shapes and everything outside the tree are skipped;
- * a root other than `p:sld`
- * throws CORRUPT. A state machine over the element depth: it keeps the open shape or frame and the depths of the open
- * groups, never recurses over nesting.
+ * a root other than `p:sld` throws CORRUPT. A state machine over the element depth: it keeps the open shape or frame
+ * and the depths of the open groups, never recurses over nesting.
  *
  * A notes slide (`kind` 'notes') is walked the same way from `p:notes/p:cSld/p:spTree` (a root other than `p:notes`
  * throws CORRUPT), but only the text bodies of its `body` placeholders are read (see roleOf); its graphic frames are
