@@ -1,5 +1,12 @@
 import fc from 'fast-check'
-import { hasText, normalizeText, TextBuffer, type TextKind, tableLine } from '../../../src/text/normalize.ts'
+import {
+  hasText,
+  normalizeCellText,
+  normalizeText,
+  TextBuffer,
+  type TextKind,
+  tableLine,
+} from '../../../src/text/normalize.ts'
 
 // Invisible characters are named, as the formatter would write their escapes literally.
 const char = (code: number): string => String.fromCharCode(code)
@@ -391,4 +398,12 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
     buffer.append(' x ')
     expect([buffer.full, buffer.take()]).toEqual([false, ' x '])
   })
+})
+
+it('normalizeCellText keeps the line breaks before the first kept character, and nothing else of the edges', () => {
+  expect(normalizeCellText('\nGross Income\nTax')).toBe('\nGross Income\nTax')
+  expect(normalizeCellText(` \r\n\r ${LSEP} a  b \n\n`)).toBe('\n\n\na b')
+  expect(normalizeCellText('a\n\nb\n')).toBe('a\n\nb')
+  expect([normalizeCellText('\n\n'), normalizeCellText(' \t '), normalizeCellText('')]).toEqual(['', '', ''])
+  expect(normalizeCellText(normalizeCellText('\n\nx  y'))).toBe('\n\nx y')
 })

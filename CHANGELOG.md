@@ -97,6 +97,8 @@
   is read as a text box; it was left out without a warning.
 - VML WordArt text in a DOCX file, a watermark included (`v:textpath`), is read as a text box of its paragraph; it was
   left out without a warning.
+- In `rows`, a DOCX or PPTX table cell keeps the empty paragraphs at its start as line breaks (`'\nGross Income\n…'`),
+  so that its lines stay aligned with those of the cells beside it. The text of the block is unchanged.
 
 ## 2.4.1
 

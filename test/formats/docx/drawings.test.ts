@@ -276,7 +276,7 @@ describe('choices the rules leave open', () => {
       w.p(w.r('a') + frame() + frame()) + w.p(frame('', 'rIdYok')) + w.tbl(w.tr(w.tc(w.p(w.r('h') + frame()))), 1)
     expect(await texts({ body, smartArt })).toEqual(['a', 'Bir', 'İki', 'h'])
     const cell = await read({ body: w.tbl(w.tr(w.tc(w.p(frame()) + w.para('hücre'))), 1), smartArt })
-    expect(cell.blocks[0]?.kind === 'table' && cell.blocks[0].rows).toEqual([['hücre\nBir\nİki']])
+    expect(cell.blocks[0]?.kind === 'table' && cell.blocks[0].rows).toEqual([['\nhücre\nBir\nİki']])
   })
   it('a SmartArt data part that cannot be read is skipped before the body; a relationship to a missing part gives nothing', async () => {
     const broken = await read({ body: w.p(w.r('a') + frame()), smartArt: { rawData: '<dgm:dataModel' } })

@@ -340,3 +340,22 @@ describe('choices the rules leave open', () => {
     expect(await shape(w.tc(nested('d')))).toEqual([[['d']]])
   })
 })
+
+it('keeps the empty paragraphs at the start of a cell as line breaks in rows, so the lines of its neighbours stay aligned', async () => {
+  const cell = (...paras: string[]) => w.tc(paras.map((t) => (t === '' ? '<w:p/>' : w.para(t))).join(''))
+  const r = await read({
+    body: w.tbl(
+      w.tr(cell('', 'Gross Income', 'Tax') + cell('€', '32,000', '6,400')) +
+        w.tr(cell('a', '', 'c', '') + cell('', '')),
+      2,
+    ),
+  })
+  const t = r.blocks[0]
+  expect(t?.kind === 'table' && [t.rows, t.text]).toEqual([
+    [
+      ['\nGross Income\nTax', '€\n32,000\n6,400'],
+      ['a\n\nc', ''],
+    ],
+    'Gross Income Tax | € 32,000 6,400\na c',
+  ])
+})

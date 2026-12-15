@@ -1023,3 +1023,23 @@ it('UNSUPPORTED_CONTENT and FORMULA_RESULT_MISSING name a long part by its first
     ['UNSUPPORTED_CONTENT', 'image', clipped, 2],
   ])
 })
+
+it('a table cell keeps its leading line breaks in rows; the text of the block does not', () => {
+  const b = builder()
+  b.addTable({
+    rows: [
+      ['\n a ', 'b\n'],
+      ['\n\n', null],
+    ],
+    path: [],
+    source: src,
+  })
+  const t = b.finish({}).blocks[0] as TableBlock
+  expect([t.rows, t.text]).toEqual([
+    [
+      ['\na', 'b'],
+      ['', null],
+    ],
+    'a | b',
+  ])
+})

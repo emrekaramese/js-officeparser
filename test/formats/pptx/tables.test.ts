@@ -361,3 +361,8 @@ it.each<[string, number, string[][], number | undefined]>([
   expect([r.status, r.blocks, r.text.includes(SENTINEL)]).toEqual(['partial', [], false])
   expect(r.warnings).toEqual([expect.objectContaining({ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' })])
 })
+
+it('keeps the empty paragraphs at the start of a cell as line breaks in rows', async () => {
+  const r = await read({ slides: [{ shapes: shape.table([[{ text: '\nEtiket' }, 'x\ny']], { gridCols: 2 }) }] })
+  expect([rowsOf(r.blocks[0]), r.blocks[0]?.text]).toEqual([[['\nEtiket', 'x\ny']], 'Etiket | x y'])
+})

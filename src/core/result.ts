@@ -22,7 +22,7 @@ import type {
 } from '../api/types'
 import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
-import { hasText, normalizeText, tableLine } from '../text/normalize'
+import { hasText, normalizeCellText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
 import { detach, hash, tidy } from './strings'
 
@@ -35,7 +35,10 @@ export type TextBlock = HeadingBlock | ParagraphBlock | ListItemBlock
 
 /** A table as a reader produces it; the builder normalizes its cells (see rawStrings) and derives its text. */
 export interface TableInput {
-  /** Cells as read; string cells are normalized (line breaks kept) unless rawStrings, null stays null. */
+  /**
+   * Cells as read; string cells are normalized (line breaks kept, those before the first character too:
+   * normalizeCellText) unless rawStrings, null stays null.
+   */
   rows: Cell[][]
   /** The text of each cell for the block text; derived from `rows` when absent (null → ''). */
   display?: string[][]
@@ -918,14 +921,15 @@ export function createProbe(): BlockSink & { readonly found: boolean } {
   return new Probe()
 }
 
-const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normalizeText(cell) : cell)
+const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normalizeCellText(cell) : cell)
 
 /**
  * Whether a table cell holds text: null never does, a number or a boolean always does, a string does when its
  * normalized text is not empty. The one test of table text: addTable, the probe and the table readers (hidden-table
  * counts, TableReader.rows()) all use it, so they agree on which tables produce text. A normalized cell gives the same
- * answer (normalizeText is idempotent). It stops at the first kept character (hasText), so that a cell left out
- * unread, such as a hidden cell referencing a long shared string, costs no time in proportion to its length.
+ * answer (normalizeCellText keeps every character hasText looks for). It stops at the first kept character (hasText),
+ * so that a cell left out unread, such as a hidden cell referencing a long shared string, costs no time in proportion
+ * to its length.
  */
 export function cellHasText(cell: Cell): boolean {
   return cell !== null && (typeof cell !== 'string' || hasText(cell))

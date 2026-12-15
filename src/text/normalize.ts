@@ -71,6 +71,25 @@ export function normalizeText(raw: string): string {
 }
 
 /**
+ * normalizeText(raw) for a cell's value in `rows`: the line breaks before its first kept character stay too (a CRLF
+ * counting as one), so that its lines stay aligned with those of the cells beside it (a cell that starts with an empty
+ * paragraph). Those after its last kept character go, as with normalizeText; a cell with no kept character is ''.
+ */
+export function normalizeCellText(raw: string): string {
+  let breaks = 0
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i)
+    if (isKept(c)) return breaks === 0 ? normalizeText(raw) : `${'\n'.repeat(breaks)}${normalizeText(raw)}`
+    if (isLineBreak(c)) breaks++
+    else if (c === CR) {
+      breaks++
+      if (raw.charCodeAt(i + 1) === LF) i++
+    }
+  }
+  return ''
+}
+
+/**
  * Whether normalizeText(raw) is not empty: whether `raw` has a character that is kept (not a line break, a blank or a
  * deleted character). It stops at the first such character.
  */
