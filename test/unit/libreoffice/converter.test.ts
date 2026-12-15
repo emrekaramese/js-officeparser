@@ -87,7 +87,7 @@ it.each([
   ['exit', 'LibreOffice exited with code 1.'],
   ['timeout', 'LibreOffice did not finish within 5 ms; the process tree was killed.'],
   ['no-output', 'LibreOffice produced no output file.'],
-] as const)("turns a LibreOfficeError '%s' into null only for a natively readable file", async (kind, message) => {
+] as const)("rejects with a LibreOfficeError '%s' whatever native says", async (kind, message) => {
   const failure = new LibreOfficeError(kind, message, 'tail')
   vi.mocked(convertFile).mockRejectedValue(failure)
   try {
@@ -100,7 +100,7 @@ it.each([
         maxBytes: 1,
         ...(native === undefined ? {} : { native }),
       })
-    expect(await call(true)).toBeNull()
+    await expect(call(true)).rejects.toBe(failure)
     await expect(call(false)).rejects.toBe(failure)
     await expect(call(undefined)).rejects.toBe(failure)
   } finally {

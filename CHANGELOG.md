@@ -15,6 +15,8 @@
 - `limits.maxRows` (2,000,000; 200,000 in `EDGE_LIMITS`): an output limit on the rows of all tables together. A table
   row holds memory whatever its cells do, so `maxCells` alone let a 326 kB workbook of one-cell rows give a 380 MB
   result.
+- `options.convertFirst`: calls the converter before the native reader, the order of 2.4.0.
+- The `CONVERSION_SKIPPED` warning: the converter was called and gave no file that could be read; its message says why.
 
 ### Changed
 
@@ -35,6 +37,19 @@
 - Error and warning messages hold no control characters and at most 1,024 characters, and `error.part` at most 1,024,
   as `warning.part` already did: names taken from the archive can no longer forge a log line or grow a message to tens
   of kilobytes.
+- The native reader goes first. With `options.convert` given, a file the entry point reads natively (XLSB at the root)
+  is read by the native reader and the converter is not called; 2.4.0 called the converter first. The converter is still
+  called for files without a native reader, and now once for a file whose native reading failed as corrupt. Pass
+  `convertFirst: true` for the 2.4.0 order.
+- With a native reader, a converter that returns `null`, throws or returns something unusable never gives
+  `CONVERSION_FAILED`: the file is read natively (or the native error stays the result) and a `CONVERSION_SKIPPED`
+  warning says what happened. A converter that transfers its input no longer fails the call: with `convertFirst` it gets
+  a copy of the bytes.
+- An entry point that reads a file natively reads it even when it does not read the converter's target format.
+- `libreOffice()` rejects when LibreOffice fails (exit code, timeout, no output) for a natively readable file too,
+  instead of returning `null`; the reason reaches the result in the `CONVERSION_SKIPPED` warning.
+- CLI: `--libreoffice` is also used for a file the native reader finds corrupt, and the warnings of a failed result are
+  printed.
 
 ### Output changes
 
@@ -49,6 +64,12 @@
 - `PART_SKIPPED` messages hold no control characters and at most 1,024 characters.
 - A document whose tables have more than `maxRows` rows in total is cut at that row (`OUTPUT_TRUNCATED` with
   `limit: 'maxRows'`).
+- With `options.convert` given, a natively readable file gives the native reader's result: no `conversion` field, the
+  values stored in the file (for example `#NAME?` where LibreOffice recalculated `#VALUE!`), and the native reader's
+  warnings.
+- A natively readable file that is corrupt and that the converter rescues gives `status: 'partial'` with a
+  `PART_SKIPPED` warning; 2.4.0 gave `ok` or `empty` without a warning in `'always'` mode and `CORRUPT` in `'fallback'`
+  mode.
 
 ## 2.4.1
 

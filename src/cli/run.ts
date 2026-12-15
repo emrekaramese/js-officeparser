@@ -46,7 +46,7 @@ Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdi
   --no-notes               leave out PPTX speaker notes
   --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
   --on-output-limit=error  fail instead of truncating when an output limit is reached
-  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used only for files without a native reader)
+  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used for files without a native reader and for files the native reader finds corrupt)
   -h, --help               print this help
   --version                print the package version
 
@@ -280,13 +280,14 @@ function indent(json: string, pad: string): string {
 }
 
 /**
- * Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line. The text
- * is a single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow, unless `signal`
- * is aborted.
+ * Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line (a failed
+ * result's warnings follow its error). The text is a single write, so a failed stdout leaves nothing more to stop; the
+ * stderr lines still follow, unless `signal` is aborted.
  */
 async function printText(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<void> {
   if (result.status === 'error') {
     io.stderr(`error: ${result.error.code}: ${oneLine(result.error.message)}\n`)
+    for (const warning of result.warnings) io.stderr(warningLine(warning))
     return
   }
   await write(io, `${result.text}\n`, signal)

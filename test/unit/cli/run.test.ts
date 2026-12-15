@@ -6,9 +6,18 @@ import { type CliIo, runCli } from '../../../src/cli/run.ts'
 import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc, minimalDocx } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
-import { alive, b64, FAKE_SOFFICE, fakeDoc, readPids, scratchDir, waitUntil } from '../../helpers/libreoffice.ts'
+import {
+  alive,
+  b64,
+  FAKE_SOFFICE,
+  fakeDoc,
+  fakeLine,
+  readPids,
+  scratchDir,
+  waitUntil,
+} from '../../helpers/libreoffice.ts'
 import { buildPptx, REL, shape } from '../../helpers/pptx.ts'
-import { buildXlsb } from '../../helpers/xlsb.ts'
+import { buildXlsb, rec } from '../../helpers/xlsb.ts'
 import { buildXlsx } from '../../helpers/xlsx.ts'
 
 /** The bin's URL here, as src/cli.ts passes import.meta.url; once built it is dist/cli.js, one level below package.json too. */
@@ -143,7 +152,7 @@ const USAGE_2_4 =
   '  --no-notes               leave out PPTX speaker notes\n' +
   '  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers\n' +
   '  --on-output-limit=error  fail instead of truncating when an output limit is reached\n' +
-  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used only for files without a native reader)\n' +
+  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used for files without a native reader and for files the native reader finds corrupt)\n' +
   '  -h, --help               print this help\n' +
   '  --version                print the package version\n' +
   '\n' +
@@ -629,5 +638,31 @@ describe.skipIf(process.platform === 'win32')('--libreoffice with XLSB', () => {
     expect(await runCli(['a.xlsb', '--json', '--libreoffice'], x)).toBe(0)
     const json = JSON.parse(out.stdout)
     expect([json.inputFormat, json.text, 'conversion' in json]).toEqual(['xlsb', 'S\n\na', false])
+  })
+  it('falls back to LibreOffice for an XLSB the native reader finds corrupt, and says so', async () => {
+    const xlsx = buildXlsx({ sheets: [{ name: 'S', rows: [['kurtarıldı']] }] })
+    // The string table is one BrtBeginSst record: the part ends inside its block. The FAKE line is stored, so the fake
+    // soffice finds it.
+    const broken = (command: string) =>
+      buildXlsb({
+        sst: ['a'],
+        sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'isst', v: 0 }] }] }],
+        extra: { 'xl/sharedStrings.bin': rec(159), 'fake.txt': fakeLine(command) },
+        level: 0,
+      })
+    const rescued = io({ 'a.xlsb': broken(`ok ${b64(xlsx)}`) }, async () => FAKE_SOFFICE)
+    expect(await runCli(['a.xlsb', '--libreoffice'], rescued.io)).toBe(0)
+    expect(rescued.out).toEqual({
+      stdout: 'S\n\nkurtarıldı\n',
+      stderr:
+        'warning: PART_SKIPPED xl/sharedStrings.bin The file could not be read natively (The part ends inside a BIFF12 block); it was read through options.convert instead, so content may be missing\n',
+    })
+    const failed = io({ 'a.xlsb': broken('exit 1') }, async () => FAKE_SOFFICE)
+    expect(await runCli(['a.xlsb', '--libreoffice'], failed.io)).toBe(1)
+    expect(failed.out).toEqual({
+      stdout: '',
+      stderr:
+        'error: CORRUPT: The part ends inside a BIFF12 block\nwarning: CONVERSION_SKIPPED The converter failed: LibreOffice exited with code 1.\n',
+    })
   })
 })

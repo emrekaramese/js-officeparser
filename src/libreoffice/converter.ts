@@ -1,7 +1,7 @@
 // libreOffice(): the Converter hook. One queue per converter; the soffice it finds is kept, a failed lookup is not.
 import { tmpdir } from 'node:os'
 import type { Converter } from '../api/types'
-import { convertFile, LibreOfficeError } from './convert'
+import { convertFile } from './convert'
 import { findLibreOffice } from './find'
 import { notFound } from './messages'
 import {
@@ -22,9 +22,8 @@ import { createQueue } from './queue'
  * throw synchronously. Each call checks its argument (TypeError, RangeError), then: an aborted signal rejects with
  * signal.reason; mode 'fallback' returns null for a natively readable file without looking for LibreOffice; a missing
  * LibreOffice always throws; the conversion waits for a slot in the queue. A failure of LibreOffice itself (exit,
- * timeout, no output) becomes null for a natively readable file, so the entry point reads it natively; every other
- * failure (full queue, output too large or not a regular file, cannot start) throws, and an abort always rejects with
- * signal.reason.
+ * timeout, no output) rejects like every other failure; for a natively readable file the entry point then reads the
+ * file natively and reports the reason in a CONVERSION_SKIPPED warning. An abort always rejects with signal.reason.
  */
 export function createLibreOffice(
   options: LibreOfficeOptions | undefined,
@@ -92,7 +91,6 @@ export function createLibreOffice(
       )
     } catch (e) {
       if (signal?.aborted) throw signal.reason
-      if (native === true && e instanceof LibreOfficeError) return null
       throw e
     }
   }

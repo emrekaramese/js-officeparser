@@ -13,7 +13,10 @@ export interface LibreOfficeOptions {
   maxQueue?: number
   /** Parent of the per-conversion temporary folders; default os.tmpdir(). */
   tempDir?: string
-  /** 'always' (default): convert every file the hook gets. 'fallback': return null when file.native is true. */
+  /**
+   * 'always' (default): convert every file the hook is called with. 'fallback': return null when file.native is true.
+   * The entry point calls the hook with native: true only with options.convertFirst, so the two modes differ only there.
+   */
   mode?: 'always' | 'fallback'
 }
 

@@ -140,9 +140,9 @@ has `format: 'xlsx'` and `inputFormat: 'xlsb'`.
 | ODT, ODP                           | through `options.convert` | `/docx`, `/pptx`: through `options.convert` |
 | RTF                                | through `options.convert` | `/docx`: through `options.convert`          |
 
-When `options.convert` is given, it is called first for these files. If it returns `null`, the entry point reads the file
-itself when it can; the converter's `native` argument says whether it can. So `libreOffice({ mode: 'fallback' })` never
-sends an XLSB file to LibreOffice at the root entry point.
+An entry point reads a file natively whenever it can. `options.convert` is called for a file the entry point cannot read
+natively, and once more for a file whose native reading failed as corrupt: that result is `partial`, has `conversion`,
+and a `PART_SKIPPED` warning that says so. `convertFirst: true` calls the converter first instead.
 
 ## Contents
 
@@ -246,6 +246,7 @@ All options are optional.
 | `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                 |
 | `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](#limits-and-untrusted-input). |
 | `convert`                               | none             | A converter for DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files; see [Convert hook](#convert-hook).   |
+| `convertFirst`                          | `false`          | Calls `convert` before the native reader; see [Convert hook](#convert-hook).                           |
 | `inflateRaw`                            | none             | A raw DEFLATE decoder; see [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw).           |
 
 ## Result shape
@@ -447,11 +448,13 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   - `FORMULA_RESULT_MISSING`: an XLSX sheet has formulas saved without their result; those cells are left empty.
     `part` names the worksheet part, such as `xl/worksheets/sheet1.xml`, and `count` says how many cells. Formulas are
     never evaluated.
+  - `CONVERSION_SKIPPED`: the converter was called and gave no file that could be read (it returned `null`, threw, or
+    returned something unusable); the message says which. The result is still complete when the file was read natively.
   - The list may grow in minor releases.
 - **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See
   [Versioning and changelog](#versioning-and-changelog).
-- **`conversion`**: `{ from, to }` whenever the converter was called and did not return `null`, on a failed result
-  too; see [Convert hook](#convert-hook).
+- **`conversion`**: `{ from, to }` when the result was read from the file the converter returned; on a failed result,
+  when the error is the converter's own or came from the file it returned; see [Convert hook](#convert-hook).
 
 The result never contains the options or hooks you passed, so it can be logged or returned from an API without
 exposing them.
@@ -654,7 +657,7 @@ Every document problem resolves to a result with `status: 'error'` and an `error
 | `CORRUPT`             | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                                                                                     |
 | `ENCRYPTED`           | The document is password-protected.                                                                                                                                                                                                                                                             |
 | `LIMIT_EXCEEDED`      | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                                                                                        |
-| `CONVERSION_FAILED`   | The convert hook threw, returned a file of the wrong format or a detached buffer, or (XLSB at the root) transferred its input and returned `null`.                                                                                                                                              |
+| `CONVERSION_FAILED`   | The convert hook threw, or returned a file of the wrong format or a detached buffer, for a file this entry point does not read natively.                                                                                                                                                        |
 | `UNSUPPORTED_RUNTIME` | The runtime has no `DecompressionStream('deflate-raw')` and no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) was given.                                                                                                                                                      |
 | `INTERNAL`            | A bug in js-officeparser, or an error thrown by your `inflateRaw`. Please report bugs.                                                                                                                                                                                                          |
 
@@ -787,21 +790,24 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
 
 - **When it is called.** The detected format must be convertible (`doc`, `rtf`, `odt`, `xls`, `xlsb`, `ods`, `ppt` or
   `odp`), and the entry point must read its target: doc/rtf/odt → docx, xls/xlsb/ods → xlsx, ppt/odp → pptx. Every
-  convertible format can be read this way: DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files.
+  convertible format can be read this way: DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files. A file the entry point
+  reads natively (XLSB at the root) is read natively instead: the converter is called for it only after native reading
+  failed as corrupt, or first with `convertFirst: true`.
 - **At most once per call.** It is never called for encrypted files, PDF, plain ZIP, unknown CFB files or unknown
   files.
-- **What it returns.** `null` gives `UNSUPPORTED_FORMAT`, except for a file the entry point reads natively (XLSB at
-  the root), which is then read without conversion. A thrown error, or a file that is not the target format,
-  gives `CONVERSION_FAILED`.
+- **What it returns.** For a file without a native reader, `null` gives `UNSUPPORTED_FORMAT`, and a thrown error or a
+  file that is not the target format gives `CONVERSION_FAILED`. For a file the entry point reads natively, any of these
+  leaves the file to the native reader (or leaves the native error as the result). A `CONVERSION_SKIPPED` warning says
+  that the converter gave no file: after a `null`, and after any of these for a file the entry point reads natively.
 - **The converted file is untrusted input.** It is detected again and read under the same limits. It must not be
   larger than `maxBytes` (equal to `limits.maxInputBytes`).
-- **`result.conversion`.** It holds `{ from, to }` whenever the converter was called and did not return `null`, on
-  success and on failure.
+- **`result.conversion`.** It holds `{ from, to }` when the result was read from the converted file, and on a failed
+  result whose error is the converter's (`CONVERSION_FAILED`) or came from the converted file.
 - **Cancellation.** The `signal` passed to `extract` is passed on to the converter. If it aborts, `extract` rejects with
   `signal.reason` at once, even when the converter ignores the signal; the converter also receives `native`, which is
-  `true` for XLSB at the root entry point.
-- **The input bytes.** `file.bytes` may be a view of the buffer you passed to `extract`. The converter must not transfer
-  or modify it.
+  `true` only with `convertFirst`, for a file the entry point reads natively.
+- **The input bytes.** `file.bytes` may be a view of the buffer you passed to `extract`; the converter must not transfer
+  or modify it. With `convertFirst` the converter gets a copy.
 
 Without `convert`, these files give `UNSUPPORTED_FORMAT` with a message such as: "This is a legacy or OpenDocument file
 (PPT). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice."
@@ -845,14 +851,14 @@ Files that need LibreOffice:
 `libreOffice(options)` checks its options at once and throws a `TypeError` or `RangeError` for a wrong one. All are
 optional:
 
-| Option        | Default                   | Meaning                                                                                                                 |
-| ------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `path`        | found at first conversion | The `soffice` to run; when given, no search is made.                                                                    |
-| `timeoutMs`   | `120000`                  | The time one conversion may take, in milliseconds; after it the whole process tree is killed.                           |
-| `concurrency` | `1`                       | How many conversions run at once.                                                                                       |
-| `maxQueue`    | `16`                      | How many conversions may wait for a free slot; one more is rejected at once.                                            |
-| `tempDir`     | `os.tmpdir()`             | The folder that holds the temporary folder of each conversion.                                                          |
-| `mode`        | `'always'`                | `'always'` converts every file the hook gets; `'fallback'` returns `null` for a file the entry point can read natively. |
+| Option        | Default                   | Meaning                                                                                                                                                 |
+| ------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`        | found at first conversion | The `soffice` to run; when given, no search is made.                                                                                                    |
+| `timeoutMs`   | `120000`                  | The time one conversion may take, in milliseconds; after it the whole process tree is killed.                                                           |
+| `concurrency` | `1`                       | How many conversions run at once.                                                                                                                       |
+| `maxQueue`    | `16`                      | How many conversions may wait for a free slot; one more is rejected at once.                                                                            |
+| `tempDir`     | `os.tmpdir()`             | The folder that holds the temporary folder of each conversion.                                                                                          |
+| `mode`        | `'always'`                | `'always'` converts every file the hook is called with; `'fallback'` returns `null` when `file.native` is true, which happens only with `convertFirst`. |
 
 ### Behavior
 
@@ -864,10 +870,10 @@ optional:
   bytes)." and "The converted file is not a regular file." For the timeout, exit-code and no-output errors, the `cause`
   of that error holds the end of LibreOffice's stderr; "could not be started" carries the error of the failed start.
   Other errors, such as a missing `tempDir`, can also reach you.
-- **`'always'` and `'fallback'`.** The hook gets `native`, which says whether the entry point could read the file
-  without a converter. For such a file `'fallback'` returns `null` without running LibreOffice; `'always'` converts it,
-  but returns `null` if LibreOffice fails (exit, timeout, no output), and the file is then read natively. XLSB
-  is the file `'fallback'` leaves alone at the root entry point; every other file is converted in both modes.
+- **`'always'` and `'fallback'`.** The entry point reads a file it can read natively before it calls the hook, so
+  without `convertFirst` the two modes behave alike. With `convertFirst: true`, `'always'` converts every file and
+  `'fallback'` leaves natively readable files alone. When LibreOffice fails for a natively readable file, the file is
+  read natively and the `CONVERSION_SKIPPED` warning carries LibreOffice's message.
 - **Cancellation.** Aborting the `signal` of `extract` kills the LibreOffice process tree and removes its temporary
   folder; `extract` rejects with `signal.reason`. LibreOffice runs in its own process group, so a Ctrl-C in the
   terminal does not reach it. To stop conversions when your process stops, abort their signal on SIGINT and SIGTERM, as
@@ -998,19 +1004,19 @@ js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no
 js-officeparser --help | --version
 ```
 
-| Option                    | Effect                                                                                                                                                                                        |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-`                       | Read the file from stdin.                                                                                                                                                                     |
-| `--json`                  | Print the whole result as JSON, for a failed extraction too.                                                                                                                                  |
-| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes.                                                                                                                                |
-| `--comments`              | Word documents: include comments.                                                                                                                                                             |
-| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                                                                                                                                                        |
-| `--no-notes`              | Leave out PPTX speaker notes.                                                                                                                                                                 |
-| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.                                                                                                                                    |
-| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.                                                                                                                                   |
-| `--libreoffice[=path]`    | Convert legacy and OpenDocument files with [LibreOffice](#libreoffice-converter), found automatically or at `path`; needs LibreOffice installed; used only for files without a native reader. |
-| `-h`, `--help`            | Print the usage.                                                                                                                                                                              |
-| `--version`               | Print the package version.                                                                                                                                                                    |
+| Option                    | Effect                                                                                                                                                                                                                                 |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-`                       | Read the file from stdin.                                                                                                                                                                                                              |
+| `--json`                  | Print the whole result as JSON, for a failed extraction too.                                                                                                                                                                           |
+| `--hidden`                | Include hidden text, slides, sheets, rows, columns and shapes.                                                                                                                                                                         |
+| `--comments`              | Word documents: include comments.                                                                                                                                                                                                      |
+| `--no-footnotes`          | Leave out DOCX footnotes and endnotes.                                                                                                                                                                                                 |
+| `--no-notes`              | Leave out PPTX speaker notes.                                                                                                                                                                                                          |
+| `--no-headers-footers`    | Leave out DOCX headers and footers and PPTX slide footers.                                                                                                                                                                             |
+| `--on-output-limit=error` | Fail instead of truncating when an output limit is reached.                                                                                                                                                                            |
+| `--libreoffice[=path]`    | Convert legacy and OpenDocument files with [LibreOffice](#libreoffice-converter), found automatically or at `path`; needs LibreOffice installed; used for files without a native reader and for files the native reader finds corrupt. |
+| `-h`, `--help`            | Print the usage.                                                                                                                                                                                                                       |
+| `--version`               | Print the package version.                                                                                                                                                                                                             |
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--json`, the warnings and the

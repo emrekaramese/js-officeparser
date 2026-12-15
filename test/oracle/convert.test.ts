@@ -105,12 +105,12 @@ describe.runIf(soffice !== undefined && process.platform !== 'win32')(
     })
     const xlsb = new URL('testVarious.xlsb', REAL)
     it.runIf(existsSync(xlsb))(
-      'XLSB through the convert hook (when Task 13 could add the sample)',
+      'XLSB through the convert hook with convertFirst',
       {
         timeout: 180_000,
       },
       async () => {
-        const r = asSuccess(await extract(readFileSync(xlsb), { convert }))
+        const r = asSuccess(await extract(readFileSync(xlsb), { convert, convertFirst: true }))
         expect(r.conversion).toEqual({ from: 'xlsb', to: 'xlsx' })
         expect(r.text.length).toBeGreaterThan(0)
       },

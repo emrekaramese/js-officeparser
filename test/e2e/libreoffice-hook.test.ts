@@ -36,9 +36,9 @@ describe.skipIf(process.platform === 'win32')('libreOffice() (roadmap §4.4)', (
   it.each([
     ['always', false, 'exit 1', 'LibreOffice exited with code 1.'],
     ['always', false, 'exit 1 DOCX', 'LibreOffice exited with code 1.'], // output written, then a crash: not a success
-    ['always', true, 'exit 1', null],
-    ['always', true, 'exit 1 DOCX', null],
-    ['always', true, 'none', null],
+    ['always', true, 'exit 1', 'LibreOffice exited with code 1.'],
+    ['always', true, 'exit 1 DOCX', 'LibreOffice exited with code 1.'],
+    ['always', true, 'none', 'LibreOffice produced no output file.'],
     ['always', true, 'big 2000000', 'The converted file is larger than maxBytes (1048576 bytes).'],
     ['always', true, 'symlink', 'The converted file is not a regular file.'],
     ['fallback', false, 'exit 1', 'LibreOffice exited with code 1.'],
@@ -49,11 +49,13 @@ describe.skipIf(process.platform === 'win32')('libreOffice() (roadmap §4.4)', (
     if (expected === null) expect(await call).toBeNull()
     else await expect(call).rejects.toThrow(expected)
   })
-  it('mode always, native true, soffice "hang PIDS" → null once timeoutMs has passed, the tree killed', async () => {
+  it('mode always, native true, soffice "hang PIDS" → rejects once timeoutMs has passed, the tree killed', async () => {
     const t = scratchDir()
     const pids = join(scratchDir(), 'pids')
     const convert = libreOffice({ path: FAKE_SOFFICE, mode: 'always', timeoutMs: 1000, tempDir: t })
-    expect(await convert(file(`hang ${pids}`, { native: true }))).toBeNull()
+    await expect(convert(file(`hang ${pids}`, { native: true }))).rejects.toThrow(
+      'LibreOffice did not finish within 1000 ms; the process tree was killed.',
+    )
     await waitUntil(() => readPids(pids).every((p) => !alive(p)))
     expect(readdirSync(t)).toEqual([])
   }, 10_000)
