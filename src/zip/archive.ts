@@ -57,7 +57,8 @@ export function decodeZipName(bytes: Uint8Array): string {
 
 /**
  * Reads the entry list from the central directory (spec §5.2). The archive must start with a local file header at
- * byte 0 and end exactly with its end of central directory record; ZIP64 is supported, multi-disk archives are not.
+ * byte 0; bytes after its end of central directory record are ignored when the record is within the last 65,557 bytes
+ * of the file; ZIP64 is supported, multi-disk archives are not.
  * Rejects with DocError LIMIT_EXCEEDED (`maxEntries`) when the archive declares more entries than allowed, and with
  * DocError CORRUPT for any structural problem: duplicate names (case-insensitive), entries whose local header and
  * data cannot fit before the next entry, or a central directory outside the file. Every DocError carries
@@ -154,15 +155,21 @@ async function locateCentralDirectory(source: ByteSource): Promise<CentralDirect
 }
 
 /**
- * Searches the tail of the file backwards for an end of central directory record whose comment ends exactly at the
- * end of the file, so a signature inside the comment is skipped and data after the archive is rejected. Returns its
- * offset in `tail`, or -1.
+ * Searches the tail of the file backwards for an end of central directory record: one whose comment ends exactly at
+ * the end of the file, else the last one that lies inside the file with its comment, so bytes after the archive (a
+ * line end, padding) are ignored. A signature inside the comment of an exact record is skipped. Returns its offset in
+ * tail, or -1.
  */
 function findEnd(tail: DataView): number {
-  for (let at = tail.byteLength - EOCD_SIZE; at >= 0; at--)
-    if (tail.getUint32(at, true) === EOCD_SIG && at + EOCD_SIZE + tail.getUint16(at + 20, true) === tail.byteLength)
-      return at
-  return -1
+  let last = -1
+  for (let at = tail.byteLength - EOCD_SIZE; at >= 0; at--) {
+    if (tail.getUint32(at, true) !== EOCD_SIG) continue
+    const end = at + EOCD_SIZE + tail.getUint16(at + 20, true)
+    if (end === tail.byteLength) return at
+    // Scanning backwards: the first one found that fits is the last one in the file.
+    if (last < 0 && end < tail.byteLength) last = at
+  }
+  return last
 }
 
 interface CentralRecord {

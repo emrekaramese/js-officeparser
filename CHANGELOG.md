@@ -59,6 +59,8 @@
   the part as corrupt.
 - An XLSB workbook whose main part is declared with the content type `application/vnd.ms-excel.main` is recognised
   at any path.
+- A ZIP file with bytes after its end (a line end, padding) is read; it was rejected as corrupt. Data in front of the
+  archive is still rejected.
 
 ### Output changes
 

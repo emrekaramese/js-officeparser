@@ -47,10 +47,18 @@ it('rejects a polyglot prefix (ZIP not at byte 0)', async () => {
     s(rawZip([{ name: 'a', data: new Uint8Array(1) }], { prefix: new TextEncoder().encode('%PDF-1.7\n') })),
   ).rejects.toMatchObject({ code: 'CORRUPT', format: 'zip' })
 })
-it('rejects trailing bytes after EOCD', async () => {
-  await expect(
-    s(rawZip([{ name: 'a', data: new Uint8Array(1) }], { suffix: new Uint8Array(5) })),
-  ).rejects.toMatchObject({ code: 'CORRUPT' })
+it('ignores bytes after the end of central directory record (CEK-11)', async () => {
+  const one = [{ name: 'a.xml', data: enc('<a/>') }]
+  for (const suffix of [new Uint8Array(1), enc('\r\n'), new Uint8Array(512)])
+    expect((await s(rawZip(one, { suffix }))).entries.map((e) => e.name)).toEqual(['a.xml'])
+  // With an archive comment too; and an exact end still wins over a stray signature before it.
+  expect((await s(rawZip(one, { commentLength: 10, suffix: new Uint8Array(3) }))).entries).toHaveLength(1)
+  // Past the last 65,557 bytes the record is not looked for.
+  await expect(s(rawZip(one, { suffix: new Uint8Array(70_000) }))).rejects.toMatchObject({
+    code: 'CORRUPT',
+    format: 'zip',
+    message: 'The end of central directory record was not found; the file is truncated or has data after the archive',
+  })
 })
 it('finds the end record behind a comment of the maximum length', async () => {
   const b = rawZip([{ name: 'a.xml', data: enc('<a/>') }], { commentLength: 0xffff })

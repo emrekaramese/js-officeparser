@@ -157,7 +157,7 @@
     },
     {
       "path": "dist/pptx.js",
-      "limit": "35 kB",
+      "limit": "36 kB",
       "gzip": true
     },
     {
