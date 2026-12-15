@@ -218,6 +218,15 @@ describe('hidden rows, columns and sheets (XLSX-25, -36)', () => {
       ['FORMULA_RESULT_MISSING', 1],
     ])
   })
+  it('a merged range whose top-left cell is in a hidden row shows no value; include.hidden gives it back', async () => {
+    // Rows a, b, c; A1:A2 merged, row 1 hidden.
+    const spec: XlsxSpec = {
+      sheets: [{ name: 'S', rows: [{ hidden: '1', cells: ['a'] }, ['b'], ['c']], merges: ['A1:A2'] }],
+    }
+    const off = await book(spec)
+    const on = await book(spec, { include: { hidden: true } })
+    expect([tableOf(off)?.rows, off.hidden.rows, tableOf(on)?.rows]).toEqual([[['c']], 1, [['a'], ['c']]])
+  })
 })
 
 describe('what the reader gives the sheet builder (decisions 51, 52)', () => {

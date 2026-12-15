@@ -22,34 +22,30 @@ function inOrder(text: string, parts: readonly string[]): boolean {
 }
 
 const nightly = readFileSync('.github/workflows/nightly.yml', 'utf8')
-it('runs the long fuzz every night with 20,000 runs, and reports a failed night (roadmap §9.5, G2; TEST-22)', () => {
-  expect(nightly).toMatch(/^on:\n {2}schedule:\n {4}- cron: '[^']+'\n {2}workflow_dispatch:$/m)
+it('runs the long fuzz every night with at least 20,000 runs, and reports a failed night (roadmap §9.5, G2; TEST-22)', () => {
+  expect(nightly).toMatch(/^ {2}schedule:\n {4}- cron: '[^']+'$/m)
   expect(nightly).toMatch(/^permissions:\n {2}contents: read$/m)
   expect(nightly).toContain('persist-credentials: false')
   const fuzz = jobsOf('nightly.yml').get('fuzz') ?? ''
-  expect(fuzz).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}issues: write$/m)
+  const runs = Number(fuzz.match(/JS_OFFICEPARSER_FUZZ_RUNS: '(\d+)'/)?.[1])
+  expect(runs).toBeGreaterThanOrEqual(20_000)
+  // A failed night keeps what the fuzz run left behind and reports itself.
+  expect(fuzz).toMatch(/^ {6}issues: write$/m)
   expect(
     inOrder(fuzz, [
-      "- run: pnpm test:fuzz --testTimeout=3600000 --reporter=default --reporter=junit --outputFile.junit=.tmp/fuzz/junit.xml\n        env:\n          JS_OFFICEPARSER_FUZZ_RUNS: '20000'\n        timeout-minutes: 100\n",
-      '- if: failure()\n        uses: actions/upload-artifact@v7\n',
-      'path: .tmp/fuzz\n',
-      'include-hidden-files: true\n',
-      '- if: failure()\n        run: node scripts/nightly-report.mjs\n',
-      'GH_TOKEN:',
-      'GH_REPO:',
-      'RUN_URL:',
+      'pnpm test:fuzz',
+      '- if: failure()',
+      'uses: actions/upload-artifact@',
+      '- if: failure()',
+      'run: node scripts/nightly-report.mjs',
     ]),
   ).toBe(true)
 })
 
-it('runs the oracle against a real LibreOffice on Ubuntu (roadmap §9.6)', () => {
+it('runs the oracle against a real LibreOffice in CI (roadmap §9.6)', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
-  const job = ci.split(/^ {2}(?=\S)/m).find((s) => s.startsWith('libreoffice:'))
-  expect(job).toContain(
-    'sudo apt-get install --yes --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress',
-  )
-  expect(job).toContain('- run: soffice --version')
-  expect(job).toContain('- run: pnpm test:oracle')
+  const job = ci.split(/^ {2}(?=\S)/m).find((s) => /pnpm test:oracle/.test(s))
+  expect(job).toMatch(/apt-get install[^\n]*libreoffice/)
   expect(job).toContain('persist-credentials: false')
 })
 

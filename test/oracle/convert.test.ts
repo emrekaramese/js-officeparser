@@ -7,7 +7,7 @@ import type { HiddenSummary } from '../../src/api/types.ts'
 import { detectFormat, extract } from '../../src/index.ts'
 import { convertWithLibreOffice, libreOffice } from '../../src/libreoffice.ts'
 import { cfb, fib } from '../helpers/cfb.ts'
-import { asFailure, asSuccess, concat } from '../helpers/common.ts'
+import { asFailure, asSuccess, concat, enc } from '../helpers/common.ts'
 import { scratchDir } from '../helpers/libreoffice.ts'
 import { missingWords, oracleSoffice } from '../helpers/oracle.ts'
 
@@ -72,6 +72,22 @@ describe.runIf(soffice !== undefined && process.platform !== 'win32')(
         )
         expect(missingWords(r.text, MARKERS[f.replace(/\.\w+$/, '')] as string)).toEqual([])
       })
+    it('the two-step recipe reads files the hook never sees: a CSV file and an HTML table named .xls', {
+      timeout: 180_000,
+    }, async () => {
+      const csv = enc('Name,Amount\nApple,42\nBanana,7.5\n')
+      const html = enc(
+        '<html><body><table><tr><td>Name</td><td>Amount</td></tr><tr><td>Apple</td><td>42</td></tr></table></body></html>',
+      )
+      for (const [bytes, extension, words] of [
+        [csv, 'csv', 'Name Amount Apple 42 Banana 7.5'],
+        [html, 'xls', 'Name Amount Apple 42'],
+      ] as const) {
+        expect(asFailure(await extract(bytes, { convert })).error.code).toBe('UNSUPPORTED_FORMAT')
+        const xlsx = await convertWithLibreOffice(bytes, { path: soffice as string, to: 'xlsx', extension })
+        expect(missingWords(asSuccess(await extract(xlsx)).text, words)).toEqual([])
+      }
+    })
     // Developer decision: empty, not CONVERSION_FAILED. The hook's first filter, MS Word 97, accepts the stream, writes a
     // DOCX with one empty paragraph and exits 0, as it does for a genuinely blank .doc; the two cannot be told apart.
     // Spec §11's intent holds: no garbage text reaches the caller.

@@ -125,7 +125,9 @@
   "packageManager": "pnpm@12.26.0",
   "files": [
     "dist",
-    "CHANGELOG.md"
+    "docs",
+    "CHANGELOG.md",
+    "SECURITY.md"
   ],
   "scripts": {
     "build": "node scripts/require-node24.mjs && tsdown",
