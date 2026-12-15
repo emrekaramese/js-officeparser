@@ -29,17 +29,26 @@ it('runs the long fuzz every night with at least 20,000 runs, and reports a fail
   const fuzz = jobsOf('nightly.yml').get('fuzz') ?? ''
   const runs = Number(fuzz.match(/JS_OFFICEPARSER_FUZZ_RUNS: '(\d+)'/)?.[1])
   expect(runs).toBeGreaterThanOrEqual(20_000)
-  // A failed night keeps what the fuzz run left behind and reports itself.
+  // A failed night keeps what the fuzz run left behind (the junit report and the input of a run that hung, in the
+  // hidden .tmp folder) and reports itself; the issue scripts/nightly-report.mjs opens says the artifact holds them.
   expect(fuzz).toMatch(/^ {6}issues: write$/m)
   expect(
     inOrder(fuzz, [
       'pnpm test:fuzz',
+      '.tmp/fuzz/junit.xml',
+      'JS_OFFICEPARSER_FUZZ_RUNS',
       '- if: failure()',
       'uses: actions/upload-artifact@',
-      '- if: failure()',
-      'run: node scripts/nightly-report.mjs',
+      'path: .tmp/fuzz',
+      'include-hidden-files: true',
+      '- if: failure()\n        run: node scripts/nightly-report.mjs',
+      'RUN_URL:',
     ]),
   ).toBe(true)
+  // The fuzz step stops before the job does, so that a night that hangs still runs the failure steps.
+  const step = Number(fuzz.match(/pnpm test:fuzz[\s\S]*?^ {8}timeout-minutes: (\d+)$/m)?.[1])
+  const job = Number(fuzz.match(/^ {4}timeout-minutes: (\d+)$/m)?.[1])
+  expect(step).toBeLessThan(job)
 })
 
 it('runs the oracle against a real LibreOffice in CI (roadmap §9.6)', () => {
