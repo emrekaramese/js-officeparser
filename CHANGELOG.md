@@ -119,6 +119,8 @@
 - DOCX: a first-page header or footer is read only where a section shows it (`w:titlePg`), and an even-page one only
   when the document turns even and odd headers on (`w:evenAndOddHeaders` in its settings part). They were always read,
   which put text Word never shows into the output.
+- DOCX: a heading that ends with a style separator (a hidden paragraph mark) is a block of its own, and the text
+  after the separator is a paragraph under it. The two were one heading before, which put body text into `path`.
 
 ## 2.4.1
 

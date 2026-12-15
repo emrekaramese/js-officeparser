@@ -555,9 +555,12 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   many runs); so is each paragraph of a hidden SmartArt diagram. What is not written anyway (see above:
  *   instructions, cached values of nested fields, placeholders, excluded subtrees) is not counted. A paragraph is
  *   passed with `joinNext` when its mark (its own `w:pPr/w:rPr`: the first `w:vanish` and `w:specVanish`) is hidden
- *   'always' by StyleSheet.markHidden, or 'hidden' while `env.includeHidden` is off; when the mark is deleted (a
- *   `w:del` or `w:moveFrom` in it); and when its first `w:framePr` with a `w:dropCap` makes it a drop cap (`drop` or
- *   `margin`, as written). `w:webHidden` is not hidden; the old properties of tracked changes are excluded subtrees.
+ *   'always' by StyleSheet.markHidden, or 'hidden' while `env.includeHidden` is off, unless it is a heading; when the
+ *   mark is deleted (a `w:del` or `w:moveFrom` in it); and when its first `w:framePr` with a `w:dropCap` makes it a
+ *   drop cap (`drop` or `margin`, as written). A heading does not join for a hidden mark: a style separator
+ *   (specVanish) makes only what precedes it the heading (ECMA-376 Part 1 §17.3.2.36), so the heading is a block of
+ *   its own and the next paragraph is under it. `w:webHidden` is not hidden; the old properties of tracked changes are
+ *   excluded subtrees.
  * - Property containers (see PROPERTIES) give no text. The subtrees of EXCLUDED are skipped whole, inside property
  *   containers too. Every other element, of any namespace (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`,
  *   `w:smartTag`, `w:customXml`, unknown wrappers), is read through (D02), but for what Tables says; the parser has
@@ -1725,17 +1728,19 @@ export class StoryReader implements XmlHandler {
       const list = this.#listKind(paragraph)
       if (list !== undefined) kind = { kind: 'list-item', level: list.level, ordered: list.ordered }
     }
-    this.#sink.paragraph(text, kind, this.#flags(paragraph))
+    this.#sink.paragraph(text, kind, this.#flags(paragraph, level !== undefined))
   }
 
   /**
-   * The flags of `paragraph` (spec §8.6, DOCX-28, DOCX-31): `hidden` when it holds hidden text (OpenParagraph.hidden;
-   * a hidden mark alone does not count); `joinNext` when its mark is hidden 'always' (specVanish), or 'hidden' while
-   * include.hidden is off, or deleted; or when it is a drop cap.
+   * The flags of `paragraph`, a `heading` or not (spec §8.6, DOCX-28, DOCX-31): `hidden` when it holds hidden text
+   * (OpenParagraph.hidden; a hidden mark alone does not count); `joinNext` when its mark is hidden 'always'
+   * (specVanish), or 'hidden' while include.hidden is off, or deleted; or when it is a drop cap. A heading does not
+   * join for a hidden mark: a style separator (specVanish) makes only what precedes it the heading (ECMA-376 Part 1
+   * §17.3.2.36), so the heading is a block of its own and the next paragraph is under it (DOCX-6).
    */
-  #flags(paragraph: OpenParagraph): ParaFlags {
+  #flags(paragraph: OpenParagraph, heading: boolean): ParaFlags {
     let joinNext = paragraph.deleted || (paragraph.dropCap !== undefined && DROP_CAPS.has(paragraph.dropCap))
-    if (!joinNext) {
+    if (!joinNext && !heading) {
       const mark = this.#env.styles.markHidden(paragraph.mark, paragraph.pStyle)
       joinNext = mark === 'always' || (mark === 'hidden' && !this.#env.includeHidden)
     }

@@ -120,6 +120,43 @@ it('a specVanish paragraph mark (style separator) joins the paragraphs even with
     expect([r.blocks.map((b) => b.text), r.hidden.paragraphs]).toEqual([['Başlık ve metni'], 0])
   }
 })
+it('a heading whose paragraph mark is hidden (a style separator) stays a block of its own (DOCX-6)', async () => {
+  const styles = w.style('paragraph', 'B3', '<w:name w:val="heading 3"/>')
+  const separator = '<w:pStyle w:val="B3"/><w:rPr><w:vanish/><w:specVanish/></w:rPr>'
+  const body =
+    w.p(w.r('2.3 Hizmet. '), separator) +
+    w.para('İşbu maddede geçen terimler aşağıdaki anlamları taşır.') +
+    w.para('Sonraki paragraf.')
+  for (const include of [{ hidden: false }, { hidden: true }]) {
+    const r = await read({ styles, body }, { include })
+    expect(r.blocks.map((b) => [b.kind, b.text, b.path])).toEqual([
+      ['heading', '2.3 Hizmet.', []],
+      ['paragraph', 'İşbu maddede geçen terimler aşağıdaki anlamları taşır.', ['2.3 Hizmet.']],
+      ['paragraph', 'Sonraki paragraf.', ['2.3 Hizmet.']],
+    ])
+  }
+  // A mark hidden by w:vanish alone does not join a heading either.
+  const vanish = await read({
+    styles,
+    body: w.p(w.r('Başlık'), '<w:pStyle w:val="B3"/><w:rPr><w:vanish/></w:rPr>') + w.para('metin'),
+  })
+  expect(vanish.blocks.map((b) => [b.kind, b.text])).toEqual([
+    ['heading', 'Başlık'],
+    ['paragraph', 'metin'],
+  ])
+  // What is not a heading still joins, a heading after it too; so does a heading whose mark is deleted.
+  const plain = await read({
+    styles,
+    body:
+      w.p(w.r('Gövde '), '<w:rPr><w:vanish/><w:specVanish/></w:rPr>') + w.p(w.r('başlık'), '<w:pStyle w:val="B3"/>'),
+  })
+  expect(plain.blocks.map((b) => [b.kind, b.text])).toEqual([['paragraph', 'Gövde başlık']])
+  const deleted = await read({
+    styles,
+    body: w.p(w.r('Başlık '), '<w:pStyle w:val="B3"/><w:rPr><w:del w:id="1" w:author="a"/></w:rPr>') + w.para('devamı'),
+  })
+  expect(deleted.blocks.map((b) => [b.kind, b.text])).toEqual([['heading', 'Başlık devamı']])
+})
 it('counts only hidden text that include.hidden would add (spec §8.6)', async () => {
   const fld = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
   const inField = w.p(
