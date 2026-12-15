@@ -25,7 +25,10 @@ export interface OpcPackage {
   readonly overrides: ReadonlyMap<string, string>
   /** The Default elements of `[Content_Types].xml`: lower-case extension to content type (see overrides). */
   readonly defaults: ReadonlyMap<string, string>
-  /** Whether the archive has an entry named `part`. */
+  /**
+   * Whether the archive has an entry named `part`. Throws DocError CORRUPT (format 'zip') when more than one entry has
+   * that name (see ZipArchive.get).
+   */
   has(part: string): boolean
   /** The content type `[Content_Types].xml` gives `part`: its Override, else the Default of its extension. */
   contentType(part: string): string | undefined

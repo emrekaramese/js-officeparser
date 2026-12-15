@@ -63,6 +63,27 @@ it('reads plain text by its BOM, one paragraph per line (DOCX-21)', async () => 
     ])
   }
 })
+it('a runtime whose TextDecoder has no UTF-16 gives UNSUPPORTED_RUNTIME for UTF-16 plain text, naming the part (CEK-12)', async () => {
+  const Real = TextDecoder
+  // biome-ignore lint/complexity/useArrowFunction: the stub is called with new, which an arrow function cannot take
+  vi.stubGlobal('TextDecoder', function (label = 'utf-8', options?: object) {
+    if (/^utf-16/i.test(label)) throw new RangeError('not supported')
+    return new Real(label, options as never)
+  })
+  try {
+    expect(asFailure(await readDocument(outer(chunk('a.txt', 'text/plain', utf16le('metin')))))).toMatchObject({
+      error: {
+        code: 'UNSUPPORTED_RUNTIME',
+        message: "This runtime's TextDecoder has no utf-16le decoder, which the part needs",
+        part: 'word/a.txt',
+      },
+    })
+    // UTF-8 text is read as before.
+    expect((await read(outer(chunk('a.txt', 'text/plain', 'metin')))).blocks.map((b) => b.text)).toContain('metin')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 it.each([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', // Open XML SDK
   DOCX_PACKAGE,

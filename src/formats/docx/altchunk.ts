@@ -310,7 +310,7 @@ async function firstOf<T>(
  */
 async function readText(pkg: OpcPackage, entry: ZipEntry, recorder: Recorder): Promise<void> {
   const lines = new Lines(pkg.ctx.limits.maxOutputChars, recorder)
-  const decoder = new BomDecoder()
+  const decoder = new BomDecoder(entry.name)
   for await (const chunk of inflateEntry(pkg.zip, entry, pkg.ctx)) lines.feed(decoder.decode(chunk, false))
   lines.feed(decoder.decode(NO_BYTES, true))
   lines.end()
@@ -368,12 +368,19 @@ class Lines {
 /**
  * Decodes plain text as it comes, by its byte order mark: EF BB BF is UTF-8, FF FE UTF-16LE, FE FF UTF-16BE; without
  * one, UTF-8. Up to BOM_BYTES bytes are held back until the encoding is known; the mark is not part of the text, and
- * invalid bytes become U+FFFD.
+ * invalid bytes become U+FFFD. A runtime without the decoder the text needs throws DocError UNSUPPORTED_RUNTIME with
+ * the part.
  */
 class BomDecoder {
+  readonly #part: string
   // Not `TextDecoder`: @types/node (tests, CLI) declares only the value, not a global interface.
   #decoder: InstanceType<typeof TextDecoder> | undefined = undefined
   #head: Uint8Array = NO_BYTES
+
+  /** `part`: the text part, for the error of a runtime without the decoder it needs. */
+  constructor(part: string) {
+    this.#part = part
+  }
 
   /** Decodes the next chunk; `last`: it is the final one, which flushes what is held. */
   decode(chunk: Uint8Array, last: boolean): string {
@@ -385,7 +392,20 @@ class BomDecoder {
       return ''
     }
     this.#head = NO_BYTES
-    this.#decoder = new TextDecoder(bomEncoding(bytes))
+    const label = bomEncoding(bytes)
+    try {
+      this.#decoder = new TextDecoder(label)
+    } catch (err) {
+      // A TextDecoder that knows no UTF-16, as some polyfills (CEK-12).
+      throw new DocError(
+        'UNSUPPORTED_RUNTIME',
+        `This runtime's TextDecoder has no ${label} decoder, which the part needs`,
+        {
+          part: this.#part,
+          cause: err,
+        },
+      )
+    }
     return this.#decoder.decode(bytes, { stream: !last })
   }
 }

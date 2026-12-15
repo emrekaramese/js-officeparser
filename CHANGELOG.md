@@ -63,10 +63,10 @@
   archive is still rejected.
 - A ZIP file in which two entries share a name (ignoring case) is read as long as no part that is read has that name;
   it was rejected as corrupt whatever the entries were. A part with two entries still fails the document.
-- A character reference written with more than eight digits of leading zeros (`&#0000000065;`) is read; it made the
-  part corrupt.
-- A runtime whose TextDecoder has no UTF-16 decoder gets UNSUPPORTED_RUNTIME for an XLSB file or a UTF-16 XML part,
-  instead of INTERNAL.
+- A character reference written with more than eight digits, leading zeros included (`&#0000000065;`), is read; it
+  made the part corrupt.
+- A runtime whose TextDecoder has no UTF-16 decoder gets UNSUPPORTED_RUNTIME for an XLSB file or a part written in
+  UTF-16, instead of INTERNAL.
 
 ### Output changes
 
@@ -157,8 +157,10 @@
   `maxOutputChars` with the characters of `text`, for all tables together. A DOCX or PPTX cell of 200,000 empty
   paragraphs gave a value of over 200,000 characters at a `maxOutputChars` of 100; such a table is now cut at a row
   (`OUTPUT_TRUNCATED` with `limit: 'maxOutputChars'`).
-- The CRC-32 of every part that is read is checked. A part whose data does not match it is corrupt: the main part
-  fails the document, any other part is skipped with a `PART_SKIPPED` warning. Such a file was read as sound before.
+- The CRC-32 of every part that is read to its end is checked. A part whose data does not match it is corrupt: the
+  main part fails the document, and any other part is skipped as one that cannot be read, with a `PART_SKIPPED`
+  warning (the package relationships, the content types and the metadata parts count as missing, without a warning,
+  as they do whenever they cannot be read). Such a file was read as sound before.
 
 ## 2.4.1
 

@@ -154,8 +154,9 @@ it('symbolsIn takes the font of each character by its range: ascii up to U+007F,
   expect(symbolsIn('symbol', undefined, 'aé¥ b')).toBe('αé¥ β')
   // The other way round: the letters stay; ¥ (0xA5) and U+F061 are Symbol's ∞ and α.
   expect(symbolsIn(undefined, 'symbol', 'a¥\uF061')).toBe('a∞α')
-  // The last code of one range and the first of the other.
-  expect(symbolsIn('symbol', 'wingdings', '~\u0080')).toBe('∼⓪')
+  // The last codes of one range and the first of the other: U+007F takes ascii's font, U+0080 hAnsi's.
+  expect(symbolsIn('symbol', 'wingdings', '~\u007F\u0080')).toBe('∼�⓪')
+  expect(symbolsIn(undefined, 'wingdings', '\u007F\u0080')).toBe('\u007F⓪')
   // One font for both ranges is symbolText.
   expect(symbolsIn('symbol', 'symbol', 'aé¥\uF061')).toBe('α�∞α')
   expect(symbolText('Symbol', 'aé¥\uF061')).toBe('α�∞α')
