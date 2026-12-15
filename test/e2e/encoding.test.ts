@@ -1,5 +1,6 @@
 // The encodings of XML parts (CEK-8) through the root entry point.
 import { extract } from '../../src/index.ts'
+import { cfb, fib } from '../helpers/cfb.ts'
 import { asSuccess, enc } from '../helpers/common.ts'
 import { buildDocx, docxFiles, w } from '../helpers/docx.ts'
 import { zip } from '../helpers/zip.ts'
@@ -81,5 +82,29 @@ it('names the part whose bytes it could not decode: a header, not the body', asy
   expect([r.text, r.warnings.map((x) => [x.code, x.part, x.count])]).toEqual([
     'gövde\n\nüst�bilgi',
     [['UNSUPPORTED_ENCODING', 'word/header-rIdH.xml', 1]],
+  ])
+})
+it('names a part read to detect the file, and a part of the file a converter returns', async () => {
+  // [Content_Types].xml is read before any reader runs.
+  const files = docxFiles({ body: w.para('metin') })
+  const types = enc((files['[Content_Types].xml'] as string).replace('<Types', '<!--_--><Types'))
+  types[types.indexOf(0x5f)] = 0xff
+  files['[Content_Types].xml'] = types
+  const detected = asSuccess(await extract(zip(files)))
+  expect([detected.status, detected.text, detected.warnings.map((x) => [x.code, x.part, x.count])]).toEqual([
+    'partial',
+    'metin',
+    [['UNSUPPORTED_ENCODING', '[Content_Types].xml', 1]],
+  ])
+  // A converted file is read with a context of its own.
+  const bytes = enc(doc('UTF-8', 'dönüş_metni'))
+  bytes[bytes.indexOf(0x5f)] = 0xff
+  const converted = asSuccess(
+    await extract(cfb({ WordDocument: fib(false) }), { convert: async () => withMain(bytes) }),
+  )
+  expect([converted.conversion, converted.text, converted.warnings.map((x) => [x.code, x.part, x.count])]).toEqual([
+    { from: 'doc', to: 'docx' },
+    'dönüş�metni',
+    [['UNSUPPORTED_ENCODING', 'word/document.xml', 1]],
   ])
 })

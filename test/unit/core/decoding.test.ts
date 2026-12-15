@@ -18,3 +18,10 @@ it('names at most 1,000 parts', () => {
   for (let i = 0; i < 1005; i++) log.report(`p${i}.xml`, undefined, 1)
   expect(log.notes).toHaveLength(1000)
 })
+it('an embedded document adds up the counts of at most 1,000 of its parts, each once', () => {
+  const log = new DecodeLog()
+  const inner = log.under('word/afchunk.docx')
+  for (let i = 0; i < 1005; i++) inner.report(`p${i}.xml`, undefined, 1)
+  inner.report('P0.xml', undefined, 7)
+  expect(log.notes).toEqual([{ part: 'word/afchunk.docx', encoding: undefined, replaced: 1000 }])
+})

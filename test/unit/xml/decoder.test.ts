@@ -100,8 +100,9 @@ it('counts the U+FFFD it writes for invalid bytes, never the ones the part holds
   // One of each: EF BF BD is the part's own, FF is not valid.
   const mixed = new Uint8Array([0x3c, 0x61, 0x3e, 0xef, 0xbf, 0xbd, 0xff, 0x3c, 0x2f, 0x61, 0x3e])
   for (const size of [1, 4, 11]) expect(inChunks(mixed, size).problem).toEqual({ encoding: undefined, replaced: 1 })
-  // An undefined byte of a declared encoding counts too (0xAA has no character in windows-1253).
-  const greek = new Uint8Array([...enc(`${decl('windows-1253')}<a>`), 0xaa, ...enc('</a>')])
+  // An undefined byte of a declared encoding counts too (0xD2 has no character in windows-1253; 0xAA has none either,
+  // but the ICU of Node 22.12 decodes it as U+00AA).
+  const greek = new Uint8Array([...enc(`${decl('windows-1253')}<a>`), 0xd2, ...enc('</a>')])
   expect(inChunks(greek, 1000).problem).toEqual({ encoding: undefined, replaced: 1 })
 })
 it('ignores a declaration that names UTF-8 or contradicts the bytes; a byte order mark wins', () => {
@@ -138,4 +139,29 @@ it('holds back at most 256 bytes while it looks for the end of the declaration',
   expect(d.decode(enc(head), false)).toBe('')
   expect(d.decode(enc('y'.repeat(200)), false)).toBe(`${head}${'y'.repeat(200)}`)
   expect(d.problem).toBeUndefined()
+})
+it('replaces the C1 controls a runtime gives for windows-1252 0x80–0x9F with their characters', () => {
+  // Node 22.13–22.22 and 24.0–24.13 decode these bytes as Latin-1; this stub does the same for windows-1252.
+  const Real = TextDecoder
+  class Latin1Runtime {
+    readonly #real: InstanceType<typeof TextDecoder>
+    readonly encoding: string
+    constructor(label?: string, options?: { fatal?: boolean }) {
+      this.#real = new Real(label, options)
+      this.encoding = this.#real.encoding
+    }
+    decode(input?: Uint8Array, options?: { stream?: boolean }): string {
+      if (this.encoding !== 'windows-1252' || input === undefined) return this.#real.decode(input, options)
+      return String.fromCharCode(...input)
+    }
+  }
+  vi.stubGlobal('TextDecoder', Latin1Runtime)
+  try {
+    const bytes = new Uint8Array([...enc(`${decl('windows-1252')}<a>`), 0x80, 0x81, 0x99, 0x9f, 0xe9, ...enc('</a>')])
+    expect(new TextDecoder('windows-1252').decode(Uint8Array.of(0x80))).toBe('\u0080')
+    for (const size of [1, 1000])
+      expect(inChunks(bytes, size)).toEqual({ text: `${decl('windows-1252')}<a>€\u0081™Ÿé</a>`, problem: undefined })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

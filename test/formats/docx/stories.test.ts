@@ -558,3 +558,12 @@ it('reads VML WordArt and watermark text (v:textpath@string) as a text box of it
   })
   expect([parts(hidden), hidden.hidden.paragraphs]).toEqual([[], 1])
 })
+
+it('hidden VML WordArt is written with include.hidden, and counted either way', async () => {
+  const spec: DocxSpec = {
+    body: w.p('<w:r><w:rPr><w:vanish/></w:rPr><w:pict><v:shape><v:textpath string="GİZLİ"/></v:shape></w:pict></w:r>'),
+  }
+  const off = await read(spec)
+  const on = await read(spec, { include: { hidden: true } })
+  expect([parts(off), off.hidden.paragraphs, parts(on), on.hidden.paragraphs]).toEqual([[], 1, ['body:GİZLİ'], 1])
+})
