@@ -1,5 +1,6 @@
 import fc from 'fast-check'
 import {
+  extraBreaks,
   hasText,
   normalizeCellText,
   normalizeText,
@@ -406,4 +407,23 @@ it('normalizeCellText keeps the line breaks before the first kept character, and
   expect(normalizeCellText('a\n\nb\n')).toBe('a\n\nb')
   expect([normalizeCellText('\n\n'), normalizeCellText(' \t '), normalizeCellText('')]).toEqual(['', '', ''])
   expect(normalizeCellText(normalizeCellText('\n\nx  y'))).toBe('\n\nx y')
+})
+
+it('extraBreaks counts the line breaks of a cell value that its line in the table text does not show', () => {
+  // Before the first character all of them; in a run between two characters all but the one tableLine makes a space;
+  // after the last (a raw value in rows keeps them) all of them. A CRLF is one; NEL, LS and PS are one each.
+  expect(extraBreaks('\n\nGross Income\nTax')).toBe(2)
+  expect(extraBreaks('a\n\n\nb c')).toBe(2)
+  expect(extraBreaks(` \r\n a \r\n${LSEP} ${NEL}b\r\n\n`)).toBe(5)
+  expect([extraBreaks(''), extraBreaks('a b'), extraBreaks('\n\n')]).toEqual([0, 0, 2])
+  // A value normalizeCellText gives: its length less that of its line.
+  const piece = fc.constantFrom('a', 'b c', ' ', '\t', ZWSP, '\n', '\r', '\r\n', NEL, LSEP, PSEP)
+  fc.assert(
+    fc.property(fc.array(piece, { maxLength: 30 }), (pieces) => {
+      const raw = pieces.join('')
+      const value = normalizeCellText(raw)
+      expect(extraBreaks(value)).toBe(value.length - tableLine([raw]).length)
+    }),
+    { numRuns: 20_000 },
+  )
 })

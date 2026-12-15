@@ -2,7 +2,7 @@ import { resolveOptions } from '../../../../src/api/options.ts'
 import type { ExtractOptions, ExtractSuccess } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { WordprocBuilder } from '../../../../src/formats/wordproc/builder.ts'
-import { TextBuffer } from '../../../../src/text/normalize.ts'
+import { extraBreaks, TextBuffer } from '../../../../src/text/normalize.ts'
 import { bigString, MiB, retainedBytes } from '../../../helpers/heap.ts'
 
 const P = { kind: 'paragraph' } as const
@@ -1073,7 +1073,8 @@ it('holds the empty paragraphs of a text box in a cell as line breaks, which the
       wb.endTable()
       wb.endStory()
     },
-    { limits: { maxOutputChars: 50 } },
+    // What the output needs: 'hücre x son' and the 100 line breaks its line does not show (decision 13).
+    { limits: { maxOutputChars: 111 } },
   )
   expect(rowsOf(r)).toEqual([[`hücre\nx\n${'\n'.repeat(100)}son`]])
 })
@@ -1431,7 +1432,10 @@ it('outputs whole a document whose limits are just what it needs, and reports an
     const full = run(calls)
     if (full.status !== 'ok' || full.blocks.length === 0) continue
     checked++
-    const chars = full.text.length
+    // What it needs: its text and the line breaks its tables hold in rows beyond it (extraBreaks, decision 13).
+    let chars = full.text.length
+    for (const b of full.blocks)
+      if (b.kind === 'table') for (const c of b.rows.flat()) if (typeof c === 'string') chars += extraBreaks(c)
     const blocks = full.blocks.length
     const exact = run(calls, { limits: { maxOutputChars: chars, maxBlocks: blocks } })
     expect([exact.status, exact.text]).toEqual(['ok', full.text])

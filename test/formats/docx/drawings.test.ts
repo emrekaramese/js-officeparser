@@ -297,7 +297,8 @@ describe('choices the rules leave open', () => {
   })
   it('a paragraph in a cell holds its text as a cell does, so line breaks a cell line makes one space cut nothing early', async () => {
     const p = w.p(`<w:r><w:t>a</w:t>${'<w:br/>'.repeat(20)}<w:t>bcd</w:t></w:r>`)
-    const r = await read({ body: w.tbl(w.tr(w.tc(p)), 1) }, { limits: { maxOutputChars: 10 } })
+    // What the output needs: 'a bcd' and the 19 line breaks its line does not show (decision 13).
+    const r = await read({ body: w.tbl(w.tr(w.tc(p)), 1) }, { limits: { maxOutputChars: 24 } })
     expect([r.status, r.text, r.warnings]).toEqual(['ok', 'a bcd', []])
   })
   it("equations read tracked insertions, content controls and other wrappers through: what they hold is the equation's (D02)", async () => {

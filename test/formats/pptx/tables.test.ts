@@ -366,3 +366,14 @@ it('keeps the empty paragraphs at the start of a cell as line breaks in rows', a
   const r = await read({ slides: [{ shapes: shape.table([[{ text: '\nEtiket' }, 'x\ny']], { gridCols: 2 }) }] })
   expect([rowsOf(r.blocks[0]), r.blocks[0]?.text]).toEqual([[['\nEtiket', 'x\ny']], 'Etiket | x y'])
 })
+
+it('counts the line breaks a cell keeps in rows beyond its text towards maxOutputChars', async () => {
+  // 'a', 199,999 empty paragraphs and 'b': 'a b' in the text, a value of 200,002 characters in rows.
+  const deck = { slides: [{ shapes: shape.table([[`a${'\n'.repeat(200_000)}b`]], { gridCols: 1 }) }] }
+  const r = asSuccess(await read(deck, { limits: { maxOutputChars: 100 } }))
+  expect([r.status, r.blocks, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    'partial',
+    [],
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+  ])
+})

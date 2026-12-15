@@ -700,3 +700,28 @@ it('a row cut in its middle gives no shared-string count: its cells are dropped 
     [['OUTPUT_TRUNCATED', 'maxCells']],
   ])
 })
+
+it('counts the line breaks a cell keeps in rows beyond its text towards maxOutputChars, all sheets together', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  // Inline text keeps its 60 leading line breaks in rows: sheet A ('A', '\n\n', 'x' and 60 more) takes 64 of 100, and
+  // sheet B's table would need 2 + 1 + 2 + 1 + 60 more (its heading goes with it).
+  const lead = { t: 'inlineStr', is: `<t xml:space="preserve">${'\n'.repeat(60)}x</t>` }
+  const a = await book(
+    {
+      sheets: [
+        { name: 'A', rows: [[lead]] },
+        { name: 'B', rows: [[lead]] },
+      ],
+    },
+    limit,
+  )
+  expect([a.text, a.blocks.map((b) => b.kind === 'table' && b.rows), a.warnings.map((w) => w.limit)]).toEqual([
+    'A\n\nx',
+    [false, [[`${'\n'.repeat(60)}x`]]],
+    ['maxOutputChars'],
+  ])
+  // A shared string keeps the line breaks between its lines: 'a b' and 39 more a row, so two rows of three fit.
+  const s = `a${'\n'.repeat(40)}b`
+  const m = await book({ sheets: [{ name: 'S', rows: [[s], [s], [s]] }] }, limit)
+  expect([m.text, m.warnings.map((w) => w.limit)]).toEqual(['S\n\na b\na b', ['maxOutputChars']])
+})

@@ -406,3 +406,31 @@ it('keeps the empty paragraphs at the start of a cell as line breaks in rows, so
     'Gross Income Tax | € 32,000 6,400\na c',
   ])
 })
+
+it('counts the line breaks a cell keeps in rows beyond its text towards maxOutputChars', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  const cut = (r: Awaited<ReturnType<typeof read>>) => [r.status, r.blocks, r.warnings.map((x) => [x.code, x.limit])]
+  const truncated = ['partial', [], [['OUTPUT_TRUNCATED', 'maxOutputChars']]]
+  // The review's case: 200,000 empty paragraphs and 'x' were a value of 200,001 characters at a limit of 100.
+  const lead = w.tbl(w.tr(w.tc('<w:p/>'.repeat(200_000) + w.para('x'))), 1)
+  expect(cut(await read({ body: lead }, limit))).toEqual(truncated)
+  // Between two lines: 'a b' in the text, 200,000 line breaks more in rows.
+  const middle = w.tbl(w.tr(w.tc(w.para('a') + '<w:p/>'.repeat(200_000) + w.para('b'))), 1)
+  expect(cut(await read({ body: middle }, limit))).toEqual(truncated)
+  // Cut at a row: 'x' and 40 line breaks fit 100; with 'y' and 60 more ('x\ny' and 100) the table does not.
+  const rows = w.tbl(w.tr(w.tc('<w:p/>'.repeat(40) + w.para('x'))) + w.tr(w.tc('<w:p/>'.repeat(60) + w.para('y'))), 1)
+  const r = await read({ body: rows }, limit)
+  const t = r.blocks[0]
+  expect([t?.kind === 'table' && t.rows, t?.text, r.warnings.map((x) => x.limit)]).toEqual([
+    [[`${'\n'.repeat(40)}x`]],
+    'x',
+    ['maxOutputChars'],
+  ])
+  // Within the limits nothing changes.
+  const whole = (await read({ body: rows })).blocks[0]
+  expect(whole?.kind === 'table' && whole.rows).toEqual([[`${'\n'.repeat(40)}x`], [`${'\n'.repeat(60)}y`]])
+  // A table in a cell is flattened into lines, where a run of line breaks is one space: they cut nothing.
+  const p = w.p(`<w:r><w:t>a</w:t>${'<w:br/>'.repeat(20)}<w:t>bcd</w:t></w:r>`)
+  const flat = await read({ body: w.tbl(w.tr(w.tc(w.tbl(w.tr(w.tc(p)), 1))), 1) }, { limits: { maxOutputChars: 10 } })
+  expect([flat.status, flat.text, flat.warnings]).toEqual(['ok', 'a bcd', []])
+})

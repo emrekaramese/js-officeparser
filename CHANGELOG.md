@@ -139,6 +139,10 @@
   warning, and a hidden shape inside such an element was not counted.
 - A heading is one line: a line break inside a PowerPoint title or a Word heading becomes a space, in the block's text
   and in the `path` of the blocks under it.
+- The line breaks a table cell has in `rows` but not in the block's `text` (those at the start of the cell, and all but
+  one of each run between two of its lines) count towards `maxOutputChars` with the characters of `text`, for all
+  tables together. A DOCX or PPTX cell of 200,000 empty paragraphs gave a value of over 200,000 characters at a
+  `maxOutputChars` of 100; such a table is now cut at a row (`OUTPUT_TRUNCATED` with `limit: 'maxOutputChars'`).
 
 ## 2.4.1
 

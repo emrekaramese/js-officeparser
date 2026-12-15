@@ -1043,3 +1043,42 @@ it('a table cell keeps its leading line breaks in rows; the text of the block do
     'a | b',
   ])
 })
+
+it('counts the line breaks a table keeps in rows beyond its text towards maxOutputChars, with every block after it', () => {
+  // '\n\na' is 'a' in the text and two line breaks more in rows; 'b\n\n\nc' is 'b c' and two more: 5 and 4, 9 in all.
+  const table = () => ({ rows: [['\n\na'], ['b\n\n\nc']], path: [], source: src })
+  const at = (maxOutputChars: number) => builder({ limits: { maxOutputChars } })
+  const fits = at(9)
+  expect(fits.addTable(table())).toBe('added')
+  expect(fits.finish({}).text).toBe('a\nb c')
+  // One less: cut after the first row ('a' and its two line breaks), as a table too long by its text is.
+  const cut = at(8)
+  expect(cut.addTable(table())).toBe('stopped')
+  const r = cut.finish({})
+  expect([r.text, (r.blocks[0] as TableBlock).rows, r.warnings.map((w) => w.limit)]).toEqual([
+    'a',
+    [['\n\na']],
+    ['maxOutputChars'],
+  ])
+  expect(() => builder({ limits: { maxOutputChars: 8 }, onOutputLimit: 'error' }).addTable(table())).toThrow(
+    expect.objectContaining({ code: 'LIMIT_EXCEEDED', limit: 'maxOutputChars' }),
+  )
+  // The blocks after it count them too: 9, '\n\n' and 'z' fit 12, not 11.
+  const after = (max: number) => {
+    const b = at(max)
+    b.addTable(table())
+    return b.add(p('z'))
+  }
+  expect([after(12), after(11)]).toEqual(['added', 'stopped'])
+  // A rollback and a fill's eviction give them back with the table.
+  const back = at(9)
+  const m = back.mark()
+  back.addTable(table())
+  back.rollback(m)
+  expect(back.add(p('x'.repeat(9)))).toBe('added')
+  const evicted = at(9)
+  const slot = evicted.placeholder()
+  evicted.addTable(table())
+  expect(evicted.fill(slot, [p('x'.repeat(9))])).toBe('stopped')
+  expect(evicted.finish({}).text).toBe('x'.repeat(9))
+})

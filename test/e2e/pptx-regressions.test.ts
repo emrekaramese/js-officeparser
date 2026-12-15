@@ -294,9 +294,10 @@ describe('A3: a text cut where no output can show it gives the output of the who
   })
   it('in a table cell, every line break is kept: rows shows them all', async () => {
     const t = `x${'\n'.repeat(10 * M)}y`
-    const r = asSuccess(
-      await extract(buildPptx(places['table cell']?.(t) ?? { slides: [] }), { limits: { maxOutputChars: M } }),
-    )
+    // What the output needs: its text (26 characters: 'Önce', 'giriş' and 'a | b\nc | x y' with their separators) and
+    // the 10 * M - 1 line breaks the cell holds beyond its line (decision 13).
+    const limits = { maxOutputChars: 26 + 10 * M - 1 }
+    const r = asSuccess(await extract(buildPptx(places['table cell']?.(t) ?? { slides: [] }), { limits }))
     const table = r.blocks.at(-1) as TableBlock
     expect([r.status, table.text, table.rows[1]?.[1] === t]).toEqual(['ok', 'a | b\nc | x y', true])
   })

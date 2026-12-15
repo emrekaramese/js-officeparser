@@ -162,7 +162,7 @@
     },
     {
       "path": "dist/xlsx.js",
-      "limit": "41 kB",
+      "limit": "42 kB",
       "gzip": true
     },
     {

@@ -22,7 +22,7 @@ import type {
 } from '../api/types'
 import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
-import { hasText, normalizeCellText, normalizeText, tableLine } from '../text/normalize'
+import { extraBreaks, hasText, normalizeCellText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
 import { detach, hash, tidy } from './strings'
 
@@ -181,15 +181,20 @@ interface MarkState {
   readonly filled: number
   readonly blocks: number
   readonly chars: number
+  readonly breaks: number
   readonly cells: number
   readonly rows: number
   readonly hidden: Readonly<HiddenCounts>
 }
 
-/** What a table entry was charged besides its text and block: its area and its rows (see fill's eviction). */
+/**
+ * What a table entry was charged besides its text and block: its area, its rows and the line breaks its rows hold
+ * beyond its text (see fill's eviction).
+ */
 interface TableShare {
   readonly cells: number
   readonly rows: number
+  readonly breaks: number
 }
 
 /** Mark ids `from + 1` to `to`, voided by a rollback to mark `from` while `to` was the last id taken. */
@@ -215,7 +220,13 @@ export class ResultBuilder implements BlockSink {
   /** The marks that rollbacks voided (stale marks): disjoint ranges sorted by `from`. */
   readonly #voided: VoidedMarks[] = []
   #blocks = 0
+  /** The characters of the text: the blocks' texts and the separators between them. */
   #chars = 0
+  /**
+   * The line breaks the tables in the output hold in `rows` beyond their text (extraBreaks), all tables together:
+   * maxOutputChars counts them with #chars (decision 13), so that a cell's value in `rows` is bounded by it too.
+   */
+  #breaks = 0
   #cells = 0
   /** The table rows in the output, all tables together (maxRows). */
   #rows = 0
@@ -295,11 +306,12 @@ export class ResultBuilder implements BlockSink {
    * A table with columnNumbers (xlsx) is kept, and charged, at the columns its kept rows use (spec §7.1: the columns
    * are cut to the first and last filled one): the columns from the first to the last that hold a filled cell
    * (cellHasText) or display text in those rows. A prefix of k rows fits when k × that width fits the cells left, its
-   * text at that width fits the characters left and k fits the rows left (maxRows counts the rows of all tables), so a
-   * row past the cut never widens the rows kept. The cut names the limit crossed: characters, then cells, then rows.
-   * The block keeps those columns of rows and columnNumbers, and its source names them (see cutSource). A table the
-   * reader already cut to its filled columns and that fits whole is added as it is. Tables without columnNumbers keep
-   * their full width.
+   * text at that width, with the line breaks its rows hold beyond it (extraBreaks), fits the characters left and k fits
+   * the rows left (maxRows counts the rows of all tables), so a row past the cut never widens the rows kept. The
+   * characters left are what maxOutputChars leaves after the text and those line breaks already in the output. The cut
+   * names the limit crossed: characters, then cells, then rows. The block keeps those columns of rows and
+   * columnNumbers, and its source names them (see cutSource). A table the reader already cut to its filled columns and
+   * that fits whole is added as it is. Tables without columnNumbers keep their full width.
    */
   addTable(t: TableInput): AddResult {
     this.#open()
@@ -313,6 +325,8 @@ export class ResultBuilder implements BlockSink {
 
     // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
     let fit = 0
+    /** The line breaks the first `fit` rows hold beyond their lines (extraBreaks). */
+    let breaks = 0
     let limit: OutputLimit | undefined
     // The columns kept, left…right (indexes): all of them, or for a column-numbered table the columns the first `fit`
     // rows use (none while they use none).
@@ -321,7 +335,7 @@ export class ResultBuilder implements BlockSink {
     let right = narrows ? -1 : width - 1
     if (this.#blocks + 1 > this.#limits.maxBlocks) limit = 'maxBlocks'
     else {
-      const room = this.#limits.maxOutputChars - this.#chars - this.#separator()
+      const room = this.#limits.maxOutputChars - this.#chars - this.#breaks - this.#separator()
       let first = -1
       let last = -1
       let lineChars = 0
@@ -355,6 +369,8 @@ export class ResultBuilder implements BlockSink {
         // The `l` leftmost columns hold no text in these rows: dropping them takes their ' | ' from each line with text
         // (see narrowLines).
         const textLength = first < 0 ? 0 : lineChars - CELL_SEPARATOR * l * textLines + (last - first)
+        // The whole row: the columns a narrowed table leaves out hold no filled cell.
+        const kept = breaks + rowBreaks(rows[k] as Cell[])
         const columns = r < l ? 0 : r - l + 1
         // The maxCells cut (the else-if below; `columns` is the width of a table without columnNumbers):
         // TableReader.rows() (pptx) and TableGrid.rows() (docx, src/formats/wordproc/grid.ts) rely on it. When the rows
@@ -365,11 +381,12 @@ export class ResultBuilder implements BlockSink {
         // it uses, the area charged per row) must keep that so; the tests 'never outputs the internal row of text past
         // maxCells' (pptx) and 'adds one internal row for text found only past the returned rows' (grid.test.ts) pin
         // it. The maxRows cut after it only ever cuts at the same row or an earlier one, so it keeps that so too.
-        if (textLength > room) limit = 'maxOutputChars'
+        if (textLength + kept > room) limit = 'maxOutputChars'
         else if (this.#cells + (k + 1) * columns > this.#limits.maxCells) limit = 'maxCells'
         else if (this.#rows + (k + 1) > this.#limits.maxRows) limit = 'maxRows'
         if (limit !== undefined) break
         fit = k + 1
+        breaks = kept
         left = l
         right = r
       }
@@ -377,11 +394,12 @@ export class ResultBuilder implements BlockSink {
     const columns = right < left ? 0 : right - left + 1
     const narrowed = narrows && (left > 0 || right < width - 1) ? { left, right } : undefined
     if (limit === undefined) {
-      this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length, rows.length)
+      this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length, rows.length, breaks)
       return 'added'
     }
     if (this.#failOnLimit) this.#fail(limit)
-    if (rows.slice(0, fit).some(rowHasText)) this.#push(tableBlock(t, rows, lines, fit, narrowed), columns * fit, fit)
+    if (rows.slice(0, fit).some(rowHasText))
+      this.#push(tableBlock(t, rows, lines, fit, narrowed), columns * fit, fit, breaks)
     return this.#truncate(limit)
   }
 
@@ -570,6 +588,7 @@ export class ResultBuilder implements BlockSink {
       filled: this.#filled,
       blocks: this.#blocks,
       chars: this.#chars,
+      breaks: this.#breaks,
       cells: this.#cells,
       rows: this.#rows,
       hidden: { ...this.#hidden },
@@ -611,6 +630,7 @@ export class ResultBuilder implements BlockSink {
     this.#filled = state.filled
     this.#blocks = state.blocks
     this.#chars = state.chars
+    this.#breaks = state.breaks
     this.#cells = state.cells
     this.#rows = state.rows
     Object.assign(this.#hidden, state.hidden)
@@ -790,13 +810,15 @@ export class ResultBuilder implements BlockSink {
   /** The limit a text block of `textLength` characters would cross; undefined when it fits. */
   #overflow(textLength: number): OutputLimit | undefined {
     if (this.#blocks + 1 > this.#limits.maxBlocks) return 'maxBlocks'
-    if (this.#chars + this.#separator() + textLength > this.#limits.maxOutputChars) return 'maxOutputChars'
+    if (this.#chars + this.#breaks + this.#separator() + textLength > this.#limits.maxOutputChars)
+      return 'maxOutputChars'
     return undefined
   }
 
-  #push(block: TableBlock, area: number, rows: number): void {
+  #push(block: TableBlock, area: number, rows: number, breaks: number): void {
     this.#charge(block.text.length, area, rows)
-    this.#shares.set(block, { cells: area, rows })
+    this.#breaks += breaks
+    this.#shares.set(block, { cells: area, rows, breaks })
     this.#entries.push(block)
   }
 
@@ -822,8 +844,8 @@ export class ResultBuilder implements BlockSink {
   }
 
   /**
-   * Gives back the share of the last block of the output: its text and the separator before it, its block, its cells
-   * and rows.
+   * Gives back the share of the last block of the output: its text and the separator before it, its block, its cells,
+   * rows and the line breaks its rows hold beyond its text.
    */
   #refund(block: Block): void {
     this.#blocks--
@@ -832,6 +854,7 @@ export class ResultBuilder implements BlockSink {
     if (share !== undefined) {
       this.#cells -= share.cells
       this.#rows -= share.rows
+      this.#breaks -= share.breaks
     }
   }
 
@@ -922,6 +945,13 @@ export function createProbe(): BlockSink & { readonly found: boolean } {
 }
 
 const normalizeCell = (cell: Cell): Cell => (typeof cell === 'string' ? normalizeCellText(cell) : cell)
+
+/** The line breaks the string cells of `row` hold beyond their lines (extraBreaks): what `rows` adds to the text. */
+function rowBreaks(row: readonly Cell[]): number {
+  let n = 0
+  for (const cell of row) if (typeof cell === 'string') n += extraBreaks(cell)
+  return n
+}
 
 /**
  * Whether a table cell holds text: null never does, a number or a boolean always does, a string does when its
