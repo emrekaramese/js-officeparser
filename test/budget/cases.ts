@@ -7,7 +7,7 @@ import { asFailure, asSuccess } from '../helpers/common.ts'
 import { MiB } from '../helpers/heap.ts'
 
 /** The last task of Plan 15a that is done: the suites run the cases of the tasks up to it. */
-export const DONE = 12
+export const DONE = 13
 
 export type Preset = 'default' | 'edge'
 /** What a case ends as: a status (and the limit of its OUTPUT_TRUNCATED warning), or LIMIT_EXCEEDED. */
@@ -111,6 +111,13 @@ export const DEFAULT_CASES: readonly Case[] = [
     build: () => adv.numberingDocx(2_000_000),
     mib: 115,
     expect: over('maxHeldBytes', 'word/numbering.xml'),
+  },
+  {
+    name: 'docx-mix',
+    task: 13,
+    build: () => adv.mixDocx(Math.floor((0.9 * DEFAULT_LIMITS.maxHeldBytes) / HELD.wordStyle), 1_000_000),
+    mib: 57,
+    expect: cut('maxBlocks'),
   },
   {
     name: 'docx-attr',

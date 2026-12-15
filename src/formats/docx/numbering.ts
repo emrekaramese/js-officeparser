@@ -1,4 +1,5 @@
 import { DocError } from '../../api/errors'
+import { HELD, type HeldBudget } from '../../core/budget'
 import { detach } from '../../core/strings'
 import type { OpcPackage } from '../../opc/package'
 import { NS } from '../../xml/namespaces'
@@ -203,12 +204,22 @@ export class Numbering {
  * property the first valid one (an id `w:abstractNumId`, a `w:numStyleLink` or `w:numFmt` with a value). The `w:ilvl`
  * of a `w:lvl` in a `w:lvlOverride` is not read: the override's own decides.
  *
+ * Each definition kept (`w:num` or `w:abstractNum`, HELD.wordNum) and each level kept (HELD.wordLevel) is charged to
+ * maxHeldBytes before it is stored: LIMIT_EXCEEDED past the limit. The definitions are held for the document; when
+ * the part fails with any other error, what it charged is given back.
+ *
  * Throws the errors of OpcPackage.parse, and CORRUPT (unexpectedRoot) when the root element is not `w:numbering`: the
  * caller reads the part as one that may be skipped (readSecondary).
  */
 export async function readNumbering(pkg: OpcPackage, part: string): Promise<Numbering> {
-  const reader = new NumberingReader(part)
-  await pkg.parse(part, reader)
+  const held = pkg.ctx.held
+  const reader = new NumberingReader(part, held)
+  try {
+    await pkg.parse(part, reader)
+  } catch (err) {
+    if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) held.release(reader.heldBytes)
+    throw err
+  }
   return new Numbering(reader.nums, reader.abstracts, pkg.ctx.limits.maxXmlDepth, part)
 }
 
@@ -233,9 +244,17 @@ class NumberingReader implements XmlHandler {
   #level: OpenLevel | undefined
   /** The depth of #level. */
   #levelDepth = 0
+  readonly #held: HeldBudget
+  #heldBytes = 0
 
-  constructor(part: string) {
+  constructor(part: string, held: HeldBudget) {
     this.#part = part
+    this.#held = held
+  }
+
+  /** What this reader charged to maxHeldBytes. */
+  get heldBytes(): number {
+    return this.#heldBytes
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -283,14 +302,21 @@ class NumberingReader implements XmlHandler {
 
   text(): void {}
 
+  #charge(bytes: number): void {
+    this.#held.charge(this.#part, bytes)
+    this.#heldBytes += bytes
+  }
+
   #startAbstract(id: number | undefined): void {
     if (id === undefined || this.abstracts.has(id)) return
+    this.#charge(HELD.wordNum)
     this.#abstract = { link: undefined, levels: new Map() }
     this.abstracts.set(id, this.#abstract)
   }
 
   #startNum(id: number | undefined): void {
     if (id === undefined || this.nums.has(id)) return
+    this.#charge(HELD.wordNum)
     this.#num = { abstractNumId: undefined, overrides: new Map() }
     this.nums.set(id, this.#num)
   }
@@ -298,6 +324,7 @@ class NumberingReader implements XmlHandler {
   /** A `w:lvl` of level `ilvl` at `depth`, read into `levels` unless that level is already there. */
   #startLevel(levels: Map<number, Level>, ilvl: number | undefined, depth: number): void {
     if (ilvl === undefined || levels.has(ilvl)) return
+    this.#charge(HELD.wordLevel)
     const level: OpenLevel = { format: undefined }
     levels.set(ilvl, level)
     this.#level = level

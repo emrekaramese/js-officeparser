@@ -233,13 +233,17 @@ export function parasDocx(paragraphs: number): Uint8Array {
   return buildDocx({ body: '', parts: { 'word/document.xml': document } })
 }
 
-/** As parasDocx, after nine headings of outline levels 0 … 8 (`H1` … `H9`): every paragraph has a path of nine. */
-export function deepDocx(paragraphs: number): Uint8Array {
+/** deepDocx's main part: nine headings of outline levels 0 … 8 (`H1` … `H9`), then `paragraphs` paragraphs. */
+function deepDocument(paragraphs: number): Uint8Array {
   let headings = ''
   for (let k = 0; k <= 8; k++)
     headings += `<w:p><w:pPr><w:outlineLvl w:val="${k}"/></w:pPr><w:r><w:t>H${k + 1}</w:t></w:r></w:p>`
-  const document = repeated(DOCUMENT_HEAD + headings, PARAGRAPH, paragraphs, DOCUMENT_TAIL)
-  return buildDocx({ body: '', parts: { 'word/document.xml': document } })
+  return repeated(DOCUMENT_HEAD + headings, PARAGRAPH, paragraphs, DOCUMENT_TAIL)
+}
+
+/** As parasDocx, after nine headings of outline levels 0 … 8 (`H1` … `H9`): every paragraph has a path of nine. */
+export function deepDocx(paragraphs: number): Uint8Array {
+  return buildDocx({ body: '', parts: { 'word/document.xml': deepDocument(paragraphs) } })
 }
 
 /** A Word document of one paragraph whose `w:document` tag has an attribute of `chars` characters. */
@@ -253,15 +257,19 @@ export function attrDocx(chars: number): Uint8Array {
   return buildDocx({ body: '', parts: { 'word/document.xml': document } })
 }
 
-/** A Word document of one paragraph whose styles part has `styles` paragraph styles, `s0` …. */
-export function stylesDocx(styles: number): Uint8Array {
-  const part = numbered(
+/** stylesDocx's styles part: `styles` paragraph styles, `s0` …. */
+function stylesPart(styles: number): Uint8Array {
+  return numbered(
     `<w:styles xmlns:w="${NS_W}">`,
     (i) => `<w:style w:type="paragraph" w:styleId="s${i}"/>`,
     styles,
     '</w:styles>',
   )
-  return buildDocx({ body: w.para('metin'), styles: '', parts: { 'word/styles.xml': part } })
+}
+
+/** A Word document of one paragraph whose styles part has `styles` paragraph styles, `s0` …. */
+export function stylesDocx(styles: number): Uint8Array {
+  return buildDocx({ body: w.para('metin'), styles: '', parts: { 'word/styles.xml': stylesPart(styles) } })
 }
 
 /** A Word document of one paragraph whose numbering part has `nums` w:num, 1 …, each of the abstract numbering 0. */
@@ -273,6 +281,30 @@ export function numberingDocx(nums: number): Uint8Array {
     '</w:numbering>',
   )
   return buildDocx({ body: w.para('metin'), numbering: '', parts: { 'word/numbering.xml': part } })
+}
+
+/**
+ * A Word document of one paragraph whose numbering part has `abstracts` w:abstractNum, 0 …, each of one level (0,
+ * decimal).
+ */
+export function abstractsDocx(abstracts: number): Uint8Array {
+  const part = numbered(
+    `<w:numbering xmlns:w="${NS_W}">`,
+    (i) =>
+      `<w:abstractNum w:abstractNumId="${i}"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>`,
+    abstracts,
+    '</w:numbering>',
+  )
+  return buildDocx({ body: w.para('metin'), numbering: '', parts: { 'word/numbering.xml': part } })
+}
+
+/** A Word document of stylesDocx's styles part of `styles` styles and deepDocx's body of `paragraphs` paragraphs. */
+export function mixDocx(styles: number, paragraphs: number): Uint8Array {
+  return buildDocx({
+    body: '',
+    styles: '',
+    parts: { 'word/styles.xml': stylesPart(styles), 'word/document.xml': deepDocument(paragraphs) },
+  })
 }
 
 const LOREM = '<w:p><w:r><w:t>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do eiusmod</w:t></w:r></w:p>'

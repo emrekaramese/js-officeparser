@@ -21,6 +21,8 @@ const SMALL: ReadonlyArray<readonly [string, () => Uint8Array, string]> = [
   ['attrDocx', () => adv.attrDocx(2000), 'docx'],
   ['stylesDocx', () => adv.stylesDocx(20), 'docx'],
   ['numberingDocx', () => adv.numberingDocx(20), 'docx'],
+  ['abstractsDocx', () => adv.abstractsDocx(20), 'docx'],
+  ['mixDocx', () => adv.mixDocx(20, 20), 'docx'],
   ['storedDocx', () => adv.storedDocx(0.01), 'docx'],
 ]
 it.each(SMALL)('%s builds a file the reader takes without an error', async (_name, build, format) => {

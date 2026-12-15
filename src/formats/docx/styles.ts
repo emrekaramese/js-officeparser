@@ -1,4 +1,5 @@
 import { DocError } from '../../api/errors'
+import { HELD, type HeldBudget } from '../../core/budget'
 import type { Scheduler } from '../../core/scheduler'
 import { detach } from '../../core/strings'
 import type { OpcPackage } from '../../opc/package'
@@ -228,18 +229,26 @@ export class StyleSheet {
  * silently). A chain of more than `maxXmlDepth` styles throws DocError LIMIT_EXCEEDED (`maxXmlDepth`, `part`),
  * whether a paragraph uses it or not.
  *
+ * Each style kept is charged to maxHeldBytes (HELD.wordStyle) before it is stored: LIMIT_EXCEEDED past the limit.
+ * The styles are held for the document; when the part fails with any other error, what it charged is given back.
+ *
  * Throws the errors of OpcPackage.parse, and CORRUPT (unexpectedRoot) when the root element is not `w:styles`: the
  * caller reads the part as one that may be skipped (readSecondary).
  */
 export async function readStyles(pkg: OpcPackage, part: string): Promise<StyleSheet> {
-  const reader = new StylesReader(part)
-  await pkg.parse(part, reader)
-  const { limits, scheduler } = pkg.ctx
-  const paragraphs = await resolveChains(reader.paragraphs, limits.maxXmlDepth, part, scheduler)
-  const numbering = await resolveChains(reader.numbering, limits.maxXmlDepth, part, scheduler)
-  const characters = await resolveChains(reader.characters, limits.maxXmlDepth, part, scheduler)
-  const byDefault = reader.defaultParagraph === undefined ? undefined : paragraphs.get(reader.defaultParagraph.id)
-  return new StyleSheet(paragraphs, byDefault, numbering, characters, reader.defaults)
+  const { limits, scheduler, held } = pkg.ctx
+  const reader = new StylesReader(part, held)
+  try {
+    await pkg.parse(part, reader)
+    const paragraphs = await resolveChains(reader.paragraphs, limits.maxXmlDepth, part, scheduler)
+    const numbering = await resolveChains(reader.numbering, limits.maxXmlDepth, part, scheduler)
+    const characters = await resolveChains(reader.characters, limits.maxXmlDepth, part, scheduler)
+    const byDefault = reader.defaultParagraph === undefined ? undefined : paragraphs.get(reader.defaultParagraph.id)
+    return new StyleSheet(paragraphs, byDefault, numbering, characters, reader.defaults)
+  } catch (err) {
+    if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) held.release(reader.heldBytes)
+    throw err
+  }
 }
 
 /** A style as it is read, before its chain is resolved. */
@@ -276,9 +285,17 @@ class StylesReader implements XmlHandler {
   #toggles: ToggleState | undefined
   /** The depth of that `w:rPr`. */
   #togglesDepth = 0
+  readonly #held: HeldBudget
+  #heldBytes = 0
 
-  constructor(part: string) {
+  constructor(part: string, held: HeldBudget) {
     this.#part = part
+    this.#held = held
+  }
+
+  /** What this reader charged to maxHeldBytes. */
+  get heldBytes(): number {
+    return this.#heldBytes
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -360,6 +377,8 @@ class StylesReader implements XmlHandler {
     const styles = this.#stylesOf(attrs.get('type', NS.w) ?? 'paragraph')
     const id = attrs.get('styleId', NS.w)
     if (styles === undefined || id === undefined || styles.has(id)) return
+    this.#held.charge(this.#part, HELD.wordStyle)
+    this.#heldBytes += HELD.wordStyle
     const style: Style = {
       id: detach(id),
       name: undefined,

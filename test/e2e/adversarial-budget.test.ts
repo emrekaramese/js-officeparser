@@ -117,3 +117,44 @@ describe('a SmartArt data model is charged wherever the diagram lives', () => {
     expect([r.status, r.blocks.length]).toEqual(['ok', 2 * n])
   })
 })
+
+describe('Word styles and numbering definitions are charged', () => {
+  const styles = (n: number) =>
+    Array.from({ length: n }, (_, i) => `<w:style w:type="paragraph" w:styleId="s${i}"/>`).join('')
+  const nums = (n: number) =>
+    Array.from({ length: n }, (_, i) => `<w:num w:numId="${i + 1}"><w:abstractNumId w:val="0"/></w:num>`).join('')
+  const abstracts = (n: number) =>
+    Array.from(
+      { length: n },
+      (_, i) =>
+        `<w:abstractNum w:abstractNumId="${i}"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>`,
+    ).join('')
+  const doc = (spec: { styles?: string; numbering?: string }) => buildDocx({ body: w.para('metin'), ...spec })
+  it.each([
+    ['styles', (n: number) => doc({ styles: styles(n) }), HELD.wordStyle, 'word/styles.xml'],
+    ['numbering instances', (n: number) => doc({ numbering: nums(n) }), HELD.wordNum, 'word/numbering.xml'],
+    [
+      'abstract numberings and their levels',
+      (n: number) => doc({ numbering: abstracts(n) }),
+      HELD.wordNum + HELD.wordLevel,
+      'word/numbering.xml',
+    ],
+  ] as const)('%s', async (_what, build, cost, part) => {
+    expect(asSuccess(await extract(build(fits(cost)), opts)).text).toBe('metin')
+    expect(asFailure(await extract(build(over(cost)), opts)).error).toEqual(exceeded(part))
+  })
+  it('a skipped styles part gives back what it charged', async () => {
+    const eight = (cost: number) => Math.floor((0.8 * LIMIT) / cost)
+    const r = asSuccess(
+      await extract(
+        doc({ styles: `${styles(eight(HELD.wordStyle))}<w:style`, numbering: nums(eight(HELD.wordNum)) }),
+        opts,
+      ),
+    )
+    expect([r.status, r.text, r.warnings.map((x) => [x.code, x.part])]).toEqual([
+      'partial',
+      'metin',
+      [['PART_SKIPPED', 'word/styles.xml']],
+    ])
+  })
+})
