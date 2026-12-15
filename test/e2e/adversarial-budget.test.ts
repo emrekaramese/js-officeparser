@@ -158,3 +158,32 @@ describe('Word styles and numbering definitions are charged', () => {
     ])
   })
 })
+
+describe('a single XML tag carried across chunks is charged', () => {
+  const MiB = 1024 * KiB
+  const doc = (chars: number) => buildDocx({ body: w.para('metin'), documentAttrs: `data-x="${'a'.repeat(chars)}"` })
+  it('a tag of a million characters fits 8 MiB and not 1 MiB', async () => {
+    expect(asSuccess(await extract(doc(1_000_000), { limits: { maxHeldBytes: 8 * MiB } })).text).toBe('metin')
+    expect(asFailure(await extract(doc(1_000_000), { limits: { maxHeldBytes: MiB } })).error).toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxHeldBytes',
+      part: 'word/document.xml',
+    })
+  })
+  it('a tag charged in a part that is then skipped is given back', async () => {
+    // The styles part is one unfinished tag of 600,000 characters: CORRUPT, skipped. The body's tag needs the budget.
+    const r = asSuccess(
+      await extract(
+        buildDocx({
+          body: w.para('metin'),
+          styles: `<w:style w:x="${'a'.repeat(600_000)}`,
+          documentAttrs: `data-x="${'a'.repeat(600_000)}"`,
+        }),
+        {
+          limits: { maxHeldBytes: 3 * MiB },
+        },
+      ),
+    )
+    expect([r.text, r.warnings.map((x) => [x.code, x.part])]).toEqual(['metin', [['PART_SKIPPED', 'word/styles.xml']]])
+  })
+})

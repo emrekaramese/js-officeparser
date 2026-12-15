@@ -16,6 +16,16 @@ export interface TokenSink {
   text(s: string): void
 }
 
+/**
+ * Told what the tokenizer holds of a tag that a write did not finish: the characters it carries to the next write
+ * (`grow`), and that the tag has been parsed, so they are no longer held (`done`). A tag that ends in the write it
+ * started in is not reported.
+ */
+export interface TagBudget {
+  grow(chars: number): void
+  done(): void
+}
+
 /** The input is not well-formed XML, or uses something the tokenizer refuses (DOCTYPE, entities beyond the 5). */
 export class XmlSyntaxError extends Error {
   override readonly name: 'XmlSyntaxError' = 'XmlSyntaxError'
@@ -116,12 +126,15 @@ const ASCII_NAME = asciiNameTable()
  * The work is iterative and linear in the input: an unfinished token is resumed, never rescanned, on the next
  * write. Tags (whose attributes are delivered together) and references are kept until they end; comments and
  * processing instructions are skipped and CDATA text is passed on as it arrives, so only a few characters of them
- * are carried over. `onProgress` runs once every 65,536 tokens; an error it throws stops tokenizing.
+ * are carried over. `onProgress` runs once every 65,536 tokens; an error it throws stops tokenizing. `tag` is told
+ * the characters of a tag carried across writes and when that tag ends (see TagBudget); an error it throws stops
+ * tokenizing.
  */
 export class XmlTokenizer {
   private readonly sink: TokenSink
   private readonly maxDepth: number
   private readonly onProgress: (() => void) | undefined
+  private readonly tagBudget: TagBudget | undefined
   /** Qualified names of the open elements, outermost first; each owns its memory (`detach`). */
   private readonly stack: string[] = []
   private rootSeen = false
@@ -144,10 +157,11 @@ export class XmlTokenizer {
   private afterCr = false
   private tokens = 0
 
-  constructor(sink: TokenSink, maxDepth: number, onProgress?: () => void) {
+  constructor(sink: TokenSink, maxDepth: number, onProgress?: () => void, tag?: TagBudget) {
     this.sink = sink
     this.maxDepth = maxDepth
     this.onProgress = onProgress
+    this.tagBudget = tag
   }
 
   write(chunk: string): void {
@@ -252,8 +266,10 @@ export class XmlTokenizer {
     const end = this.scanTag(s, from)
     if (end === -1) {
       // Kept past this write: a piece cut from the end of the input must not keep the rest of it alive.
-      this.tagParts.push(this.tagStart === 0 ? s : detach(s.slice(this.tagStart)))
+      const piece = this.tagStart === 0 ? s : detach(s.slice(this.tagStart))
+      this.tagParts.push(piece)
       this.tagStart = 0
+      this.tagBudget?.grow(piece.length)
       return s.length
     }
     this.mode = MODE_TEXT
@@ -264,6 +280,7 @@ export class XmlTokenizer {
       const tag = this.tagParts.join('')
       this.tagParts = []
       this.parseTag(tag, 0, tag.length - 1)
+      this.tagBudget?.done()
     }
     this.tick()
     return end + 1

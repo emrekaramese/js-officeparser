@@ -722,9 +722,9 @@ describe('memory (Node)', () => {
       yield enc('"/>')
     }
     const base = retainedBytes()
-    const err = await caught(
-      parseXml(gen(), { start() {}, end() {}, text() {} }, createCtx(resolveOptions({})), 'x.xml'),
-    )
+    // A tag this long goes over the default maxHeldBytes; turned off, the parser reaches the syntax error it is about.
+    const ctx = createCtx(resolveOptions({ limits: { maxHeldBytes: Number.POSITIVE_INFINITY } }))
+    const err = await caught(parseXml(gen(), { start() {}, end() {}, text() {} }, ctx, 'x.xml'))
     const held = retainedBytes() - base
     expect(err).toMatchObject({
       code: 'CORRUPT',

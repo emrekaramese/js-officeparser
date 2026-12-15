@@ -346,6 +346,22 @@ describe('chunk boundaries', () => {
     ['a processing instruction', '<a><?pi ?'],
     ['an element', '<a>\uD83D'],
   ])('rejects input that ends inside %s', (_, x) => expect(() => collect(x)).toThrow(XmlSyntaxError))
+  it('reports the characters of a tag carried across writes, and its end', () => {
+    const calls: Array<number | 'done'> = []
+    const t = new XmlTokenizer(ignore, 512, undefined, { grow: (n) => calls.push(n), done: () => calls.push('done') })
+    t.write('<a x="12345')
+    t.write('6789')
+    t.write('0"><b/></a>')
+    t.end()
+    expect(calls).toEqual([11, 4, 'done'])
+  })
+  it('a tag that ends in the write it started in reports nothing', () => {
+    const calls: unknown[] = []
+    const t = new XmlTokenizer(ignore, 512, undefined, { grow: (n) => calls.push(n), done: () => calls.push('done') })
+    t.write('<a x="1"><b y="2"/></a>')
+    t.end()
+    expect(calls).toEqual([])
+  })
 })
 
 describe('limits and progress', () => {

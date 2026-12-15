@@ -1,9 +1,10 @@
 import { DocError } from '../api/errors'
+import { HELD } from '../core/budget'
 import type { Ctx } from '../core/context'
 import { detach, StringJoiner } from '../core/strings'
 import { createXmlDecoder } from './decoder'
 import { canonicalNs, isKnownNs, NS, XML_NAMESPACE, XMLNS_NAMESPACE } from './namespaces'
-import { clip, type RawAttr, type TokenSink, XmlSyntaxError, XmlTokenizer } from './tokenizer'
+import { clip, type RawAttr, type TagBudget, type TokenSink, XmlSyntaxError, XmlTokenizer } from './tokenizer'
 
 /** An element or attribute name: `ns` is a canonical key ('p', 'a', …), an unknown namespace URI, or '' for none. */
 export interface XmlName {
@@ -44,8 +45,10 @@ const EMPTY_CHUNK = new Uint8Array(0)
  * as one event, or as consecutive events of about 16 Ki code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
- * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. Errors from `handler`, `chunks` and the scheduler
- * (such as the signal's reason) pass through unchanged.
+ * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across chunks is charged to `ctx.held`
+ * (HELD.tagChar a character) until it ends, so one longer than about a third of `maxHeldBytes` throws `DocError`
+ * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. Errors from `handler`, `chunks` and the scheduler (such as the signal's
+ * reason) pass through unchanged.
  */
 export async function parseXml(
   chunks: AsyncIterable<Uint8Array>,
@@ -55,7 +58,25 @@ export async function parseXml(
 ): Promise<void> {
   const decoder = createXmlDecoder()
   const reader = new PartReader(handler)
-  const tokenizer = new XmlTokenizer(reader, ctx.limits.maxXmlDepth, () => reader.external(() => ctx.scheduler.check()))
+  // What the tag carried across chunks is charged to maxHeldBytes; given back when it ends or the part does.
+  let tagHeld = 0
+  const tag: TagBudget = {
+    grow: (chars) => {
+      const bytes = HELD.tagChar * chars
+      tagHeld += bytes
+      reader.external(() => ctx.held.charge(part, bytes))
+    },
+    done: () => {
+      ctx.held.release(tagHeld)
+      tagHeld = 0
+    },
+  }
+  const tokenizer = new XmlTokenizer(
+    reader,
+    ctx.limits.maxXmlDepth,
+    () => reader.external(() => ctx.scheduler.check()),
+    tag,
+  )
   const run = (step: () => void): void => {
     try {
       step()
@@ -63,16 +84,21 @@ export async function parseXml(
       throw reader.inExternal ? err : withPart(err, part)
     }
   }
-  for await (const chunk of chunks) {
-    const text = decoder.decode(chunk, false)
-    run(() => tokenizer.write(text))
-    await ctx.scheduler.tick()
+  try {
+    for await (const chunk of chunks) {
+      const text = decoder.decode(chunk, false)
+      run(() => tokenizer.write(text))
+      await ctx.scheduler.tick()
+    }
+    const rest = decoder.decode(EMPTY_CHUNK, true)
+    run(() => {
+      tokenizer.write(rest)
+      tokenizer.end()
+    })
+  } finally {
+    // A part that ends in an error inside a tag leaves nothing of it charged.
+    ctx.held.release(tagHeld)
   }
-  const rest = decoder.decode(EMPTY_CHUNK, true)
-  run(() => {
-    tokenizer.write(rest)
-    tokenizer.end()
-  })
 }
 
 /**
