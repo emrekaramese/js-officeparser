@@ -14,12 +14,26 @@ const pages = (): Array<[name: string, dir: URL, text: string]> => [
 
 it('the README and the docs speak in the present tense and promise no release', () => {
   const future =
-    /\bplanned\b|\bbeing added\b|\bcoming (soon|in)\b|\bnot available yet\b|\bin a (future|later) release\b|\broadmap\b/i
+    /\bplanned\b|\bbeing added\b|\bcoming (soon|in)\b|\bnot available yet\b|\bin a (future|later) release\b|\broadmap\b|\bwill\b|\bsoon\b|\bnot yet\b|\bupcoming\b|\bnext release\b/i
+  // A version of this package (2.x.y or 3.x.y, not part of a longer number such as LibreOffice's 26.2.7.3), or a
+  // sentence dated by one.
+  const version = /(?<![\w.])[23]\.\d+\.\d+(?!\w|\.\d)|\b(?:in|since|from|until|as of|before|after) v?[23]\.\d+\b/i
   for (const [name, , text] of pages()) {
     expect(text, name).not.toMatch(future)
     // No sentence dates itself by a version of this package: the changelog does that.
-    expect(text, name).not.toMatch(/\b(?:in|since|from|until|as of) 2\.\d+(?:\.\d+)?\b/)
+    expect(text, name).not.toMatch(version)
   }
+  // The patterns themselves: what they catch, and the version numbers of other software they let through.
+  for (const said of [
+    'XLS files will be read natively.',
+    'Not yet supported: XLS.',
+    'Since 2.6.0, tables use tabs.',
+    'Added in version 2.6.0.',
+    'until 3.0',
+  ])
+    expect(future.test(said) || version.test(said), said).toBe(true)
+  for (const said of ['LibreOffice 26.2.7.3', 'Word 2.0 files', 'Node.js 22.12 or later', 'officeparser 8.9.0'])
+    expect(future.test(said) || version.test(said), said).toBe(false)
 })
 
 it('links only to files the package ships', () => {
