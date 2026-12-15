@@ -9,7 +9,10 @@ export interface Settings {
   readonly evenAndOddHeaders: boolean
 }
 
-/** The settings of a document without a settings part, or whose settings part cannot be read: the defaults of ECMA-376. */
+/**
+ * The settings of a document without a settings part, or whose settings part cannot be read: the defaults of
+ * ECMA-376.
+ */
 export const NO_SETTINGS: Settings = Object.freeze({ evenAndOddHeaders: false })
 
 /**

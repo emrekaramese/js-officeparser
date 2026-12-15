@@ -378,6 +378,27 @@ describe('markup compatibility', () => {
     expect(seenBeforeChoiceEnd).toEqual(['+a', '+pic', '-pic', '+t', '"new"', '-t', '+graphicData', '-graphicData'])
     expect(ev.join(' ')).toBe('+a +pic -pic +t "new" -t +graphicData -graphicData -a')
   })
+  it('a Choice that requires a namespace outside Office is not a candidate: the next Choice or the Fallback is (DOCX-23, CEK-16)', async () => {
+    const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+    const ac = (choices: string, fallback = '<mc:Fallback><p:t>old</p:t></mc:Fallback>') =>
+      `<p:a ${P} ${MC} xmlns:v9="urn:vendor:future" ${W14}><mc:AlternateContent>${choices}${fallback}</mc:AlternateContent></p:a>`
+    const future = '<mc:Choice Requires="v9"><p:t>future</p:t></mc:Choice>'
+    expect(await run(ac(future))).toBe('+p:a +p:t "old" -t -a')
+    expect(await run(ac(`${future}<mc:Choice Requires="w14"><p:t>new</p:t></mc:Choice>`))).toBe('+p:a +p:t "new" -t -a')
+    // One prefix of several is enough to refuse it.
+    expect(await run(ac('<mc:Choice Requires=" w14\tv9 "><p:t>future</p:t></mc:Choice>'))).toBe('+p:a +p:t "old" -t -a')
+    // Without a Fallback it gives nothing.
+    expect(await run(ac(future, ''))).toBe('+p:a -a')
+    // An unbound prefix and a known namespace under any prefix are understood.
+    expect(await run(ac('<mc:Choice Requires="nope"><p:t>new</p:t></mc:Choice>'))).toBe('+p:a +p:t "new" -t -a')
+    expect(
+      await run(
+        ac(
+          '<mc:Choice xmlns:q="http://purl.oclc.org/ooxml/presentationml/main" Requires="q"><p:t>new</p:t></mc:Choice>',
+        ),
+      ),
+    ).toBe('+p:a +p:t "new" -t -a')
+  })
 })
 
 describe('the bound on a held Choice', () => {

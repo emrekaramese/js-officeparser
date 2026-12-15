@@ -39,9 +39,10 @@ const EMPTY_CHUNK = new Uint8Array(0)
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
- * their attributes dropped; of an `mc:AlternateContent`, the first `mc:Choice` is sent when it has non-whitespace
- * text or an `a:graphicData` element, when it outgrows the bound on what may be held, or when there is no
- * `mc:Fallback`; the `mc:Fallback` is sent otherwise. The mc elements themselves are not sent. Adjacent text is sent
+ * their attributes dropped; of an `mc:AlternateContent`, the first `mc:Choice` that is understood (one whose
+ * `Requires` names no namespace outside Office, see PartReader.understood) is sent when it has non-whitespace text or
+ * an `a:graphicData` element, when it outgrows the bound on what may be held, or when there is no `mc:Fallback`; the
+ * `mc:Fallback` is sent otherwise. The mc elements themselves are not sent. Adjacent text is sent
  * as one event, or as consecutive events of about 16 Ki code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
@@ -132,10 +133,18 @@ const EMIT = 0 // sent on
 const SKIP = 1 // dropped with its subtree
 const PASS = 2 // not sent, but its content is: a chosen mc:Fallback, a stray mc:Choice or mc:Fallback
 const ALTERNATES = 3 // an mc:AlternateContent: only its chosen branch is sent
-const CHOICE = 4 // the first mc:Choice of an mc:AlternateContent
+const CHOICE = 4 // the first mc:Choice of an mc:AlternateContent that is understood (see PartReader.understood)
 type Role = typeof EMIT | typeof SKIP | typeof PASS | typeof ALTERNATES | typeof CHOICE
 
-/** The first mc:Choice of an mc:AlternateContent. */
+/** What the namespaces an Office program understands start with: a Choice that requires another one is not read. */
+const OFFICE_NAMESPACES: readonly string[] = [
+  'http://schemas.microsoft.com/',
+  'http://schemas.openxmlformats.org/',
+  'http://purl.oclc.org/ooxml/',
+  'urn:schemas-microsoft-com:',
+]
+
+/** The first mc:Choice of an mc:AlternateContent that is understood. */
 interface Branch {
   /** Where its events start in the held log. */
   readonly start: number
@@ -285,7 +294,7 @@ class PartReader implements TokenSink {
       role = SKIP
     } else if (parent?.role === ALTERNATES && parent.alternates !== undefined) {
       const state = parent.alternates
-      if (isMc(name, 'Choice') && !state.done && state.waiting === undefined) {
+      if (isMc(name, 'Choice') && !state.done && state.waiting === undefined && this.understood(attrs)) {
         role = CHOICE
         alternates = state
         branch = { start: this.log.length, startBytes: this.logBytes, productive: false }
@@ -300,6 +309,7 @@ class PartReader implements TokenSink {
         state.done = true
         role = PASS
       } else {
+        // A later mc:Choice, or one not understood: the next one, or the mc:Fallback, may still be chosen.
         role = SKIP
       }
     } else if (parent !== undefined && ignorable.has(name.ns)) {
@@ -515,6 +525,29 @@ class PartReader implements TokenSink {
       added.add(key)
     }
     return added
+  }
+
+  /**
+   * Whether an mc:Choice whose attributes are `attrs` is understood (DOCX-23, CEK-16): true without a `Requires`
+   * attribute (of no namespace); with one, false when a prefix it names is bound, in the current scope, to a
+   * namespace that is neither known (isKnownNs) nor an Office one (OFFICE_NAMESPACES). An unbound prefix is left out,
+   * as in mc:Ignorable. The value is read prefix by prefix, without an array: the work is linear in its length.
+   */
+  private understood(attrs: readonly Attr[]): boolean {
+    const requires = attrs.find((a) => a.ns === '' && a.local === 'Requires')
+    if (requires === undefined) return true
+    const value = requires.value
+    const end = value.length
+    let i = 0
+    for (;;) {
+      while (i < end && isXmlSpace(value.charCodeAt(i))) i++
+      if (i === end) return true
+      const start = i
+      while (i < end && !isXmlSpace(value.charCodeAt(i))) i++
+      const uri = this.bindings.get(value.slice(start, i))
+      if (uri === undefined || isKnownNs(canonicalNs(uri))) continue
+      if (!OFFICE_NAMESPACES.some((office) => uri.startsWith(office))) return false
+    }
   }
 }
 

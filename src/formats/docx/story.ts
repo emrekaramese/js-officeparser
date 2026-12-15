@@ -522,11 +522,12 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   where blocks go, is a text box: sink.beginTextBox at its start, sink.endTextBox at its end, and between them its
  *   content, read where blocks go (its paragraphs with their own properties, its tables, its block controls). In a
  *   table outside its cells it is not read, as a paragraph there. The parser chooses the branch of an
- *   `mc:AlternateContent` (its first `mc:Choice`, see parseXml), so a box Word writes twice (wps and VML) is read once,
- *   and so is each box of a group (`wpg`), in document order. The paragraph a box is in (its anchor) keeps its text,
- *   properties and flags while the box is read, and reading goes on in it after the box; WordprocBuilder places the
- *   box's paragraphs after it. The fields of a box are its own: those open around it neither close nor separate in
- *   it, those it opens end with it; its text is written where both its fields and those around it show text.
+ *   `mc:AlternateContent` (its first `mc:Choice` that is understood, see parseXml), so a box Word writes twice (wps
+ *   and VML) is read once, and so is each box of a group (`wpg`), in document order. The paragraph a box is in (its
+ *   anchor) keeps its text, properties and flags while the box is read, and reading goes on in it after the box;
+ *   WordprocBuilder places the box's paragraphs after it. The fields of a box are its own: those open around it
+ *   neither close nor separate in it, those it opens end with it; its text is written where both its fields and those
+ *   around it show text.
  * - DrawingML shapes (DOCX-13): an a:txBody (a shape of a locked canvas) is read as a text box too, a plain paragraph
  *   for each a:p.
  * - VML WordArt: a v:textpath with a string (WordArt, a watermark) plays that text as a text box of one plain
@@ -1617,8 +1618,8 @@ export class StoryReader implements XmlHandler {
   }
 
   /**
-   * The text of a `w:t` as its run shows it (DOCX-8): through the symbol font of the innermost open run when that run is
-   * in the innermost open paragraph (symbolText); else as it is.
+   * The text of a `w:t` as its run shows it (DOCX-8): through the symbol font of the innermost open run when that run
+   * is in the innermost open paragraph (symbolText); else as it is.
    */
   #symbols(text: string): string {
     const run = this.#runs.at(-1)

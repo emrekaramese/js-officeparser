@@ -28,6 +28,10 @@ it('a text box written as wps Choice and VML Fallback appears once, after its an
   const r = await read({ body: w.p(w.r('Çapa ') + both(w.para('Kutu metni')) + w.r('devam')) + w.para('Sonraki') })
   expect(r.blocks.map((b) => b.text)).toEqual(['Çapa devam', 'Kutu metni', 'Sonraki'])
 })
+it('reads the Fallback of a text box whose Choice requires a namespace outside Office (DOCX-23)', async () => {
+  const run = `<w:r><mc:AlternateContent><mc:Choice xmlns:v9="urn:vendor:future" Requires="v9">${anchored(wps(w.para('Gelecek')))}</mc:Choice><mc:Fallback>${vml(w.para('Eski kutu'))}</mc:Fallback></mc:AlternateContent></w:r>`
+  expect(await texts({ body: w.p(w.r('Çapa') + run) })).toEqual(['Çapa', 'Eski kutu'])
+})
 it('reads a VML-only text box once', async () => {
   expect(
     (await read({ body: w.p(`${w.r('Eski')}<w:r>${vml(w.para('VML kutusu'))}</w:r>`) })).blocks.map((b) => b.text),

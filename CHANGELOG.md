@@ -128,6 +128,8 @@
   symbols it shows: `a` in Symbol is `α`, `J` in Wingdings is `☺`. It was written as the plain letters.
 - DOCX: a table cell marked as the continuation of a vertical merge (`w:vMerge`) with no merge above it is read as a
   cell of its own. Its text was dropped without a warning.
+- Markup compatibility: an `mc:Choice` whose `Requires` names a namespace that is not an Office one is not read; the
+  next `mc:Choice`, or the `mc:Fallback`, is. Only the first `mc:Choice` was considered before, whatever it required.
 
 ## 2.4.1
 
