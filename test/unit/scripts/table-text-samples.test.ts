@@ -1,4 +1,4 @@
-import { measure, pickTable, render } from '../../../scripts/table-text-samples.mjs'
+import { head, MAX_LINES, measure, pickTable, render } from '../../../scripts/table-text-samples.mjs'
 
 it('measures a table by its rows: the values, and the separators its lines need', () => {
   expect(
@@ -53,4 +53,31 @@ it('renders one section per sample, sparsest first, with tabs shown as arrows', 
   expect(md).toContain('### tab (each tab shown as →)\n\n```text\na→b\nc→d\n```')
   expect(md).toContain('### pipe\n\n```text\na | b\nc | d\n```')
   expect(md).toContain('### csv\n\n```text\na,b\nc,d\n```')
+})
+it('keeps the first MAX_LINES lines of a text, without the line break after the last', () => {
+  const lines = Array.from({ length: MAX_LINES + 1 }, (_, i) => `line ${i + 1}`)
+  const kept = lines.slice(0, MAX_LINES).join('\n')
+  expect(MAX_LINES).toBe(12)
+  expect(head(lines.join('\n'))).toBe(kept)
+  expect(head(`${kept}\n`)).toBe(kept)
+  expect(head(kept)).toBe(kept)
+  expect(head('a\n\nb')).toBe('a\n\nb')
+  expect(head('')).toBe('')
+})
+it('fences a text in more backticks than it holds, and puts a table without a value last, at 0.00 per value', () => {
+  const texts = { tab: 'x\t``` y', pipe: 'x | ``` y', csv: 'x,``` y' }
+  const sample = (file: string, values: number, separators: number) => ({
+    file,
+    title: 'table',
+    rows: 2,
+    columns: 2,
+    values,
+    separators,
+    texts,
+  })
+  const md = render([sample('empty.docx', 0, 0), sample('full.docx', 4, 2)], '2026-12-20')
+  expect(md).toContain('## 1. full.docx — table (2 rows × 2 columns; 4 values, 2 separators, 0.50 per value)')
+  expect(md).toContain('## 2. empty.docx — table (2 rows × 2 columns; 0 values, 0 separators, 0.00 per value)')
+  expect(md).toContain('### tab (each tab shown as →)\n\n````text\nx→``` y\n````\n')
+  expect(md).toContain('### csv\n\n````text\nx,``` y\n````\n')
 })
