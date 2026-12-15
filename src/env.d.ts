@@ -67,6 +67,7 @@ interface TextDecoderOptions {
   ignoreBOM?: boolean
 }
 interface TextDecoder {
+  readonly encoding: string
   decode(input?: ArrayBufferView | ArrayBuffer, options?: TextDecodeOptions): string
 }
 declare var TextDecoder: {

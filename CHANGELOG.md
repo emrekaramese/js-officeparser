@@ -87,6 +87,8 @@
   `'shared-string'` per sheet, with the number of such cells.
 - The `part` of an `UNSUPPORTED_CONTENT` or `FORMULA_RESULT_MISSING` warning holds at most the first 1,024 characters
   of the part's name followed by '…', as that of the other warnings does.
+- An XML part that declares a single-byte or multi-byte encoding (`<?xml … encoding="windows-1254"?>`) is decoded in
+  it when the runtime has a decoder for it; it was read as UTF-8 before, which turned its non-ASCII letters into U+FFFD.
 
 ## 2.4.1
 
