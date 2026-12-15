@@ -39,6 +39,8 @@ export interface SheetInfo {
   /** 1-based tab order, chart sheets and hidden sheets counted (XLSX-26). */
   readonly number: number
   readonly hidden: boolean
+  /** The sheet's part: the part its CONTENT_SKIPPED warning of kind 'cell-order' names (see SheetBuilder.end). */
+  readonly part?: string
 }
 
 /** Drawing text given before end(): normalized and detached. */
@@ -89,6 +91,10 @@ interface Preparation {
  * limits' (DEFAULT_LIMITS.maxCells + MAX_COLUMNS) no more than the held rows and runs + MAX_COLUMNS, and that alone when
  * maxCells is Infinity (see #visitBound). No more merges are recorded than that bound, except with maxCells Infinity,
  * where every merge is.
+ *
+ * A filled cell that comes out of order (a row before the last one read, a column at or before the last one read in its
+ * row) is dropped and counted: end() gives one CONTENT_SKIPPED warning of kind 'cell-order' for the sheet, on
+ * SheetInfo.part.
  */
 export class SheetBuilder {
   readonly #out: ResultBuilder
@@ -137,6 +143,8 @@ export class SheetBuilder {
   /** The formulas without a cached result, and the part of the first. */
   #formulas = 0
   #formulaPart = ''
+  /** The filled cells dropped for their order (see cells). */
+  #dropped = 0
   /** The drawing text given before end(), its length, and the limit that stopped holding it. */
   #drawings: Drawing[] = []
   #drawingChars = 0
@@ -204,8 +212,9 @@ export class SheetBuilder {
    *  sheet whose first filled cell is found (spec §8.6). The reader then stops reading this sheet's cells.
    *
    *  A cell that is not filled (cellHasText), a cell outside rows 1…MAX_ROWS or columns 1…MAX_COLUMNS, a count below
-   *  1 and a row, column or count that is not an integer are dropped; a run is clipped at MAX_COLUMNS. "Output full"
-   *  includes the cut of the held rows (see the class) and a call after end().
+   *  1 and a row, column or count that is not an integer are dropped; a run is clipped at MAX_COLUMNS. A filled cell
+   *  out of order is dropped and counted (see the class), a run by its cells up to MAX_COLUMNS. "Output full" includes
+   *  the cut of the held rows (see the class) and a call after end().
    *
    *  The order is that of the filled cells read, the cells left out as hidden included, so that it does not depend on
    *  include.hidden. With include.hidden off, a cell of the hidden row is left out, and of a run only its parts between
@@ -215,8 +224,11 @@ export class SheetBuilder {
     this.#fix()
     if (!Number.isInteger(row) || !Number.isInteger(column) || !Number.isInteger(count)) return true
     if (row < 1 || row > MAX_ROWS || column < 1 || column > MAX_COLUMNS || count < 1) return true
-    if (row < this.#seenRow || (row === this.#seenRow && column <= this.#seenEnd)) return true
     if (!cellHasText(value)) return true
+    if (row < this.#seenRow || (row === this.#seenRow && column <= this.#seenEnd)) {
+      this.#dropped += Math.min(count, MAX_COLUMNS - column + 1)
+      return true
+    }
     this.#see()
     if (this.#excludedSheet) return false
     const end = Math.min(column + count - 1, MAX_COLUMNS)
@@ -388,9 +400,9 @@ export class SheetBuilder {
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
-   *  The hidden rows and columns are counted, and the formula warning given, first: a rollback of the sheet's blocks
-   *  (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held follows the
-   *  table, unless the sheet was cut.
+   *  The hidden rows and columns are counted, and the formula and cell-order warnings given, first: a rollback of the
+   *  sheet's blocks (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held
+   *  follows the table, unless the sheet was cut.
    *
    *  Synchronous: it builds the rows of the table that prepare() did not (all of them when it was not called), in one
    *  pass bounded by what is held and by the merge visits, which never pass the default limits' bound or the held rows
@@ -403,6 +415,7 @@ export class SheetBuilder {
     if (this.#rowsHidden > 0) out.countHidden('rows', this.#rowsHidden)
     if (this.#columnsHidden > 0) out.countHidden('columns', this.#columnsHidden)
     if (this.#formulas > 0) out.warnFormulaResultMissing(this.#formulaPart, this.#formulas)
+    if (this.#dropped > 0) out.warnSkipped(this.#sheet.part, 'cell-order', this.#dropped)
     const p = this.#preparation ?? this.#prepareStart()
     // The builder keeps nothing of the table once it is added (it reads the sheet's drawing after this).
     this.#preparation = undefined

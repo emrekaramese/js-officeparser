@@ -560,3 +560,68 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     ])
   })
 })
+
+const inline = (text: string, r?: string) => ({
+  t: 'inlineStr',
+  is: `<t>${text}</t>`,
+  ...(r === undefined ? {} : { r }),
+})
+it('rows and cells written out of order are left out with a CONTENT_SKIPPED warning (XP-18)', async () => {
+  const rows = await book({
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          { r: 3, cells: [inline('üçüncü')] },
+          { r: 1, cells: [inline('birinci')] },
+          { r: 2, cells: [inline('ikinci')] },
+        ],
+      },
+    ],
+  })
+  expect([rows.status, rows.text, rows.warnings]).toEqual([
+    'partial',
+    'S\n\nüçüncü',
+    [
+      {
+        code: 'CONTENT_SKIPPED',
+        message: 'Cells that are out of row or column order are left out',
+        part: 'xl/worksheets/sheet1.xml',
+        kind: 'cell-order',
+        count: 2,
+      },
+    ],
+  ])
+  const cells = await book({
+    sheets: [{ name: 'S', rows: [[inline('c', 'C1'), inline('a', 'A1'), inline('b', 'B1')]] }],
+  })
+  expect([cells.status, cells.text, cells.warnings.map((w) => [w.kind, w.count])]).toEqual([
+    'partial',
+    'S\n\nc',
+    [['cell-order', 2]],
+  ])
+})
+it('a row written in two row elements keeps the cells of both and gives no warning', async () => {
+  // Review Focus 4: a writer that streams may come back to a row; rows may be sparse.
+  const { r, t } = await table({
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          { r: 1, cells: [inline('a', 'A1')] },
+          { r: 1, cells: [inline('b', 'B1')] },
+          { r: 5, cells: [inline('c', 'A5')] },
+        ],
+      },
+    ],
+  })
+  expect([r.status, t?.rows, t?.rowNumbers, r.warnings]).toEqual([
+    'ok',
+    [
+      ['a', 'b'],
+      ['c', null],
+    ],
+    [1, 5],
+    [],
+  ])
+})

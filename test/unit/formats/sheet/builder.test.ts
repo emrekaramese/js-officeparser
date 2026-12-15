@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { DocError } from '../../../../src/api/errors.ts'
 import { resolveOptions } from '../../../../src/api/options.ts'
 import type { Block, Cell, ExtractOptions, ExtractSuccess, TableBlock } from '../../../../src/api/types.ts'
@@ -113,7 +114,8 @@ it('drops a cell or run out of order; runs and repeated rows are stored without 
     true,
   ])
   sb.end()
-  const t = tableOf(out.finish({}))
+  const r = out.finish({})
+  const t = tableOf(r)
   expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([
     [
       ['a', null, 'd', null],
@@ -124,6 +126,57 @@ it('drops a cell or run out of order; runs and repeated rows are stored without 
     [3, 4, 5, 6],
     [1, 2, 3, 4],
   ])
+  // b (row 2), c (A3 again), e (B3 after D3) and late (row 5 after the repeats to row 6).
+  expect([r.status, r.warnings]).toEqual([
+    'partial',
+    [
+      {
+        code: 'CONTENT_SKIPPED',
+        message: 'Cells that are out of row or column order are left out',
+        kind: 'cell-order',
+        count: 4,
+      },
+    ],
+  ])
+})
+
+it('counts the filled cells it drops for their order on the sheet part; empty cells and a dropped run by its cells', () => {
+  const { out, sb } = setup({}, { ...SALES, part: 'xl/worksheets/sheet2.xml' })
+  put(sb, 3, 5, 'üçüncü')
+  put(sb, 1, 1, 'birinci')
+  put(sb, 2, 1, null)
+  put(sb, 1, 9, '  ')
+  sb.cells(3, 2, 3, 'x', 'x')
+  sb.end()
+  const r = out.finish({})
+  expect([tableOf(r)?.rows, r.warnings]).toEqual([
+    [['üçüncü']],
+    [
+      {
+        code: 'CONTENT_SKIPPED',
+        message: 'Cells that are out of row or column order are left out',
+        part: 'xl/worksheets/sheet2.xml',
+        kind: 'cell-order',
+        count: 4,
+      },
+    ],
+  ])
+})
+it('every filled cell is either in the table or counted as dropped', () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.tuple(fc.integer({ min: 1, max: 6 }), fc.integer({ min: 1, max: 6 })), { maxLength: 40 }),
+      (cells) => {
+        const { out, sb } = setup({}, { ...SALES, part: 'p' })
+        for (const [row, column] of cells) put(sb, row, column, 'x')
+        sb.end()
+        const r = out.finish({})
+        const kept = (tableOf(r)?.rows ?? []).flat().filter((c) => c !== null).length
+        const dropped = r.warnings.find((w) => w.kind === 'cell-order')?.count ?? 0
+        expect(kept + dropped).toBe(cells.length)
+      },
+    ),
+  )
 })
 
 it('drops cells past XFD or row 1,048,576 and clips a run at XFD', () => {

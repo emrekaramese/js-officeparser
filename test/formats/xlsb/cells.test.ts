@@ -552,3 +552,24 @@ it('the root entry point reads XLSB natively; detectFormat still says xlsb', asy
   expect(await extractText(b)).toBe('Sayfa1\n\nMerhaba | 42')
   expect(await detectFormat(b)).toBe('xlsb')
 })
+
+it('rows written out of order are left out with the same warning as XLSX (XP-18)', async () => {
+  const spec: XlsbSpec = {
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          { r: 3, cells: [{ c: 1, t: 'st', v: 'üçüncü' }] },
+          { r: 1, cells: [{ c: 1, t: 'st', v: 'birinci' }] },
+        ],
+      },
+    ],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+  expect([r.status, t(r).rows, r.warnings.map((w) => [w.code, w.kind, w.part, w.count])]).toEqual([
+    'partial',
+    [['üçüncü']],
+    [['CONTENT_SKIPPED', 'cell-order', 'xl/worksheets/sheet1.bin', 1]],
+  ])
+  await expectParity(spec)
+})

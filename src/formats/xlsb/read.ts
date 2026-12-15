@@ -181,7 +181,7 @@ class SheetLoop {
   async #readWorksheet(part: string, sheet: XlsbSheetEntry, number: number, excluded: boolean): Promise<void> {
     const pkg = this.#pkg
     const out = this.#out
-    const sb = new SheetBuilder(out, { name: sheet.name, number, hidden: sheet.hidden })
+    const sb = new SheetBuilder(out, { name: sheet.name, number, hidden: sheet.hidden, part })
     let extras: SheetExtras | undefined
     const read = await readSecondary(out, part, async () => {
       extras = await readSheet(pkg, part, sb, this.#ctx, excluded)

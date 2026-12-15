@@ -79,6 +79,9 @@
 - A DOCX field that is still in its instruction when its story or text box ends no longer hides the text after it
   silently: the result has `status: 'partial'` and a `CONTENT_SKIPPED` warning of kind `'field'` whose `count` is the
   number of characters hidden.
+- An XLSX or XLSB sheet whose rows or cells are written out of order no longer loses them silently: the cells that are
+  left out give `status: 'partial'` and one `CONTENT_SKIPPED` warning of kind `'cell-order'` per sheet, with their
+  number.
 
 ## 2.4.1
 
