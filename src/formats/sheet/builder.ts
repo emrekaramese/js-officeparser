@@ -53,8 +53,8 @@ interface Drawing {
 interface Preparation {
   readonly store: RunStore // taken from the builder
   readonly count: number // the rows of `store` that stay: the half row left out
-  readonly first: number // the column range of what stays
-  readonly last: number
+  readonly columns: readonly number[] // the columns of the table: usedColumns(store, count)
+  readonly index: Int32Array // MAX_COLUMNS + 1 entries: the position of column c in `columns`, -1 when it is not there
   readonly cells: Cell[][]
   readonly lines: string[]
   readonly rowNumbers: number[]
@@ -74,12 +74,17 @@ interface Preparation {
  * counts), and a hidden sheet once, counting nothing inside it. What hidden columns cost does not grow with the columns
  * they cover: their ranges are a fixed array of MAX_COLUMNS entries, never a set of cells.
  *
+ * The table holds the rows and the columns that have a filled cell (XP-1, CEK-5): a column without one is left out,
+ * as a row without one is, so a single cell far to the right adds one column, not the columns before it. A column is
+ * used once a held cell or run covers it; the table is built from the columns the rows that stay cover once the merges
+ * are applied, so a column whose only filled cell a merge covers is left out too.
+ *
  * What is held is bounded by the output limits (spec §5.2, §9), so that memory stays proportional to the output:
- * - when the first filled cell of a new row comes, the rows held so far must fit maxCells at the width held so far,
- *   their text (the display length of each held cell) must not pass maxOutputChars, and they must be fewer than
- *   maxRows;
- * - a cell or run that widens the column range (either way, a row's first cell included) must keep the rows held
- *   before its row within maxCells at the new width (XLSX-20);
+ * - when the first filled cell of a new row comes, the rows held so far must fit maxCells with the columns used so far
+ *   (rows × columns), their text (the display length of each held cell) must not pass maxOutputChars, and they must be
+ *   fewer than maxRows;
+ * - a cell or run that uses a column no held cell used (a row's first cell included) must keep the rows held before its
+ *   row within maxCells with the columns used then (XLSX-20);
  * - the text of the row being read must not pass maxOutputChars.
  * The first cell that breaks one of these cuts the sheet: that row is never output (a half row never is), and cells and
  * repeatRow return false from then on. So at most one row past what maxCells allows is held: the table end() builds is
@@ -115,9 +120,13 @@ export class SheetBuilder {
   #store = new RunStore()
   /** The runs of the held rows, those a repeated row shares counted for each row. */
   #runs = 0
-  /** The first and last column held; MAX_COLUMNS + 1 and 0 while nothing is. */
-  #first = MAX_COLUMNS + 1
-  #last = 0
+  /**
+   * The columns not used yet (see #use), as next pointers (see find): an unused column points to itself, a used one past
+   * itself, and index MAX_COLUMNS + 1 to itself. Made at the first held cell.
+   */
+  #unused: Int32Array | undefined = undefined
+  /** The columns a held cell or run covers (with include.hidden off, never a hidden one). */
+  #usedColumns = 0
   /** The row and the last column of the last filled cell read, held or left out: a later cell must come after it. */
   #seenRow = 0
   #seenEnd = 0
@@ -565,7 +574,8 @@ export class SheetBuilder {
 
   /**
    * Step 1 of the preparation of the table: takes the held rows from the builder, leaves the half row out, applies the
-   * merges and finds the column range of the rows that stay. Bounded by what is held and the merge visits (see end).
+   * merges and finds the columns the runs of the rows that stay cover (usedColumns): a column whose filled cells the
+   * merges emptied is left out. Bounded by what is held, the merge visits (see end) and MAX_COLUMNS.
    */
   #prepareStart(): Preparation {
     const store = this.#store
@@ -573,31 +583,25 @@ export class SheetBuilder {
     const count = store.rows - (this.#half ? 1 : 0)
     const merges = this.#merges
     this.#merges = undefined
+    // No cell is taken from now on (see #closed): the columns used while holding are not needed any more.
+    this.#unused = undefined
     if (merges !== undefined && count > 0) this.#applyMerges(store, count, merges)
-    // The column range of what is left: a row the merges left without a run adds none.
-    let first = MAX_COLUMNS + 1
-    let last = 0
-    for (let i = 0; i < count; i++) {
-      const from = store.runFrom(i)
-      const to = store.runTo(i)
-      if (from === to) continue
-      first = Math.min(first, store.column(from))
-      last = Math.max(last, store.column(to - 1) + store.count(to - 1) - 1)
-    }
-    return { store, count, first, last, cells: [], lines: [], rowNumbers: [], hiddenRows: [], next: 0 }
+    const columns = usedColumns(store, count)
+    const index = new Int32Array(MAX_COLUMNS + 1).fill(-1)
+    for (let j = 0; j < columns.length; j++) index[columns[j] as number] = j
+    return { store, count, columns, index, cells: [], lines: [], rowNumbers: [], hiddenRows: [], next: 0 }
   }
 
   /**
    * Step 2 of the preparation: builds the rows of the table from row `p.next` of its store on, until at least `cells`
    * table cells are built or no row is left. A row the merges left without a run is skipped. Each row becomes its cells
-   * over columns `p.first`…`p.last`, without the hidden columns when they are left out (the held runs then hold none,
-   * so the columns of a run are consecutive in the table), and its line (rowLine) of its display texts, which are not
-   * kept: once the line is built they are forgotten in the store, unless a row still to be built reads them (it shares
-   * the row's runs, see #keepDisplays).
+   * over the columns `p.columns` (every column of a run is one of them, so the columns of a run are consecutive in the
+   * table), and its line (rowLine) of its display texts, which are not kept: once the line is built they are forgotten
+   * in the store, unless a row still to be built reads them (it shares the row's runs, see #keepDisplays).
    */
   #prepareRows(p: Preparation, cells: number): void {
-    const { store, count, first } = p
-    const width = this.#width(first, p.last)
+    const { store, count, index } = p
+    const width = p.columns.length
     for (let built = 0; built < cells && p.next < count; ) {
       const i = p.next++
       const runFrom = store.runFrom(i)
@@ -609,7 +613,7 @@ export class SheetBuilder {
       for (let k = runFrom; k < runTo; k++) {
         const value = store.value(k)
         const text = store.display(k)
-        for (let j = this.#width(first, store.column(k) - 1), end = j + store.count(k); j < end; j++) {
+        for (let j = index[store.column(k)] as number, end = j + store.count(k); j < end; j++) {
           line[j] = value
           texts[j] = text
         }
@@ -629,9 +633,8 @@ export class SheetBuilder {
    * hidden rows and columns it has, the lists empty when there is none (XLSX-25).
    */
   #table(p: Preparation): TableInput {
-    const { first, last, rowNumbers } = p
-    const columnNumbers: number[] = []
-    for (let c = first; c <= last; c++) if (!this.#exclude || !this.#hidden(c)) columnNumbers.push(c)
+    const { columns, rowNumbers } = p
+    const columnNumbers = columns.slice()
     const { number, hidden } = this.#sheet
     return {
       rows: p.cells,
@@ -645,8 +648,8 @@ export class SheetBuilder {
         part: 'table',
         firstRow: rowNumbers[0] as number,
         lastRow: rowNumbers[rowNumbers.length - 1] as number,
-        firstColumn: first,
-        lastColumn: last,
+        firstColumn: columns[0] as number,
+        lastColumn: columns[columns.length - 1] as number,
       },
       rowNumbers,
       columnNumbers,
@@ -687,12 +690,10 @@ export class SheetBuilder {
       const limit = this.#rowLimit()
       if (limit !== undefined) return this.#cutAt(limit, false)
     }
-    const end = column + n - 1
-    const first = Math.min(this.#first, column)
-    const last = Math.max(this.#last, end)
-    // The rows held before this one, at the new width (XLSX-20).
+    // The rows held before this one, with the columns used once it is held (XLSX-20). The columns it marks stay
+    // marked when it is not held: the sheet is cut then, and the table is built from what is held (usedColumns).
     const before = fresh ? store.rows : store.rows - 1
-    if ((first < this.#first || last > this.#last) && before * this.#width(first, last) > this.#maxCells)
+    if (this.#use(column, column + n - 1) > 0 && before * this.#usedColumns > this.#maxCells)
       return this.#cutAt('maxCells', !fresh)
     const chars = display.length * n
     const rowChars = (fresh ? 0 : this.#rowChars) + chars
@@ -702,8 +703,6 @@ export class SheetBuilder {
     // A row that shares the runs of the row it repeats gets its own copy of them first (see RunStore.addRun).
     if (fresh) store.addRow(row, hidden)
     store.addRun(column, n, value, display)
-    this.#first = first
-    this.#last = last
     this.#rowChars = rowChars
     this.#heldChars += chars
     return true
@@ -793,16 +792,32 @@ export class SheetBuilder {
   /** The limit at which a new row would cut the sheet (see the class), checked before its first filled cell. */
   #rowLimit(): OutputLimit | undefined {
     const held = this.#store.rows
-    if (held > 0 && held * this.#width(this.#first, this.#last) > this.#maxCells) return 'maxCells'
+    if (held * this.#usedColumns > this.#maxCells) return 'maxCells'
     if (this.#heldChars > this.#maxChars) return 'maxOutputChars'
     // No row past maxRows is taken: the table could output none of it.
     if (held >= this.#maxRows) return 'maxRows'
     return undefined
   }
 
-  /** The output width of columns `first`…`last`: without the hidden columns when they are left out. */
-  #width(first: number, last: number): number {
-    return this.#exclude ? this.#shown(first, last) : last - first + 1
+  /**
+   * Marks columns `first`…`last` used (see #unused) and returns how many of them were not used before. Its next pointers
+   * skip the columns used, and find halves the paths it follows, so a run costs amortized logarithmic time at worst,
+   * not time in proportion to the columns it covers (as #countColumns).
+   */
+  #use(first: number, last: number): number {
+    let next = this.#unused
+    if (next === undefined) {
+      next = new Int32Array(MAX_COLUMNS + 2)
+      for (let c = 0; c <= MAX_COLUMNS + 1; c++) next[c] = c
+      this.#unused = next
+    }
+    let marked = 0
+    for (let c = find(next, first); c <= last; c = find(next, c + 1)) {
+      next[c] = c + 1
+      marked++
+    }
+    this.#usedColumns += marked
+    return marked
   }
 
   /** Cuts the sheet at `limit`; `half`: within its last held row. */
@@ -853,6 +868,35 @@ function find(next: Int32Array, c: number): number {
     c = after
   }
   return c
+}
+
+/**
+ * The columns that a run of rows 0…count-1 of `store` covers, ascending; rows without runs add none. A row whose range
+ * of runs is that of the row before it (repeatRow) adds nothing more, and next pointers (see find) skip the columns
+ * marked already, so the work is about the runs of the rows and the columns they cover once each, plus MAX_COLUMNS.
+ * Ranges are compared by both ends: a row the merges left without a run has an empty range where the store ended, and
+ * the next row they change gets its runs from there (RunStore.setRuns).
+ */
+function usedColumns(store: RunStore, count: number): number[] {
+  const next = new Int32Array(MAX_COLUMNS + 2)
+  for (let c = 0; c <= MAX_COLUMNS + 1; c++) next[c] = c
+  let sharedFrom = -1
+  let sharedTo = -1
+  for (let i = 0; i < count; i++) {
+    const from = store.runFrom(i)
+    const to = store.runTo(i)
+    if (from === sharedFrom && to === sharedTo) continue
+    sharedFrom = from
+    sharedTo = to
+    for (let k = from; k < to; k++) {
+      const last = store.column(k) + store.count(k) - 1
+      for (let c = find(next, store.column(k)); c <= last; c = find(next, c + 1)) next[c] = c + 1
+    }
+  }
+  // A column that is not used still points to itself; find changes only the pointers of used ones.
+  const columns: number[] = []
+  for (let c = 1; c <= MAX_COLUMNS; c++) if (next[c] !== c) columns.push(c)
+  return columns
 }
 
 /** Whether a run of `from`…`to` (exclusive) of `store` starts at `column`. */

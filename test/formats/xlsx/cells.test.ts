@@ -35,12 +35,12 @@ it('reads every cell type (XLSX-03, -22, -29)', async () => {
       },
     ],
   })
+  // Column 3 ('evet', not a boolean) holds no filled cell: it is left out, as are the empty cells after column 12.
   expect([t?.rows, t?.columnNumbers?.length, t?.text]).toEqual([
     [
       [
         true,
         false,
-        null,
         '#N/A',
         '  boşluklu  ',
         ' satır içi ',
@@ -52,8 +52,8 @@ it('reads every cell type (XLSX-03, -22, -29)', async () => {
         'tuhaf',
       ],
     ],
-    12,
-    'TRUE | FALSE |  | #N/A | boşluklu | satır içi | 2024-01-15 | 2024-01-15T13:45:30 | dün | 1500 | INF | tuhaf',
+    11,
+    'TRUE | FALSE | #N/A | boşluklu | satır içi | 2024-01-15 | 2024-01-15T13:45:30 | dün | 1500 | INF | tuhaf',
   ])
 })
 
@@ -459,9 +459,11 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
       '<c t="d"><v> dün </v></c>',
     ]
     const { t } = await one(cells.join(''))
-    expect([t?.rows, t?.text]).toEqual([
-      [[true, true, null, null, false, '1', '#REF!', ' a ', ' dün ']],
-      'TRUE | TRUE |  |  | FALSE | 1 | #REF! | a | dün',
+    // Columns 3 and 4 hold no filled cell: they are left out.
+    expect([t?.rows, t?.columnNumbers, t?.text]).toEqual([
+      [[true, true, false, '1', '#REF!', ' a ', ' dün ']],
+      [1, 2, 5, 6, 7, 8, 9],
+      'TRUE | TRUE | FALSE | 1 | #REF! | a | dün',
     ])
   })
 
@@ -483,9 +485,10 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
       '<c t="inlineStr"><is><t>a</t></is><foo><t>b</t></foo></c>',
     ]
     const { r, t } = await one(cells.join(''))
+    // Columns 4 and 5 hold no filled cell: they are left out.
     expect([t?.rows, t?.columnNumbers, r.warnings]).toEqual([
-      [['iç', 'yalnız v', 'ab', null, null, 'xyz', 1, 'a']],
-      [1, 2, 3, 4, 5, 6, 7, 8],
+      [['iç', 'yalnız v', 'ab', 'xyz', 1, 'a']],
+      [1, 2, 3, 6, 7, 8],
       [],
     ])
   })
@@ -679,11 +682,13 @@ it('a cell that names a shared string the workbook does not have is left empty w
     sst: `<sst xmlns="${NS}"><si><t>yalnız bir</t></si><si><t></t></si></sst>`,
     sheets: [{ name: 'S', rows: [[s(0), s(1), s(2), s('x'), 42], { hidden: '1', cells: [s(9)] }] }],
   })
-  expect([short.t?.rows, short.r.warnings.map((w) => [w.kind, w.count]), short.r.hidden.rows]).toEqual([
-    [['yalnız bir', null, null, null, 42]],
-    [['shared-string', 2]],
-    0,
-  ])
+  // Columns 2–4, left empty, hold no filled cell: they are left out.
+  expect([
+    short.t?.rows,
+    short.t?.columnNumbers,
+    short.r.warnings.map((w) => [w.kind, w.count]),
+    short.r.hidden.rows,
+  ]).toEqual([[['yalnız bir', 42]], [1, 5], [['shared-string', 2]], 0])
 })
 it('a cell of type s whose value is only white space has no value: it is empty and not counted', async () => {
   const { r, t } = await table({ sheets: [{ name: 'S', rows: [[{ t: 's', v: ' ' }, { t: 's', v: '' }, 42]] }] })

@@ -323,7 +323,8 @@ it('a short cell follows the column of the cell record before it, written or not
       ),
     ),
   )
-  expect([t(r).rows, t(r).columnNumbers]).toEqual([[['d', null, null, 'g', null, 'i']], [4, 5, 6, 7, 8, 9]])
+  // Columns 5, 6 and 8 hold no cell: they are left out.
+  expect([t(r).rows, t(r).columnNumbers]).toEqual([[['d', 'g', 'i']], [4, 7, 9]])
 })
 
 it('keeps _xHHHH_ sequences of XLSB strings literally and turns CRLF into LF', async () => {
@@ -506,12 +507,7 @@ it('the records of an FRT block are not cells: neither a cell nor a row header i
       ),
     ),
   )
-  expect([r.status, t(r).rows, t(r).rowNumbers, t(r).columnNumbers]).toEqual([
-    'ok',
-    [['A1', null, null, 'D1']],
-    [1],
-    [1, 2, 3, 4],
-  ])
+  expect([r.status, t(r).rows, t(r).rowNumbers, t(r).columnNumbers]).toEqual(['ok', [['A1', 'D1']], [1], [1, 4]])
 })
 
 it('formatted but empty ranges add no cells and do not count against maxCells', async () => {
@@ -691,9 +687,11 @@ it('a shared string index past the table is left empty with the same warning as 
     ],
   }
   const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
-  expect([r.status, t(r).rows, r.warnings.map((w) => [w.code, w.kind, w.part, w.count])]).toEqual([
+  // Column 2, left empty, holds no filled cell: it is left out.
+  expect([r.status, t(r).rows, t(r).columnNumbers, r.warnings.map((w) => [w.code, w.kind, w.part, w.count])]).toEqual([
     'partial',
-    [['yalnız bir', null, 42]],
+    [['yalnız bir', 42]],
+    [1, 3],
     [['CONTENT_SKIPPED', 'shared-string', 'xl/worksheets/sheet1.bin', 1]],
   ])
   await expectParity(spec)

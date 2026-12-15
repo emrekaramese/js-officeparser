@@ -17,7 +17,7 @@ a limit off.
 | `maxHeldBytes`: what the reader holds in memory besides the output while it reads, as it estimates it: shared strings, cell formats, Word styles and numbering, SmartArt data, one XML tag | security | 64 MiB           | 8 MiB         |
 | `maxOutputChars`: characters of `text`, and the line breaks table cells have in `rows` but not in `text`                                                                                   | output   | 20 000 000       | 2 000 000     |
 | `maxBlocks`: blocks                                                                                                                                                                        | output   | 1 000 000        | 100 000       |
-| `maxCells`: table cells in the output (rows × columns)                                                                                                                                     | output   | 5 000 000        | 500 000       |
+| `maxCells`: table cells in the output (rows × columns of each table as it is output, empty cells included)                                                                                 | output   | 5 000 000        | 500 000       |
 | `maxRows`: table rows in the output, all tables together                                                                                                                                   | output   | 2 000 000        | 200 000       |
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit. A

@@ -109,13 +109,14 @@ it('places cells without r in the next row and column; a ref column wins over it
     ],
   })
   const t = r.blocks[1]
+  // Column C holds no cell: it is left out.
   expect(t?.kind === 'table' && [t.rows, t.rowNumbers, t.columnNumbers]).toEqual([
     [
-      ['a', 1, null, 2],
-      [null, 3, null, null],
+      ['a', 1, 2],
+      [null, 3, null],
     ],
     [1, 2],
-    [1, 2, 3, 4],
+    [1, 2, 4],
   ])
 })
 
@@ -533,15 +534,20 @@ describe('worksheet cells (XLSX-03)', () => {
       c('L', '12'),
       c('n$7', '14'),
     ].join('')
+    // Columns 8–11 and 13 hold no cell: they are left out.
     expect(await rowsOf(worksheet(`<row r="1">${cells}</row>`))).toMatchObject({
-      columnNumbers: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-      rows: [[3, 4, 5, 6, 7, null, null, null, null, 12, null, 14]],
+      columnNumbers: [3, 4, 5, 6, 7, 12, 14],
+      rows: [[3, 4, 5, 6, 7, 12, 14]],
     })
     // Each row starts again at column 1; the last column is XFD.
     const rows = `<row r="1">${c('XFD1', '1')}</row><row r="2">${c(null, '2')}${c('XFD2', '3')}${c(null, '4')}</row>`
-    expect((await rowsOf(worksheet(rows)))?.rows.map((r) => [r[0], r.at(-1), r.length])).toEqual([
-      [null, 1, 16_384],
-      [2, 3, 16_384],
+    const t = await rowsOf(worksheet(rows))
+    expect([t?.rows, t?.columnNumbers]).toEqual([
+      [
+        [null, 1],
+        [2, 3],
+      ],
+      [1, 16_384],
     ])
   })
 
@@ -581,11 +587,8 @@ describe('worksheet cells (XLSX-03)', () => {
     const indexes = [' 1 ', '+0', '0', '2', '3', '-1', '1.0', 'x', '', '99999999999999999999']
     const cells = indexes.map((v) => c(null, v, ' t="s"')).join('') + c(null, '1', ' t=" s "')
     const t = await rowsOf(worksheet(`<row r="1">${cells}</row>`), { sst })
-    // Index 2 names a blank string, which is no filled cell.
-    expect([t?.rows, t?.columnNumbers]).toEqual([
-      [['bir', 'sıfır', 'sıfır', ...Array<null>(7).fill(null), 'bir']],
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    ])
+    // Index 2 names a blank string, which is no filled cell; columns 4–10 hold none and are left out.
+    expect([t?.rows, t?.columnNumbers]).toEqual([[['bir', 'sıfır', 'sıfır', 'bir']], [1, 2, 3, 11]])
     // Without a shared strings part no index names a string: the sheet is empty.
     expect(await rowsOf(worksheet(`<row r="1">${c(null, '0', ' t="s"')}</row>`))).toBeUndefined()
   })

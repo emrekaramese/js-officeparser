@@ -166,9 +166,13 @@ describe('hidden content and merged cells', () => {
 
   it('keeps a merged value in the top-left cell only', async () => {
     const r = asSuccess(await readXlsbFile(buildXlsb(merged)))
-    expect(t(r).rows).toEqual([
-      ['birleşik', null, 'c'],
-      [null, null, 'd'],
+    // Column 2 holds no filled cell once the merge empties it: it is left out.
+    expect([t(r).rows, t(r).columnNumbers]).toEqual([
+      [
+        ['birleşik', 'c'],
+        [null, 'd'],
+      ],
+      [1, 3],
     ])
     await expectParity(merged)
   })
@@ -195,7 +199,9 @@ describe('hidden content and merged cells', () => {
 
   it('merges a reversed range as XLSX does (the builder swaps the corners)', async () => {
     const spec = withMerges([[2, 2, 1, 1]])
-    expect(t(asSuccess(await readXlsbFile(buildXlsb(spec)))).rows).toEqual([['a', null, 'c', 'd', 'e']])
+    // Column 2 holds no filled cell once the merge empties it: it is left out.
+    const r = t(asSuccess(await readXlsbFile(buildXlsb(spec))))
+    expect([r.rows, r.columnNumbers]).toEqual([[['a', 'c', 'd', 'e']], [1, 3, 4, 5]])
     await expectParity(spec)
   })
 

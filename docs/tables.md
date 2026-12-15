@@ -48,3 +48,11 @@ Region,Note,Revenue
 North,a | b,1250.5
 South,"x, y",980
 ```
+
+## Columns of a sheet
+
+A sheet's table holds the rows and the columns that have a filled cell. `rowNumbers[i]` and `columnNumbers[j]` give
+the Excel row and column of `rows[i][j]`; they skip what is left out: rows and columns without a filled cell and,
+unless `include.hidden` is set, hidden ones. `maxCells` counts the rows × columns of the table as it is output, so a
+single cell far to the right adds one column, not the columns before it. In a table cut by an output limit, a column
+whose filled cells were all in the rows cut off can remain, empty.

@@ -6,6 +6,12 @@
 
 - `tableText` option: `'tab'`, `'pipe'` or `'csv'` sets how the cells of a table row are joined in `text`.
 
+### Output changes
+
+- An XLSX or XLSB table keeps only the columns that hold a filled cell, as it already kept only such rows;
+  `columnNumbers` skips the others. `maxCells` counts rows × kept columns, so one cell far to the right no longer cuts a
+  sheet.
+
 ### Fixed
 
 - An extraction no longer leaves its OOXML package alive until the next one. The package gave its relationships a

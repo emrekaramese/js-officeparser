@@ -253,3 +253,47 @@ it('D11: formulas without cached values (openpyxl) give one FORMULA_RESULT_MISSI
   ])
   expect([r.status, r.text]).toEqual(['ok', 'A\n\nx'])
 })
+
+it('a sparse sheet: only the used columns are written, one separator between two of them (XP-1, TEST-6)', async () => {
+  const used = [1, 2, 3, 8, 13, 18, 20]
+  const row = (values: Array<string | number | undefined>): Array<string | number | null> => {
+    const cells: Array<string | number | null> = new Array(20).fill(null)
+    used.forEach((column, i) => {
+      const value = values[i]
+      if (value !== undefined) cells[column - 1] = value
+    })
+    return cells
+  }
+  const rows = [
+    row(['No', 'Date', 'Customer', 'Qty', 'Unit', 'Tax', 'Total']),
+    row([200, 201, 'Customer 1', 203, 204, 205, 206]),
+    row([300, 301, 'Customer 2', 303, 304, 305, 306]),
+    row([400, 401, 'Customer 3', 403, 404, 405, 406]),
+    row(['Grand total', undefined, undefined, undefined, undefined, undefined, 9999]),
+  ]
+  const t = tableOf(await read({ sheets: [{ name: 'S', rows }] }, { tableText: 'tab' }))
+  const values = t?.rows.flat().filter((cell) => cell !== null).length
+  const separators = (t?.text.split('\t').length ?? 0) - 1
+  expect([t?.columnNumbers, values, separators]).toEqual([[1, 2, 3, 8, 13, 18, 20], 30, 30])
+  expect(t?.text).toBe(
+    'No\tDate\tCustomer\tQty\tUnit\tTax\tTotal\n200\t201\tCustomer 1\t203\t204\t205\t206\n' +
+      '300\t301\tCustomer 2\t303\t304\t305\t306\n400\t401\tCustomer 3\t403\t404\t405\t406\nGrand total\t\t\t\t\t\t9999',
+  )
+})
+it('a far cell in the first sheet does not stop the workbook', async () => {
+  const sheet = (n: number, far: boolean) => ({
+    name: `S${n}`,
+    rows: Array.from({ length: 1000 }, (_, k) => ({
+      r: k + 1,
+      cells: [`s${n}-${k + 1}`, k + 1, ...(far && k === 0 ? [{ r: 'XFD1', v: '9' }] : [])],
+    })),
+  })
+  const r = await read({ sheets: [sheet(1, true), sheet(2, false), sheet(3, false)] })
+  expect([r.status, r.stats.sheets, r.warnings, tableOf(r)?.rows.length, tableOf(r)?.columnNumbers]).toEqual([
+    'ok',
+    3,
+    [],
+    1000,
+    [1, 2, 16384],
+  ])
+})

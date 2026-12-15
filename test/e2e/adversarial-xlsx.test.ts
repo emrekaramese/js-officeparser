@@ -11,7 +11,7 @@ const sheetXml = (rows: string, after = '', before = '') =>
   `<worksheet xmlns="${NS}">${before}<sheetData>${rows}</sheetData>${after}</worksheet>`
 const tableOf = (r: { blocks: readonly unknown[] }) => (r.blocks as TableBlock[]).find((b) => b.kind === 'table')
 
-it('far-cell in every row: 10,000 rows of A and XFD stop at 305 rows under the default limits', {
+it('far-cell in every row: 10,000 rows of A and XFD are read whole, as two columns', {
   timeout: 60_000,
 }, async () => {
   const rows = Array.from(
@@ -21,12 +21,13 @@ it('far-cell in every row: 10,000 rows of A and XFD stop at 305 rows under the d
   const r = await read({ sheets: [{ name: 'S', xml: sheetXml(rows) }] })
   const t = tableOf(r)
   expect([t?.rows.length, t?.rowNumbers?.at(-1), t?.source, r.status, r.warnings.map((w) => w.limit)]).toMatchObject([
-    305,
-    305,
-    { firstRow: 1, lastRow: 305, firstColumn: 1, lastColumn: 16384 },
-    'partial',
-    ['maxCells'],
+    10_000,
+    10_000,
+    { firstRow: 1, lastRow: 10_000, firstColumn: 1, lastColumn: 16384 },
+    'ok',
+    [],
   ])
+  expect(t?.columnNumbers).toEqual([1, 16384])
 })
 
 it('a far cell on the last of 20,000 narrow rows cuts at that row, never materializing the width (XLSX-20)', {
@@ -37,12 +38,27 @@ it('a far cell on the last of 20,000 narrow rows cuts at that row, never materia
     (_, k) =>
       `<row r="${k + 1}"><c r="A${k + 1}"><v>1</v></c>${k + 1 === 20_000 ? '<c r="XFD20000"><v>2</v></c>' : ''}</row>`,
   ).join('')
-  const r = await read({ sheets: [{ name: 'S', xml: sheetXml(rows) }] }, { limits: { maxCells: 100_000 } })
+  const r = await read({ sheets: [{ name: 'S', xml: sheetXml(rows) }] }, { limits: { maxCells: 30_000 } })
   const t = tableOf(r)
   expect([t?.rows.length, t?.source, r.status, r.warnings.map((w) => w.limit)]).toMatchObject([
     19_999,
     { firstRow: 1, lastRow: 19_999, firstColumn: 1, lastColumn: 1 },
     'partial',
+    ['maxCells'],
+  ])
+})
+
+it('a diagonal sheet is still cut by maxCells: rows × kept columns stays within it', { timeout: 60_000 }, async () => {
+  const rows = Array.from(
+    { length: 3000 },
+    (_, k) => `<row r="${k + 1}"><c r="${colName(k + 1)}${k + 1}"><v>1</v></c></row>`,
+  ).join('')
+  const r = await read({ sheets: [{ name: 'S', xml: sheetXml(rows) }] })
+  const t = tableOf(r)
+  expect([r.status, t?.rows.length, t?.columnNumbers?.length, r.warnings.map((w) => w.limit)]).toEqual([
+    'partial',
+    2236,
+    2236,
     ['maxCells'],
   ])
 })
@@ -144,7 +160,8 @@ it('a lying sst@count and out-of-range indexes give null cells and General forma
       },
     ],
   })
-  expect(tableOf(r)?.rows).toEqual([['tek', null, null, null, 45306, '2024-01-15']])
+  // The cells of columns 2–4 are null: those columns hold no filled cell and are left out.
+  expect([tableOf(r)?.rows, tableOf(r)?.columnNumbers]).toEqual([[['tek', 45306, '2024-01-15']], [1, 5, 6]])
 })
 
 it('100,000 overlapping whole-sheet merges finish quickly (merge visit bound)', async () => {
@@ -167,11 +184,11 @@ it('rows and cells out of order are dropped, not reordered; a repeated row eleme
   const t = tableOf(await read({ sheets: [{ name: 'S', xml }] }))
   expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([
     [
-      [null, null, null, 4, 5],
-      [6, null, null, null, null],
+      [null, 4, 5],
+      [6, null, null],
     ],
     [5, 6],
-    [1, 2, 3, 4, 5],
+    [1, 4, 5],
   ])
 })
 

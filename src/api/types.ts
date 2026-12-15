@@ -266,16 +266,17 @@ export interface ListItemBlock extends BlockBase {
 export interface TableBlock extends BlockBase {
   kind: 'table'
   /**
-   * Rectangular: every row has the same length. xlsx: the cells of one sheet; rows without a filled cell are left out,
-   * and the columns run from the first to the last one the rows fill; hidden rows and columns are left out unless
-   * include.hidden. Cells past row 1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
+   * Rectangular: every row has the same length. xlsx: the cells of one sheet; rows and columns without a filled cell
+   * are left out, and hidden rows and columns too unless include.hidden. In a table cut by an output limit, a column
+   * whose filled cells were all in the rows cut off can remain, empty. Cells past row 1,048,576 or column XFD (16,384),
+   * which Excel cannot write, are dropped.
    */
   rows: Cell[][]
   /** xlsx only: the Excel row number (from 1) of rows[i]. It has gaps where empty or hidden rows are left out. */
   rowNumbers?: number[]
   /**
-   * xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. It has gaps where hidden columns
-   * are left out.
+   * xlsx only: the Excel column number (from 1) of rows[i][j] is columnNumbers[j]. It has gaps where empty or hidden
+   * columns are left out.
    */
   columnNumbers?: number[]
   /** xlsx with include.hidden only: Excel numbers of the hidden rows present in rows. */
@@ -379,7 +380,7 @@ export interface Limits {
   maxOutputChars: number
   /** Default 1 000 000. */
   maxBlocks: number
-  /** Default 5 000 000: table area in the output (rows × columns, empty cells included). */
+  /** Default 5 000 000: table area in the output (rows × columns as output, empty cells included). */
   maxCells: number
   /**
    * Default 512. Also bounds DOCX style chains (`basedOn`), numbering style links (`numStyleLink`), field nesting and the nesting of

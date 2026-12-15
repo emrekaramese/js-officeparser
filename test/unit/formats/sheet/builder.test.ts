@@ -4,6 +4,7 @@ import { resolveOptions } from '../../../../src/api/options.ts'
 import type { Block, Cell, ExtractOptions, ExtractSuccess, TableBlock } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { SheetBuilder, type SheetInfo } from '../../../../src/formats/sheet/builder.ts'
+import { tt } from '../../../helpers/common.ts'
 
 const SALES: SheetInfo = { name: 'Satış', number: 2, hidden: false }
 const setup = (opts: ExtractOptions = {}, sheet: SheetInfo = SALES) => {
@@ -189,20 +190,72 @@ it('drops cells past XFD or row 1,048,576 and clips a run at XFD', () => {
   expect([t?.rows, t?.columnNumbers]).toEqual([[['r', 'r', 'r']], [16382, 16383, 16384]])
 })
 
-it('holds the rows maxCells can output plus one; the table is cut at a row and names the last kept row (XLSX-19, -20)', () => {
-  const { out, sb } = setup({ limits: { maxCells: 16384 * 3 } })
+it('keeps only the columns that hold a filled cell: empty columns between them are left out (XP-1)', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'a')
+  put(sb, 1, 5, 'b')
+  put(sb, 3, 5, 'c')
+  put(sb, 3, 9, 'd')
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.rowNumbers, t?.columnNumbers, t?.source, t?.text]).toEqual([
+    [
+      ['a', 'b', null],
+      [null, 'c', 'd'],
+    ],
+    [1, 3],
+    [1, 5, 9],
+    src(SALES, 'table', [1, 3, 1, 9]),
+    tt('a | b\n | c | d'),
+  ])
+})
+it('a far cell costs one column, not the columns before it: no row is lost (CEK-5, XP-2)', () => {
+  const { out, sb } = setup()
+  for (let row = 1; row <= 1000; row++) {
+    put(sb, row, 1, `m${row}`)
+    put(sb, row, 2, 'x')
+    put(sb, row, 3, row)
+    if (row === 1) expect(put(sb, 1, 16384, 'far')).toBe(true)
+  }
+  sb.end()
+  const r = out.finish({})
+  const t = tableOf(r)
+  expect([r.status, r.warnings, t?.rows.length, t?.columnNumbers, t?.rows[0], t?.rows[1]]).toEqual([
+    'ok',
+    [],
+    1000,
+    [1, 2, 3, 16384],
+    ['m1', 'x', 1, 'far'],
+    ['m2', 'x', 2, null],
+  ])
+})
+it('60,000 rows of three columns and one cell in column 100 lose no row', () => {
+  const { out, sb } = setup()
+  for (let row = 1; row <= 60_000; row++) {
+    for (let column = 1; column <= 3; column++) put(sb, row, column, row)
+    if (row === 1) put(sb, 1, 100, 'note')
+  }
+  sb.end()
+  const r = out.finish({})
+  expect([r.status, tableOf(r)?.rows.length, tableOf(r)?.columnNumbers]).toEqual(['ok', 60_000, [1, 2, 3, 100]])
+})
+it('maxCells counts rows × kept columns: the rows it lets out plus one are held, and the table is cut at a row', () => {
+  const { out, sb } = setup({ limits: { maxCells: 6 } })
   const accepted: boolean[] = []
   for (let row = 1; row <= 6; row++) accepted.push(put(sb, row, 1, 'a'), put(sb, row, 16384, 'b'))
   expect(() => sb.end()).toThrow(StopReading)
   const r = out.finish({})
   const t = tableOf(r)
   expect(accepted).toEqual([true, true, true, true, true, true, true, true, false, false, false, false])
-  expect([t?.rowNumbers, t?.source, t?.rows.length, t?.rows[0]?.length, t?.rows[0]?.[16383]]).toEqual([
+  expect([t?.rows, t?.rowNumbers, t?.columnNumbers, t?.source]).toEqual([
+    [
+      ['a', 'b'],
+      ['a', 'b'],
+      ['a', 'b'],
+    ],
     [1, 2, 3],
+    [1, 16384],
     src(SALES, 'table', [1, 3, 1, 16384]),
-    3,
-    16384,
-    'b',
   ])
   expect([r.status, r.stats.sheets, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
     'partial',
@@ -210,21 +263,133 @@ it('holds the rows maxCells can output plus one; the table is cut at a row and n
     [['OUTPUT_TRUNCATED', 'maxCells']],
   ])
 })
-
-it('a cell that widens the range late cuts at its row (XLSX-20)', () => {
-  // Every first-cell check sees width 1; without the widening check end() would build 50 × 16384 cells.
+it('a cell that uses a new column cuts at its row when the rows held before it no longer fit (XLSX-20)', () => {
   const { out, sb } = setup({ limits: { maxCells: 100 } })
-  for (let row = 1; row <= 50; row++) expect(put(sb, row, 1, 'a')).toBe(true)
-  expect(put(sb, 50, 16384, 'z')).toBe(false)
-  expect(put(sb, 51, 1, 'a')).toBe(false)
+  for (let row = 1; row <= 60; row++) expect(put(sb, row, 1, 'a')).toBe(true)
+  // 59 rows before it × 2 columns = 118 cells.
+  expect([put(sb, 60, 9, 'z'), put(sb, 61, 1, 'a')]).toEqual([false, false])
   expect(() => sb.end()).toThrow(StopReading)
   const r = out.finish({})
   const t = tableOf(r)
   expect([t?.rows.length, t?.rowNumbers?.at(-1), t?.columnNumbers, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
-    49,
-    49,
+    59,
+    59,
     [1],
     [['OUTPUT_TRUNCATED', 'maxCells']],
+  ])
+})
+// Review Focus 2
+it('hidden columns between used columns are left out or listed, never kept as empty ones', () => {
+  const table = (hidden: boolean) => {
+    const { out, sb } = setup({ include: { hidden } })
+    sb.hideColumns(3, 4)
+    put(sb, 1, 1, 'a')
+    put(sb, 1, 3, 'h')
+    put(sb, 1, 6, 'f')
+    put(sb, 2, 1, 'b')
+    sb.end()
+    const r = out.finish({})
+    const t = tableOf(r)
+    return [t?.rows, t?.columnNumbers, t?.hiddenColumns, r.hidden.columns]
+  }
+  expect(table(false)).toEqual([
+    [
+      ['a', 'f'],
+      ['b', null],
+    ],
+    [1, 6],
+    undefined,
+    1,
+  ])
+  expect(table(true)).toEqual([
+    [
+      ['a', 'h', 'f'],
+      ['b', null, null],
+    ],
+    [1, 3, 6],
+    [3],
+    1,
+  ])
+})
+// Review Focus 3
+it('a merge that empties the only filled cell of a column drops the column', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'a')
+  put(sb, 1, 2, 'b')
+  put(sb, 2, 1, 'c')
+  put(sb, 2, 4, 'd')
+  sb.merge(1, 1, 1, 2)
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.columnNumbers, t?.source]).toEqual([
+    [
+      ['a', null],
+      ['c', 'd'],
+    ],
+    [1, 4],
+    src(SALES, 'table', [1, 2, 1, 4]),
+  ])
+})
+it('a row a merge empties does not hide the columns of the row a merge changes after it', () => {
+  // The merges leave row 2 without a run and give row 3 new runs: both ranges start where the store ends.
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'a')
+  put(sb, 2, 1, 'b')
+  put(sb, 3, 1, 'c')
+  put(sb, 3, 2, 'y')
+  put(sb, 3, 4, 'z')
+  sb.merge(1, 1, 2, 1)
+  sb.merge(3, 1, 3, 2)
+  sb.end()
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.rowNumbers, t?.columnNumbers]).toEqual([
+    [
+      ['a', null],
+      ['c', 'z'],
+    ],
+    [1, 3],
+    [1, 4],
+  ])
+})
+it('a run marks each column it covers, and repeated rows share them', () => {
+  const run = setup()
+  run.sb.cells(1, 2, 3, 'r', 'r')
+  put(run.sb, 2, 7, 'q')
+  run.sb.end()
+  expect(tableOf(run.out.finish({}))?.columnNumbers).toEqual([2, 3, 4, 7])
+  const repeated = setup()
+  put(repeated.sb, 1, 2, 'a')
+  put(repeated.sb, 1, 5, 'b')
+  repeated.sb.repeatRow(1, 2)
+  put(repeated.sb, 9, 3, 'z')
+  repeated.sb.end()
+  const t = tableOf(repeated.out.finish({}))
+  expect([t?.rowNumbers, t?.columnNumbers, t?.rows.at(-1)]).toEqual([
+    [1, 2, 3, 9],
+    [2, 3, 5],
+    [null, 'z', null],
+  ])
+})
+it('in a table cut by a limit, a column filled only in the rows cut off can stay, empty', () => {
+  const { out, sb } = setup({ limits: { maxCells: 6 } })
+  const accepted = [
+    put(sb, 1, 1, 'a'),
+    put(sb, 1, 3, 'c'),
+    put(sb, 2, 1, 'd'),
+    put(sb, 2, 3, 'f'),
+    put(sb, 3, 2, 'x'),
+    put(sb, 3, 3, 'y'),
+    put(sb, 4, 1, 'z'),
+  ]
+  expect(accepted).toEqual([true, true, true, true, true, true, false])
+  expect(() => sb.end()).toThrow(StopReading)
+  const t = tableOf(out.finish({}))
+  expect([t?.rows, t?.columnNumbers]).toEqual([
+    [
+      ['a', null, 'c'],
+      ['d', null, 'f'],
+    ],
+    [1, 2, 3],
   ])
 })
 
@@ -298,12 +463,12 @@ it('holds rows while the text held before them is within maxOutputChars; addTabl
   ])
 })
 
-it('a first cell that widens the range to the left cuts too, before its row is stored (XLSX-20)', () => {
+it('a cell in a new column to the left is held when the rows fit; the table is cut at maxCells (XLSX-20)', () => {
   const { out, sb } = setup({ limits: { maxCells: 4 } })
   expect([put(sb, 1, 3, 'a'), put(sb, 2, 3, 'b'), put(sb, 3, 1, 'c'), put(sb, 4, 3, 'd')]).toEqual([
     true,
     true,
-    false,
+    true,
     false,
   ])
   expect(() => sb.end()).toThrow(StopReading)
@@ -317,10 +482,13 @@ it('a first cell that widens the range to the left cuts too, before its row is s
 })
 
 it('fails with LIMIT_EXCEEDED in error mode when the held rows were cut', () => {
-  const { out, sb } = setup({ limits: { maxCells: 100 }, onOutputLimit: 'error' })
-  put(sb, 1, 1, 'a')
-  put(sb, 2, 1, 'a')
-  expect(put(sb, 2, 16384, 'z')).toBe(false)
+  const { out, sb } = setup({ limits: { maxCells: 2 }, onOutputLimit: 'error' })
+  expect([put(sb, 1, 1, 'a'), put(sb, 2, 1, 'a'), put(sb, 3, 1, 'a'), put(sb, 3, 2, 'z')]).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ])
   let err: unknown
   try {
     sb.end()
@@ -400,8 +568,8 @@ it('each bound on what is held lets its limit itself through', () => {
   // The held-text bound: a row is held while the text held before it is at most maxOutputChars (row 3: 8 of 8).
   const b = setup({ limits: { maxOutputChars: 8 } })
   expect([1, 2, 3, 4].map((row) => put(b.sb, row, 1, 'aaaa'))).toEqual([true, true, true, false])
-  // The widening bound: 1 row before it × 4 columns = maxCells.
-  const c = setup({ limits: { maxCells: 4 } })
+  // The new-column bound: 1 row before it × 2 columns = maxCells.
+  const c = setup({ limits: { maxCells: 2 } })
   expect([put(c.sb, 1, 1, 'a'), put(c.sb, 2, 1, 'b'), put(c.sb, 2, 4, 'c'), put(c.sb, 3, 1, 'd')]).toEqual([
     true,
     true,
@@ -421,10 +589,10 @@ it('repeated rows add their text to what is held', () => {
 })
 
 it('a cell that crosses the widening and the row-text bounds at once cuts at maxCells', () => {
-  const { out, sb } = setup({ limits: { maxCells: 2, maxOutputChars: 10 } }, { name: '', number: 1, hidden: false })
+  const { out, sb } = setup({ limits: { maxCells: 1, maxOutputChars: 10 } }, { name: '', number: 1, hidden: false })
   put(sb, 1, 1, 'a')
   put(sb, 2, 1, 'b')
-  // 1 row before it × 5 columns > 2, and its row's text 1 + 20 > 10.
+  // 1 row before it × 2 columns > 1, and its row's text 1 + 20 > 10.
   expect(sb.cells(2, 5, 1, 'x'.repeat(20), 'x'.repeat(20))).toBe(false)
   expect(() => sb.end()).toThrow(StopReading)
   const r = out.finish({})
@@ -443,27 +611,27 @@ it('holds no more rows than maxRows and reports the cut', () => {
   ])
 })
 describe('a row held past the cut never widens the rows kept (spec §7.1)', () => {
-  it('one sheet: rows 1–5 keep column 1 when row 6, held, reaches column 20', () => {
+  it('one sheet: rows 1–50 keep column 1 when row 51, held, reaches column 20', () => {
     const { out, sb } = setup({ limits: { maxCells: 100 } })
-    for (let row = 1; row <= 5; row++) put(sb, row, 1, 'a')
-    // 5 rows before it × 20 columns = 100 cells: row 6 is held.
-    expect(put(sb, 6, 20, 'z')).toBe(true)
+    for (let row = 1; row <= 50; row++) put(sb, row, 1, 'a')
+    // 50 rows before it × 2 columns = 100 cells: row 51 is held, and no row after it.
+    expect([put(sb, 51, 1, 'a'), put(sb, 51, 20, 'z'), put(sb, 52, 1, 'a')]).toEqual([true, true, false])
     expect(() => sb.end()).toThrow(StopReading)
     const r = out.finish({})
     const t = tableOf(r)
     expect([t?.rows, t?.rowNumbers, t?.columnNumbers, t?.source, r.warnings.map((w) => w.limit)]).toEqual([
-      [['a'], ['a'], ['a'], ['a'], ['a']],
-      [1, 2, 3, 4, 5],
+      Array.from({ length: 50 }, () => ['a']),
+      Array.from({ length: 50 }, (_, i) => i + 1),
       [1],
-      src(SALES, 'table', [1, 5, 1, 1]),
+      src(SALES, 'table', [1, 50, 1, 1]),
       ['maxCells'],
     ])
   })
 
-  it('a second sheet with 50 cells left keeps rows 1–10 at column 1', () => {
+  it('a second sheet with 20 cells left keeps rows 1–10 at column 1', () => {
     const out = new ResultBuilder('xlsx', resolveOptions({ limits: { maxCells: 100 } }))
     const first = new SheetBuilder(out, { name: '', number: 1, hidden: false })
-    for (let row = 1; row <= 50; row++) put(first, row, 1, 'p')
+    for (let row = 1; row <= 80; row++) put(first, row, 1, 'p')
     first.end()
     const sheet: SheetInfo = { name: '', number: 2, hidden: false }
     const second = new SheetBuilder(out, sheet)
@@ -691,12 +859,14 @@ describe('merge: rules the tests above leave open', () => {
     sb.merge(2, 4, 2, 5)
     sb.end()
     const t = tableOf(out.finish({}))
-    expect([t?.rows, t?.text]).toEqual([
+    // Column 4 has no filled cell left: it is left out.
+    expect([t?.rows, t?.columnNumbers, t?.text]).toEqual([
       [
-        ['x', 'x', 'x', null, 'x'],
-        ['y', 'y', null, null, null],
+        ['x', 'x', 'x', 'x'],
+        ['y', 'y', null, null],
       ],
-      'x | x | x |  | x\ny | y',
+      [1, 2, 3, 5],
+      'x | x | x | x\ny | y',
     ])
   })
 
@@ -757,8 +927,9 @@ describe('merge: rules the tests above leave open', () => {
         sb.end()
         return tableOf(out.finish({}))?.rows[0]
       }
+      // Columns 2–11 have no filled cell left, and column 12 none once 'z' is emptied: they are left out.
       expect(lastRow(bound - 7)).toEqual(['x'])
-      expect(lastRow(bound - 6)).toEqual(['x', ...Array<null>(10).fill(null), 'z'])
+      expect(lastRow(bound - 6)).toEqual(['x', 'z'])
     },
   )
 

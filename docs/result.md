@@ -186,12 +186,12 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     the first and last row and column in the output.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
     cell, and the cells it covers are `null`. In `text`, each row is one line; see [Tables in the text](tables.md).
-  - An XLSX table holds a whole sheet. Rows without a filled cell are left out, and the columns run from the first to
-    the last column the rows fill. `rowNumbers[i]` is the Excel row number of `rows[i]` and `columnNumbers[j]` the
-    Excel column number of `rows[i][j]` (column A is 1): `rowNumbers` skips the rows that are left out, and
-    `columnNumbers` the hidden columns that are. With `include: { hidden: true }`, the table also has `hiddenRows` and
-    `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds. Cells and merged ranges past row
-    1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
+  - An XLSX table holds a whole sheet. Rows and columns without a filled cell are left out. `rowNumbers[i]` is the
+    Excel row number of `rows[i]` and `columnNumbers[j]` the Excel column number of `rows[i][j]` (column A is 1):
+    `rowNumbers` and `columnNumbers` skip the rows and columns that are left out; see
+    [Columns of a sheet](tables.md#columns-of-a-sheet). With `include: { hidden: true }`, the table also has
+    `hiddenRows` and `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds. Cells and merged ranges
+    past row 1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
   - An XLSX cell is a number (the stored double; `text` writes it with at most 15 significant digits), `true` or
     `false` (`TRUE` and `FALSE` in `text`), a string (text, an error such as `#N/A`, or a date or time as ISO text:
     `2024-01-15`, `2024-01-15T09:30:00` or `09:30:00`) or `null`. A percentage stays a number in `rows` and is

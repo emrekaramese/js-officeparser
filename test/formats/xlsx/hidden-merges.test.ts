@@ -1,4 +1,5 @@
 import type { ExtractOptions, ExtractResult, TableBlock } from '../../../src/api/types.ts'
+import { tt } from '../../helpers/common.ts'
 import { book, colName, readBook, type XlsxSpec, xlsxFiles } from '../../helpers/xlsx.ts'
 import { zip } from '../../helpers/zip.ts'
 
@@ -50,11 +51,17 @@ it('ignores <dimension>: a lying dimension neither limits nor allocates (XLSX-07
   const xml = (ref: string) =>
     `<worksheet xmlns="${NS}"><dimension ref="${ref}"/><sheetData><row r="1"><c r="A1"><v>1</v></c></row>` +
     '<row r="3"><c r="C3"><v>3</v></c></row></sheetData></worksheet>'
-  for (const ref of ['A1:XFD1048576', 'A1', 'bad'])
-    expect(tableOf(await book({ sheets: [{ name: 'D', xml: xml(ref) }] }))?.rows).toEqual([
-      [1, null, null],
-      [null, null, 3],
+  // Column B holds no cell: it is left out.
+  for (const ref of ['A1:XFD1048576', 'A1', 'bad']) {
+    const t = tableOf(await book({ sheets: [{ name: 'D', xml: xml(ref) }] }))
+    expect([t?.rows, t?.columnNumbers]).toEqual([
+      [
+        [1, null],
+        [null, 3],
+      ],
+      [1, 3],
     ])
+  }
 })
 
 it('a column range that hides every column leaves the sheet empty and counts only the filled columns', async () => {
@@ -76,20 +83,20 @@ describe('far-cell: A1 and XFD1048576 (XLSX-07, -19, -20)', () => {
       },
     ],
   }
-  it('outputs the two rows of the full width without materializing the empty sheet', async () => {
+  it('outputs the two rows and the two columns that hold a cell', async () => {
     const r = await book(spec)
     const t = tableOf(r)
     expect([t?.rowNumbers, t?.rows.length, t?.rows[0]?.length, t?.columnNumbers?.at(-1), t?.text]).toEqual([
       [1, 1048576],
       2,
+      2,
       16384,
-      16384,
-      `a\n${' | '.repeat(16383)}9`,
+      tt('a\n | 9'),
     ])
     expect(colName(16384)).toBe('XFD')
   })
   it('is cut at a row under maxCells; source.lastRow names the last kept row', async () => {
-    const r = await book(spec, { limits: { maxCells: 20_000 } })
+    const r = await book(spec, { limits: { maxCells: 3 } })
     const t = tableOf(r)
     expect([t?.rowNumbers, t?.source, r.status, r.warnings.map((w) => w.limit)]).toEqual([
       [1],
