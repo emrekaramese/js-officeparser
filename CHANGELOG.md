@@ -130,6 +130,8 @@
   cell of its own. Its text was dropped without a warning.
 - Markup compatibility: an `mc:Choice` whose `Requires` names a namespace that is not an Office one is not read; the
   next `mc:Choice`, or the `mc:Fallback`, is. Only the first `mc:Choice` was considered before, whatever it required.
+- Markup compatibility: the content of an ignored element that `mc:ProcessContent` names is read; it was skipped with
+  the element.
 
 ## 2.4.1
 

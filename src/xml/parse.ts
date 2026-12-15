@@ -39,11 +39,12 @@ const EMPTY_CHUNK = new Uint8Array(0)
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
- * their attributes dropped; of an `mc:AlternateContent`, the first `mc:Choice` that is understood (one whose
- * `Requires` names no namespace outside Office, see PartReader.understood) is sent when it has non-whitespace text or
- * an `a:graphicData` element, when it outgrows the bound on what may be held, or when there is no `mc:Fallback`; the
- * `mc:Fallback` is sent otherwise. The mc elements themselves are not sent. Adjacent text is sent
- * as one event, or as consecutive events of about 16 Ki code units when it is longer (see XmlHandler.text).
+ * their attributes dropped, but for those `mc:ProcessContent` names, whose content is read without them; of an
+ * `mc:AlternateContent`, the first `mc:Choice` that is understood (one whose `Requires` names no namespace outside
+ * Office, see PartReader.understood) is sent when it has non-whitespace text or an `a:graphicData` element, when it
+ * outgrows the bound on what may be held, or when there is no `mc:Fallback`; the `mc:Fallback` is sent otherwise. The
+ * mc elements themselves are not sent. Adjacent text is sent as one event, or as consecutive events of about 16 Ki
+ * code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
  * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across chunks is charged to `ctx.held`
@@ -131,7 +132,9 @@ function withPart(err: unknown, part: string): unknown {
 /** What an open element does with its events. */
 const EMIT = 0 // sent on
 const SKIP = 1 // dropped with its subtree
-const PASS = 2 // not sent, but its content is: a chosen mc:Fallback, a stray mc:Choice or mc:Fallback
+// PASS: not sent, but its content is: a chosen mc:Fallback, a stray mc:Choice or mc:Fallback, an ignored element that
+// mc:ProcessContent names.
+const PASS = 2
 const ALTERNATES = 3 // an mc:AlternateContent: only its chosen branch is sent
 const CHOICE = 4 // the first mc:Choice of an mc:AlternateContent that is understood (see PartReader.understood)
 type Role = typeof EMIT | typeof SKIP | typeof PASS | typeof ALTERNATES | typeof CHOICE
@@ -143,6 +146,12 @@ const OFFICE_NAMESPACES: readonly string[] = [
   'http://purl.oclc.org/ooxml/',
   'urn:schemas-microsoft-com:',
 ]
+
+/**
+ * The most names of one mc:ProcessContent that are read (see PartReader.addProcessContent): the rest of the value is
+ * not read, so what is held is bounded by the open elements times this.
+ */
+const MAX_PROCESS_CONTENT = 64
 
 /** The first mc:Choice of an mc:AlternateContent that is understood. */
 interface Branch {
@@ -175,6 +184,8 @@ interface Frame {
   readonly saved: readonly Binding[] | undefined
   /** The namespaces this element's mc:Ignorable counted as ignorable, each once, to count down when it ends. */
   readonly ignored: ReadonlySet<string> | undefined
+  /** The keys this element's mc:ProcessContent added (see PartReader.processContent), to count down when it ends. */
+  readonly processed: ReadonlySet<string> | undefined
   /** ALTERNATES: its state. CHOICE: the state of its mc:AlternateContent. */
   readonly alternates: Alternates | undefined
   /** CHOICE: its branch. */
@@ -249,6 +260,12 @@ class PartReader implements TokenSink {
   private readonly bindings = new Map<string, string>([['xml', XML_NAMESPACE]])
   /** The unknown namespaces (by canonical key, their URI) ignorable here, with the number of open elements saying so. */
   private readonly ignorable = new Map<string, number>()
+  /**
+   * The ignored elements whose content is read here (mc:ProcessContent; CEK-16), with the number of open elements
+   * saying so: by `${local} ${ns}` for one name, `* ${ns}` for every element of a namespace (`ns` its canonical key). A
+   * local name holds no space, so the key is unambiguous.
+   */
+  private readonly processContent = new Map<string, number>()
   /** The number of open SKIP elements. */
   private skipping = 0
   /**
@@ -283,6 +300,8 @@ class PartReader implements TokenSink {
     let attrs = this.attributes(qname, raw)
     const declared = attrs.find((a) => a.ns === NS.mc && a.local === 'Ignorable')
     const ignored = declared === undefined ? undefined : this.addIgnorable(declared.value)
+    const processing = attrs.find((a) => a.ns === NS.mc && a.local === 'ProcessContent')
+    const processed = processing === undefined ? undefined : this.addProcessContent(processing.value)
     const ignorable = this.ignorable
     if (ignorable.size > 0) attrs = attrs.filter((a) => !ignorable.has(a.ns))
 
@@ -314,7 +333,8 @@ class PartReader implements TokenSink {
       }
     } else if (parent !== undefined && ignorable.has(name.ns)) {
       // Never the root: a root skipped as ignorable would read as an empty part, and the readers' root checks would not run.
-      role = SKIP
+      // One that mc:ProcessContent names is left out, but its content is read (ECMA-376 Part 3 §10.1.2).
+      role = this.processes(name) ? PASS : SKIP
     } else if (isMc(name, 'AlternateContent')) {
       role = ALTERNATES
       alternates = { done: false, waiting: undefined }
@@ -323,7 +343,7 @@ class PartReader implements TokenSink {
     }
     if (role === SKIP) this.skipping++
     else if (role === EMIT) this.start(name, attrs)
-    this.frames.push({ name, role, saved, ignored, alternates, branch })
+    this.frames.push({ name, role, saved, ignored, processed, alternates, branch })
   }
 
   close(): void {
@@ -335,13 +355,8 @@ class PartReader implements TokenSink {
         else this.bindings.set(prefix, uri)
       }
     }
-    if (frame.ignored !== undefined) {
-      for (const key of frame.ignored) {
-        const count = (this.ignorable.get(key) ?? 1) - 1
-        if (count === 0) this.ignorable.delete(key)
-        else this.ignorable.set(key, count)
-      }
-    }
+    if (frame.ignored !== undefined) countDown(this.ignorable, frame.ignored)
+    if (frame.processed !== undefined) countDown(this.processContent, frame.processed)
     switch (frame.role) {
       case EMIT:
         this.end(frame.name)
@@ -528,6 +543,49 @@ class PartReader implements TokenSink {
   }
 
   /**
+   * Adds the names an mc:ProcessContent `value` lists (`prefix:local`, or `prefix:*` for every element of a namespace),
+   * resolving their prefixes in the current scope; each key is counted once, however many times the value names it.
+   * A name without a prefix, with an unbound prefix or in a known namespace is left out; none makes the part corrupt.
+   * Of one value at most MAX_PROCESS_CONTENT keys are taken, and the rest is not read: what is held is bounded by the
+   * open elements, and the work by the value's length.
+   */
+  private addProcessContent(value: string): Set<string> | undefined {
+    let added: Set<string> | undefined
+    const end = value.length
+    let i = 0
+    while ((added?.size ?? 0) < MAX_PROCESS_CONTENT) {
+      while (i < end && isXmlSpace(value.charCodeAt(i))) i++
+      if (i === end) break
+      const start = i
+      // The first colon of the name, found as it is read: a search past the name would make the work quadratic.
+      let colon = -1
+      for (; i < end; i++) {
+        const c = value.charCodeAt(i)
+        if (isXmlSpace(c)) break
+        if (c === COLON && colon === -1) colon = i
+      }
+      if (colon === -1) continue
+      const uri = this.bindings.get(value.slice(start, colon))
+      if (uri === undefined) continue
+      const ns = canonicalNs(uri)
+      if (isKnownNs(ns)) continue
+      // Owned: a key built from slices of the value would keep all of it alive while the element is open.
+      const key = detach(`${value.slice(colon + 1, i)} ${ns}`)
+      if (added?.has(key)) continue
+      this.processContent.set(key, (this.processContent.get(key) ?? 0) + 1)
+      added ??= new Set()
+      added.add(key)
+    }
+    return added
+  }
+
+  /** Whether mc:ProcessContent names the ignored element `name` here, by name or by its namespace. */
+  private processes(name: XmlName): boolean {
+    const keys = this.processContent
+    return keys.size > 0 && (keys.has(`${name.local} ${name.ns}`) || keys.has(`* ${name.ns}`))
+  }
+
+  /**
    * Whether an mc:Choice whose attributes are `attrs` is understood (DOCX-23, CEK-16): true without a `Requires`
    * attribute (of no namespace); with one, false when a prefix it names is bound, in the current scope, to a
    * namespace that is neither known (isKnownNs) nor an Office one (OFFICE_NAMESPACES). An unbound prefix is left out,
@@ -548,6 +606,15 @@ class PartReader implements TokenSink {
       if (uri === undefined || isKnownNs(canonicalNs(uri))) continue
       if (!OFFICE_NAMESPACES.some((office) => uri.startsWith(office))) return false
     }
+  }
+}
+
+/** Counts down, in `counts`, each of `keys`: a key whose count reaches 0 is removed. */
+function countDown(counts: Map<string, number>, keys: ReadonlySet<string>): void {
+  for (const key of keys) {
+    const count = (counts.get(key) ?? 1) - 1
+    if (count === 0) counts.delete(key)
+    else counts.set(key, count)
   }
 }
 

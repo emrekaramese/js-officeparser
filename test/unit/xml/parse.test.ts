@@ -378,6 +378,32 @@ describe('markup compatibility', () => {
     expect(seenBeforeChoiceEnd).toEqual(['+a', '+pic', '-pic', '+t', '"new"', '-t', '+graphicData', '-graphicData'])
     expect(ev.join(' ')).toBe('+a +pic -pic +t "new" -t +graphicData -graphicData -a')
   })
+  it('mc:ProcessContent reads the content of an ignored element, by name or for a whole namespace (CEK-16)', async () => {
+    const Z = 'xmlns:z="urn:zz" xmlns:y="urn:yy"'
+    expect(
+      await run(
+        `<p:a ${P} ${MC} ${Z} mc:Ignorable="z y" mc:ProcessContent="z:wrap y:*"><z:wrap><p:t>in</p:t></z:wrap><z:other><p:t>gone</p:t></z:other><y:any><p:t>all</p:t></y:any></p:a>`,
+      ),
+    ).toBe('+p:a +p:t "in" -t +p:t "all" -t -a')
+    // Scoped to its element, like mc:Ignorable.
+    expect(
+      await run(
+        `<p:a ${P} ${MC} ${Z} mc:Ignorable="z"><p:b mc:ProcessContent="z:wrap"><z:wrap>kept</z:wrap></p:b><z:wrap>gone</z:wrap></p:a>`,
+      ),
+    ).toBe('+p:a +p:b "kept" -b -a')
+    // It changes nothing for an element that is not ignored; names it cannot resolve are left out.
+    expect(await run(`<p:a ${P} ${MC} ${Z} mc:ProcessContent="z:wrap nope:x wrap p:t"><z:wrap>x</z:wrap></p:a>`)).toBe(
+      '+p:a +urn:zz:wrap "x" -wrap -a',
+    )
+  })
+  it('reads at most 64 names of one mc:ProcessContent', async () => {
+    const names = Array.from({ length: 65 }, (_, i) => `z:n${i}`).join(' ')
+    expect(
+      await run(
+        `<p:a ${P} ${MC} xmlns:z="urn:zz" mc:Ignorable="z" mc:ProcessContent="${names}"><z:n63>in</z:n63><z:n64>out</z:n64></p:a>`,
+      ),
+    ).toBe('+p:a "in" -a')
+  })
   it('a Choice that requires a namespace outside Office is not a candidate: the next Choice or the Fallback is (DOCX-23, CEK-16)', async () => {
     const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
     const ac = (choices: string, fallback = '<mc:Fallback><p:t>old</p:t></mc:Fallback>') =>
