@@ -240,6 +240,11 @@ export class ResultBuilder implements BlockSink {
    * when it has no block (a scanned document); beside text a picture is not reported.
    */
   readonly #images: Warning[] = []
+  /**
+   * The part and the warning warnUnsupported gave last for each kind: a reader reports a part's content one element at
+   * a time (every picture), so the part's key is made once per part, not once per element.
+   */
+  readonly #lastUnsupported = new Map<WarningKind, { readonly part: string; readonly warning: Warning }>()
   /** The FORMULA_RESULT_MISSING warning of each part, by partKey. */
   readonly #formulaMissing = new Map<string, Warning>()
   /** The CONTENT_SKIPPED warning of each (kind, part), by the kind and the partKey. */
@@ -439,17 +444,22 @@ export class ResultBuilder implements BlockSink {
 
   warnUnsupported(part: string, kind: WarningKind, count = 1): void {
     this.#open()
-    // The kind comes first: it never holds '\n', so the key is unambiguous whatever the part name holds.
-    const key = `${kind}\n${partKey(part)}`
-    const known = this.#unsupported.get(key)
-    if (known !== undefined) {
-      known.count = (known.count ?? 0) + count
+    const last = this.#lastUnsupported.get(kind)
+    if (last !== undefined && last.part === part) {
+      last.warning.count = (last.warning.count ?? 0) + count
       return
     }
-    const warning: Warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part, kind, count }
-    this.#unsupported.set(key, warning)
-    if (kind === 'image') this.#images.push(warning)
-    else this.#warnings.push(warning)
+    // The kind comes first: it never holds '\n', so the key is unambiguous whatever the part name holds.
+    const key = `${kind}\n${partKey(part)}`
+    let warning = this.#unsupported.get(key)
+    if (warning !== undefined) warning.count = (warning.count ?? 0) + count
+    else {
+      warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part: clip(part, MAX_PART), kind, count }
+      this.#unsupported.set(key, warning)
+      if (kind === 'image') this.#images.push(warning)
+      else this.#warnings.push(warning)
+    }
+    this.#lastUnsupported.set(kind, { part, warning })
   }
 
   /**
@@ -511,7 +521,7 @@ export class ResultBuilder implements BlockSink {
     const warning: Warning = {
       code: 'FORMULA_RESULT_MISSING',
       message: 'Formulas without a cached result are left empty; formulas are not evaluated',
-      part,
+      part: clip(part, MAX_PART),
       count,
     }
     this.#formulaMissing.set(key, warning)

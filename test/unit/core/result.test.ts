@@ -1008,3 +1008,18 @@ it('image warnings are held and given only when the result has no block', () => 
   const s = some.finish({})
   expect([s.status, s.warnings]).toEqual(['ok', []])
 })
+
+it('UNSUPPORTED_CONTENT and FORMULA_RESULT_MISSING name a long part by its first 1,024 characters, as the others do', () => {
+  const long = `word/${'a'.repeat(2000)}.xml`
+  const b = new ResultBuilder('xlsx', resolveOptions({}))
+  for (let i = 0; i < 3; i++) b.warnUnsupported(long, 'chart')
+  b.warnUnsupported(long, 'image', 2)
+  b.warnFormulaResultMissing(long, 4)
+  const r = b.finish({})
+  const clipped = `${long.slice(0, 1024)}…`
+  expect(r.warnings.map((w) => [w.code, w.kind, w.part, w.count])).toEqual([
+    ['UNSUPPORTED_CONTENT', 'chart', clipped, 3],
+    ['FORMULA_RESULT_MISSING', undefined, clipped, 4],
+    ['UNSUPPORTED_CONTENT', 'image', clipped, 2],
+  ])
+})

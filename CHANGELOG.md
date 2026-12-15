@@ -85,6 +85,8 @@
 - An XLSX or XLSB cell that names a shared string the workbook does not have (no shared strings part, or an index past
   its end) is still left empty, and now gives `status: 'partial'` and one `CONTENT_SKIPPED` warning of kind
   `'shared-string'` per sheet, with the number of such cells.
+- The `part` of an `UNSUPPORTED_CONTENT` or `FORMULA_RESULT_MISSING` warning holds at most the first 1,024 characters
+  of the part's name followed by '…', as that of the other warnings does.
 
 ## 2.4.1
 
