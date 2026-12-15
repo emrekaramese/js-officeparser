@@ -192,6 +192,33 @@ it('a custom format under an id of the built-in range is read by its code, as in
   await expectParity(spec)
 })
 
+it('a date format written as two ACFMT blocks makes its cells dates (XLSB-1)', async () => {
+  const fmtRec = (code: string) => concat(rec(37), rec(44, brt.u16(164), brt.wide(code)), rec(38))
+  const xfRec = (id: number) => rec(47, brt.u16(0), brt.u16(id), new Uint8Array(12))
+  const styles = concat(
+    rec(278),
+    rec(615, brt.u32(1)),
+    fmtRec('[$-411]ggge"年"m"月"d"日";@'),
+    fmtRec('[$-ja-JP-x-gannen]ggge"年"m"月"d"日";@'),
+    rec(616),
+    rec(617, brt.u32(2)),
+    xfRec(0),
+    xfRec(164),
+    rec(618),
+    rec(279),
+  )
+  const r = asSuccess(
+    await readXlsbFile(
+      buildXlsb({
+        xfs: [0, 164],
+        sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'real', v: 42803, s: 1 }] }] }],
+        extra: { 'xl/styles.bin': styles },
+      }),
+    ),
+  )
+  expect([r.status, t(r).rows, r.warnings]).toEqual(['ok', [['2017-03-09']], []])
+})
+
 it('drops cells whose double is not finite, RK forms too', async () => {
   const cell = (type: number, col: number, value: Uint8Array) => rec(type, brt.u32(col), brt.u32(0), value)
   const r = asSuccess(

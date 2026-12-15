@@ -2,7 +2,7 @@ import { DocError } from '../../api/errors'
 import { HELD } from '../../core/budget'
 import type { OpcPackage } from '../../opc/package'
 import { classifyNumFmt, GENERAL, type NumFmt } from '../sheet/numfmt'
-import { BRT, RecordBlock, readBinPart } from './records'
+import { BRT, RecordBlock, type RecordData, readBinPart } from './records'
 
 /** The number formats of a workbook's cell styles. */
 export interface XlsbStyles {
@@ -18,6 +18,9 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  * as Plan 3's StylesReader reads `x:styleSheet`: the custom formats, each BrtFmt inside the Fmts block (BrtBeginFmts …
  * BrtEndFmts: `ifmt`, `stFmtCode`), and the format id (`iFmt`) of each BrtXF inside the CellXFs block (BrtBeginCellXFs …
  * BrtEndCellXFs), in order. The XFs of CellStyleXFs and every other record give nothing.
+ *
+ * A BrtFmt inside an AC block of the Fmts block ([MS-XLSB] 2.1.7.50: a format may be written as two ACFMT, each
+ * BrtACBegin BrtFmt BrtACEnd) is read as one outside it; of the codes of one id the last counts.
  *
  * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: a code written for the id decides, a built-in id too, of
  * two codes for one id the last counts, and an `xf` past the CellXFs is General. As in StylesReader, a custom format
@@ -44,23 +47,30 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
     held.charge(part, bytes)
     charged += bytes
   }
+  // A BrtFmt inside the Fmts block, in the main stream or inside an AC block.
+  const format = (type: number, data: RecordData): void => {
+    if (type !== BRT.FMT || !fmts.open) return
+    const id = data.u16(0)
+    if (!byId.has(id)) charge(HELD.numberFormat)
+    byId.set(id, classifyNumFmt(id, data.wideString(2).text))
+  }
   try {
     await readBinPart(
       pkg,
       part,
       (type, data) => {
         if (fmts.step(type) || xfs.step(type)) return true
-        if (type === BRT.FMT && fmts.open) {
-          const id = data.u16(0)
-          if (!byId.has(id)) charge(HELD.numberFormat)
-          byId.set(id, classifyNumFmt(id, data.wideString(2).text))
-        } else if (type === BRT.XF && xfs.open) {
+        if (type === BRT.XF && xfs.open) {
           charge(HELD.cellFormat)
           ids.push(data.u16(2))
-        }
+        } else format(type, data)
         return true
       },
       true,
+      (type, data) => {
+        format(type, data)
+        return true
+      },
     )
     fmts.finish()
     xfs.finish()

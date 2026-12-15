@@ -172,18 +172,20 @@ export class RecordData {
  *
  * A record larger than MAX_RECORD_BYTES is not collected: it reaches `onRecord` with its declared size and no payload
  * (every accessor throws CORRUPT 'A BIFF12 record is too large to read'), then its bytes are skipped. AC blocks
- * (BrtACBegin … BrtACEnd) and what they hold never reach `onRecord`; nesting them deeper than `maxXmlDepth` throws
- * DocError LIMIT_EXCEEDED with `part`. The walk stops as soon as `onRecord` returns false, without the end-of-part checks.
- * `ctx.scheduler.tick()` runs once every 1024 records (AC records included), so an abort stops a long walk.
+ * (BrtACBegin … BrtACEnd) never reach onRecord: what they hold goes to inAc when it is given (as onRecord gets a
+ * record), and is skipped without being collected otherwise; nesting them deeper than `maxXmlDepth` throws DocError
+ * LIMIT_EXCEEDED with `part`. The walk stops as soon as `onRecord` or `inAc` returns false, without the end-of-part
+ * checks. `ctx.scheduler.tick()` runs once every 1024 records (AC records included), so an abort stops a long walk.
  *
  * Throws DocError CORRUPT with `part` for a header longer than allowed, a record or AC block that the part ends
- * inside, or an AC block end without a begin. Errors from `chunks`, `onRecord` and the scheduler pass through.
+ * inside, or an AC block end without a begin. Errors from `chunks`, `onRecord`, `inAc` and the scheduler pass through.
  */
 export async function readRecords(
   chunks: AsyncIterable<Uint8Array>,
   part: string,
   ctx: Ctx,
   onRecord: OnRecord,
+  inAc?: OnRecord,
 ): Promise<void> {
   const maxDepth = ctx.limits.maxXmlDepth
   // The bytes of a header that the last chunk cut; headLength 0 when there is none.
@@ -196,6 +198,7 @@ export async function readRecords(
   let filled = 0
   let bodyType = 0
   let bodySize = 0
+  let bodyHandler: OnRecord = onRecord // the handler of the record being collected
   // Bytes of a large or AC record still to skip.
   let skip = 0
   let depth = 0
@@ -217,36 +220,38 @@ export async function readRecords(
     const data = (body as Uint8Array).subarray(0, bodySize)
     collecting = false
     body = undefined
-    return onRecord(bodyType, new RecordData(data, bodySize, part)) ? at + n : STOP
+    return bodyHandler(bodyType, new RecordData(data, bodySize, part)) ? at + n : STOP
   }
 
   // Handles the record whose payload starts at `start` in `chunk`; returns where the next record starts, or STOP.
   const take = (type: number, size: number, chunk: Uint8Array, start: number): number => {
-    let deliver = depth === 0
+    // Who gets the record: onRecord outside AC blocks, inAc inside them, nobody for the records that open and close one.
+    let handler: OnRecord | undefined = depth === 0 ? onRecord : inAc
     if (type === BRT.AC_BEGIN) {
       if (++depth > maxDepth)
         throw new DocError('LIMIT_EXCEEDED', `BIFF12 AC blocks are nested deeper than maxXmlDepth (${maxDepth})`, {
           limit: 'maxXmlDepth',
           part,
         })
-      deliver = false
+      handler = undefined
     } else if (type === BRT.AC_END) {
       if (depth === 0) throw corrupt('A BIFF12 AC block end has no matching begin', part)
       depth--
-      deliver = false
+      handler = undefined
     }
-    if (!deliver || size > MAX_RECORD_BYTES) {
-      if (deliver && !onRecord(type, new RecordData(undefined, size, part))) return STOP
+    if (handler === undefined || size > MAX_RECORD_BYTES) {
+      if (handler !== undefined && !handler(type, new RecordData(undefined, size, part))) return STOP
       const n = Math.min(size, chunk.length - start)
       skip = size - n
       return start + n
     }
     const end = start + size
-    if (end <= chunk.length) return onRecord(type, new RecordData(chunk.subarray(start, end), size, part)) ? end : STOP
+    if (end <= chunk.length) return handler(type, new RecordData(chunk.subarray(start, end), size, part)) ? end : STOP
     collecting = true
     filled = 0
     bodyType = type
     bodySize = size
+    bodyHandler = handler
     return collect(chunk, start)
   }
 
@@ -348,12 +353,19 @@ export class RecordBlock {
  * Walks the records of the ZIP entry `part` with readRecords, as OpcPackage.parse does for XML. Rejects with DocError
  * CORRUPT ('Part not found') when the archive has no such entry, and otherwise with the errors of inflateEntry and
  * readRecords, which name the entry as stored. `whole`: the caller always reads the part to its end, so its declared
- * size is checked against the byte limits before it is read (see inflateEntry).
+ * size is checked against the byte limits before it is read (see inflateEntry). `inAc`: the records inside AC blocks,
+ * as readRecords gives them.
  */
-export async function readBinPart(pkg: OpcPackage, part: string, onRecord: OnRecord, whole = false): Promise<void> {
+export async function readBinPart(
+  pkg: OpcPackage,
+  part: string,
+  onRecord: OnRecord,
+  whole = false,
+  inAc?: OnRecord,
+): Promise<void> {
   const entry = pkg.zip.get(part)
   if (entry === undefined) throw new DocError('CORRUPT', 'Part not found', { part })
-  await readRecords(inflateEntry(pkg.zip, entry, pkg.ctx, whole), entry.name, pkg.ctx, onRecord)
+  await readRecords(inflateEntry(pkg.zip, entry, pkg.ctx, whole), entry.name, pkg.ctx, onRecord, inAc)
 }
 
 /**

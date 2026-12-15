@@ -291,6 +291,39 @@ describe('readRecords', () => {
     })
   })
 
+  it('gives the records inside AC blocks to inAc when it is given, at any depth, and never the AC records themselves', async () => {
+    const ac = concat(r(1), r(37), r(44, wide('x')), r(37), r(7, u32(0)), r(38), r(38), r(2))
+    for (const n of [1, 5, 4096]) {
+      const out: string[] = []
+      await readRecords(
+        fromArray(split(ac, n)),
+        'p.bin',
+        ctx(),
+        (t, d) => out.push(`out ${t}/${d.size}`) > 0,
+        (t, d) => out.push(`ac ${t}/${d.size}`) > 0,
+      )
+      expect(out).toEqual(['out 1/0', 'ac 44/6', 'ac 7/4', 'out 2/0'])
+    }
+    // A record too large to read comes without its payload, as outside; inAc stops the walk as onRecord does.
+    const big = concat(r(37), r(44, new Uint8Array(MAX_RECORD_BYTES + 1)), r(38), r(2))
+    const seen: unknown[] = []
+    await readRecords(
+      fromArray(split(big, 65536)),
+      'p.bin',
+      ctx(),
+      () => true,
+      (t, d) => {
+        seen.push(
+          t,
+          d.size,
+          outcome(() => d.u8(0)),
+        )
+        return false
+      },
+    )
+    expect(seen).toEqual([44, MAX_RECORD_BYTES + 1, corrupt('A BIFF12 record is too large to read')])
+  })
+
   it('passes a record over MAX_RECORD_BYTES without its payload and skips its bytes', async () => {
     const seen: Array<[number, number]> = []
     const errors: unknown[] = []

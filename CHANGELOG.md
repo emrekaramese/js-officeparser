@@ -104,6 +104,8 @@
   applies to ids written without a code.
 - The text of a percentage cell rounds halves away from zero on the decimal digits, as spreadsheet programs show it:
   0.20005 under `0.00%` is `20.01%`, where it was `20.00%`.
+- An XLSB number format written inside alternate-content blocks (two ACFMT, as the format allows) is read: cells of
+  such a date format are dates, where they were serial numbers.
 
 ## 2.4.1
 

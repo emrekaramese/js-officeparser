@@ -79,6 +79,28 @@ it('reads formats only inside Fmts and XFs only inside CellXFs; cell style XFs a
   expect(kinds(later, 2)).toEqual([{ kind: 'date', decimals: 0 }, GENERAL])
 })
 
+it('reads a format written as two ACFMT blocks (BrtACBegin BrtFmt BrtACEnd), the last code counting (XLSB-1)', async () => {
+  const ac = (id: number, code: string) => concat(rec(37), fmt(id, code), rec(38))
+  const styles = await stylesOf(
+    ac(166, 'yyyy'), // outside Fmts: not read
+    rec(615, brt.u32(2)),
+    ac(164, '[$-411]ggge"年"m"月"d"日";@'),
+    ac(164, '[$-ja-JP-x-gannen]ggge"年"m"月"d"日";@'),
+    ac(165, 'General'),
+    ac(165, '[$-x-systime]h:mm:ss AM/PM'),
+    rec(616),
+    rec(617, brt.u32(3)),
+    xf(164),
+    xf(165),
+    xf(166),
+    rec(37),
+    xf(14), // an XF inside an AC block is not a cell XF
+    rec(38),
+    rec(618),
+  )
+  expect(kinds(styles, 4)).toEqual([{ kind: 'date', decimals: 0 }, { kind: 'time', decimals: 0 }, GENERAL, GENERAL])
+})
+
 it('without a CellXFs block every cell XF is General', async () => {
   expect(kinds(await stylesOf(rec(615), fmt(164, 'yyyy'), rec(616)), 3)).toEqual([GENERAL, GENERAL, GENERAL])
   expect(kinds(await stylesOf(), 1)).toEqual([GENERAL])
