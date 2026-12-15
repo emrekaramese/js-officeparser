@@ -93,6 +93,8 @@
   it when the runtime has a decoder for it; it was read as UTF-8 before, which turned its non-ASCII letters into U+FFFD.
 - Bytes that are not valid in the encoding of an XML part still become U+FFFD, and now give `status: 'partial'` and
   an `UNSUPPORTED_ENCODING` warning that names the part.
+- The text of DrawingML shapes in a DOCX file (a locked canvas, as Word stores shapes pasted from PowerPoint or Excel)
+  is read as a text box; it was left out without a warning.
 
 ## 2.4.1
 

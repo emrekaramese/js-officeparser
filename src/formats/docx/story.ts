@@ -7,6 +7,7 @@ import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '..
 import { replay } from '../../xml/recorder'
 import { isOn } from '../../xml/xsd'
 import { lastSegment, unsupportedKind } from '../drawingml/graphic'
+import { TextBodyReader } from '../drawingml/text-body'
 import { OmmlLinearizer } from '../omml'
 import type { ParaFlags, ParaKind, WordprocSink } from '../wordproc/builder'
 import type { ChunkContent } from './altchunk'
@@ -490,6 +491,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   properties and flags while the box is read, and reading goes on in it after the box; WordprocBuilder places the
  *   box's paragraphs after it. The fields of a box are its own: those open around it neither close nor separate in
  *   it, those it opens end with it; its text is written where both its fields and those around it show text.
+ * - DrawingML shapes (DOCX-13): an a:txBody (a shape of a locked canvas) is read as a text box too, a plain paragraph
+ *   for each a:p.
  * - SmartArt (DOCX-36): a `dgm:relIds` in a paragraph or where blocks go whose `r:dm` names a diagram of
  *   `env.smartArt` plays that diagram's texts as a text box, a plain paragraph each, where text is written; once per
  *   diagram (the first frame naming it plays it). One that names no diagram there writes nothing.
@@ -605,6 +608,9 @@ export class StoryReader implements XmlHandler {
   readonly #cellText: TextBuffer
   /** The open `w:txbxContent` (text boxes), innermost last. */
   readonly #boxes: OpenBox[] = []
+  /** The reader of the open `a:txBody` (a DrawingML shape, read as a text box), and its depth; undefined and 0: none. */
+  #body: TextBodyReader | undefined
+  #bodyDepth = 0
   /** The open `w:object`, innermost last. */
   readonly #objects: OpenObject[] = []
   /** The linearizer of the open `m:oMath`, and its depth; undefined and 0 when there is none. */
@@ -676,6 +682,10 @@ export class StoryReader implements XmlHandler {
     if (this.#storyDepth === 0) {
       if (depth === 2 && w && this.#holdsStory(name.local, attrs)) this.#storyDepth = depth
       else this.#skipDepth = depth
+      return
+    }
+    if (this.#body !== undefined) {
+      this.#body.start(name, attrs)
       return
     }
     if (this.#drain !== undefined && !this.#drainReads(name)) {
@@ -806,6 +816,14 @@ export class StoryReader implements XmlHandler {
       }
       return
     }
+    if (this.#body !== undefined) {
+      if (depth === this.#bodyDepth) {
+        this.#body = undefined
+        this.#bodyDepth = 0
+        this.#sink.endTextBox()
+      } else this.#body.end(name)
+      return
+    }
     if (this.#math !== undefined) {
       if (depth === this.#mathDepth) this.#endMath()
       else if (name.ns === NS.m) this.#math.end(name)
@@ -858,6 +876,10 @@ export class StoryReader implements XmlHandler {
   }
 
   text(text: string): void {
+    if (this.#body !== undefined) {
+      if (this.#skipDepth === 0) this.#body.text(text)
+      return
+    }
     if (this.#instrDepth !== 0 && this.#depth === this.#instrDepth) this.#fields.instruction(text)
     else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(text)
     else if (this.#math !== undefined && this.#skipDepth === 0) this.#math.text(text)
@@ -1175,8 +1197,8 @@ export class StoryReader implements XmlHandler {
   /**
    * An element `name` at `depth` of a namespace other than `w`, in a paragraph or where blocks go (`context`): an
    * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, an OLE
-   * object of a `w:object`, or a picture (an `a:blip`, a `v:imagedata` outside a `w:object`). Any other is read
-   * through.
+   * object of a `w:object`, a picture (an `a:blip`, a `v:imagedata` outside a `w:object`), or the text body of a
+   * DrawingML shape (#startBody). Any other is read through.
    */
   #foreign(name: XmlName, attrs: XmlAttrs, depth: number, context: Context): void {
     const local = name.local
@@ -1193,13 +1215,36 @@ export class StoryReader implements XmlHandler {
       // An OLE graphic in a `w:object` is that object's: it is reported once with it.
       if (kind === 'ole' && this.#objects.length > 0) this.#oleObject(context)
       else if (kind !== undefined) this.#unsupported(kind, context)
-    } else if (name.ns === NS.dgm && local === 'relIds') this.#smartArt(attrs.get('dm', NS.r), context)
+    } else if (name.ns === NS.a && local === 'txBody') this.#startBody(depth, context)
+    else if (name.ns === NS.dgm && local === 'relIds') this.#smartArt(attrs.get('dm', NS.r), context)
     else if (name.ns === NS.o && local === 'OLEObject') this.#oleObject(context)
     else if (
       (name.ns === NS.a && local === 'blip') ||
       (name.ns === NS.v && local === 'imagedata' && this.#objects.length === 0)
     )
       this.#unsupported('image', context)
+  }
+
+  /**
+   * An `a:txBody` at `depth` in `context` (DOCX-13): read as a text box where text is written, its subtree skipped
+   * elsewhere. Each `a:p` is a plain paragraph of the box (no bullet, no level); hidden as content there is
+   * (#hiddenAt), then written only with include.hidden and counted either way.
+   */
+  #startBody(depth: number, context: Context): void {
+    if (!this.#writes()) {
+      this.#skipDepth = depth
+      return
+    }
+    const hidden = this.#hiddenAt(context)
+    const shown = !hidden || this.#env.includeHidden
+    this.#sink.beginTextBox()
+    this.#body = new TextBodyReader(
+      (p) =>
+        this.#sink.paragraph(shown ? p.text : '', PARAGRAPH, hidden && hasText(p.text) ? { hidden: true } : undefined),
+      this.#env.maxChars,
+      'block',
+    )
+    this.#bodyDepth = depth
   }
 
   /**

@@ -530,3 +530,39 @@ it('a picture in a hidden run is counted only with include.hidden; the preview p
   })
   expect(ole.warnings.map((x) => x.kind)).toEqual(['ole'])
 })
+
+const sp = (...paras: string[]) =>
+  '<a:sp><a:nvSpPr><a:cNvPr id="2" name="K"/><a:cNvSpPr/></a:nvSpPr><a:spPr/><a:txBody><a:bodyPr/>' +
+  `${paras.map((t) => `<a:p><a:r><a:t>${t}</a:t></a:r></a:p>`).join('')}</a:txBody></a:sp>`
+const canvas =
+  '<w:drawing><wp:inline><wp:docPr id="7" name="Tuval"/><a:graphic>' +
+  '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas">' +
+  '<lc:lockedCanvas xmlns:lc="http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas">' +
+  `${sp('Başvuru alındı', 'ikinci satır')}${sp('Onay')}</lc:lockedCanvas></a:graphicData></a:graphic></wp:inline></w:drawing>`
+
+it('reads the text of the DrawingML shapes of a locked canvas as text boxes (DOCX-13)', async () => {
+  const r = await read({ body: w.p(`${w.r('Akış:')}<w:r>${canvas}</w:r>`) + w.para('Sonra') })
+  expect([r.blocks.map((b) => b.text), r.warnings]).toEqual([
+    ['Akış:', 'Başvuru alındı', 'ikinci satır', 'Onay', 'Sonra'],
+    [],
+  ])
+})
+it('a locked canvas is hidden with its run, joins the text of its cell, and is not read in a field instruction', async () => {
+  const hidden = { body: w.p(`${w.r('Akış:')}<w:r><w:rPr><w:vanish/></w:rPr>${canvas}</w:r>`) }
+  const off = await read(hidden)
+  expect([off.blocks.map((b) => b.text), off.hidden.paragraphs]).toEqual([['Akış:'], 3])
+  expect(await texts(hidden, { include: { hidden: true } })).toEqual([
+    'Akış:',
+    'Başvuru alındı',
+    'ikinci satır',
+    'Onay',
+  ])
+  const cell = await read({ body: w.tbl(w.tr(w.tc(w.p(`${w.r('Hücre')}<w:r>${canvas}</w:r>`))), 1) })
+  expect(cell.blocks[0]?.kind === 'table' && cell.blocks[0].rows).toEqual([
+    ['Hücre\nBaşvuru alındı\nikinci satır\nOnay'],
+  ])
+  const begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF x </w:instrText></w:r>'
+  const end =
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>sonuç</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+  expect(await texts({ body: w.p(`${begin}<w:r>${canvas}</w:r>${end}`) })).toEqual(['sonuç'])
+})
