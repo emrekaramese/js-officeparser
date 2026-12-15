@@ -389,9 +389,9 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
 
 - **`status`**
   - `'ok'`: the whole document was read.
-  - `'partial'`: content is missing, because a part could not be read (`PART_SKIPPED`) or an output limit cut the
-    output (`OUTPUT_TRUNCATED`).
-  - `'empty'`: nothing was lost, but the document has no text.
+  - `'partial'`: content is missing: a warning exists that makes the result partial (see the table under
+    `warnings`), or the result has no text while the file holds content that is not extracted.
+  - `'empty'`: the document has no text, and no warning says that content is missing.
   - `'error'`: see [Errors](#errors).
 - **`format`**: the format that was read; on a failed result, the format that was found.
 - **`inputFormat`**: the kind of file that was read, from its content, such as `'xlsb'` for an XLSB file that `format: 'xlsx'`
@@ -436,21 +436,23 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
 - **`metadata`**: the title, author, dates and other properties stored in the file. `application` and the counts are
   written by the program that last saved the file and may be stale. Each text property keeps at most its first
   65,536 characters.
-- **`warnings`**: what could not be read in full.
-  - `PART_SKIPPED`: a slide, notes or SmartArt part, a DOCX styles, numbering, notes, comments, header or footer part,
-    an XLSX worksheet, styles or drawing part, or an embedded document could not be read. `part` names it (its first
-    1,024 characters, then '…' when longer). A part skipped inside an embedded Word document (altChunk) is named
-    `<embedded part>!/<its name inside it>`, for example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000
-    such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were skipped.
-  - `UNSUPPORTED_CONTENT`: content whose text is not extracted, such as a chart, an OLE object or an Excel cell with a
-    rich value, with its `kind` and `count`. One warning is given per part and kind.
-  - `OUTPUT_TRUNCATED`: an output limit cut the output; its `limit` names the limit.
-  - `FORMULA_RESULT_MISSING`: an XLSX sheet has formulas saved without their result; those cells are left empty.
-    `part` names the worksheet part, such as `xl/worksheets/sheet1.xml`, and `count` says how many cells. Formulas are
-    never evaluated.
-  - `CONVERSION_SKIPPED`: the converter was called and gave no file that could be read (it returned `null`, threw, or
-    returned something unusable); the message says which. The result is still complete when the file was read natively.
-  - The list may grow in minor releases.
+- **`warnings`**: what could not be read in full. The list of codes and kinds may grow in minor releases.
+
+  | `code`                   | Given when                                                                                                                                       | `kind`                                                                                                                                                                                                                | `count`                                                         | Makes the result `partial`       |
+  | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------- |
+  | `PART_SKIPPED`           | A part could not be read and was skipped; `part` names it.                                                                                       |                                                                                                                                                                                                                       |                                                                 | yes                              |
+  | `OUTPUT_TRUNCATED`       | An output limit cut the output; `limit` names it.                                                                                                |                                                                                                                                                                                                                       |                                                                 | yes                              |
+  | `CONTENT_SKIPPED`        | Content the reader had to leave out; `part` names where.                                                                                         | `'field'`: a DOCX field that never ends hides the text after it. `'cell-order'`: spreadsheet cells written out of row or column order. `'shared-string'`: cells that name a shared string the workbook does not have. | The characters hidden (`'field'`); the cells (the other kinds). | yes                              |
+  | `UNSUPPORTED_ENCODING`   | A part declares a text encoding the runtime cannot decode and was read as UTF-8, or holds bytes that are not valid in its encoding.              |                                                                                                                                                                                                                       | The U+FFFD characters written for such bytes.                   | yes                              |
+  | `UNSUPPORTED_CONTENT`    | Content whose text is not extracted. One warning per part and kind.                                                                              | `'chart'`, `'ole'`, `'altchunk'`, `'richvalue'`; `'image'` only when the result has no text.                                                                                                                          | How many.                                                       | only when the result has no text |
+  | `FORMULA_RESULT_MISSING` | A sheet has formulas saved without their result; those cells are left empty. `part` names the worksheet part. Formulas are never evaluated.      |                                                                                                                                                                                                                       | The cells.                                                      | no                               |
+  | `CONVERSION_SKIPPED`     | The converter was called and gave no file that could be read: it returned `null`, threw, or returned something unusable; the message says which. |                                                                                                                                                                                                                       |                                                                 | no                               |
+
+  `PART_SKIPPED`: a slide, notes or SmartArt part, a DOCX styles, numbering, notes, comments, header or footer part, an
+  XLSX worksheet, styles or drawing part, or an embedded document could not be read. `part` names it (its first 1,024
+  characters, then '…' when longer). A part skipped inside an embedded Word document (altChunk) is named
+  `<embedded part>!/<its name inside it>`, for example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000
+  such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were skipped.
 - **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See
   [Versioning and changelog](#versioning-and-changelog).
 - **`conversion`**: `{ from, to }` when the result was read from the file the converter returned; on a failed result,
@@ -574,7 +576,7 @@ const result = await extract(file, { limits: EDGE_LIMITS, signal: AbortSignal.ti
   and checks the signal then, so a timer can fire during a long extraction. Three steps cannot be interrupted and are
   bounded by the limits instead: reading one XML tag (`maxHeldBytes`), building one table of a DOCX or PPTX file
   (`maxCells`) and joining the final text (`maxOutputChars`). On the adversarial inputs the longest gap is 60 ms with
-  `EDGE_LIMITS` and 90 ms with `DEFAULT_LIMITS`.
+  `EDGE_LIMITS` and 120 ms with `DEFAULT_LIMITS`.
 - **Cloudflare Workers.** `performance.now()` does not advance during CPU-only work there, so the library also gives the
   event loop a turn after every 1,024 steps of work while the clock stands still. Whether an `AbortSignal.timeout` then
   fires in the middle of a parse on Workers is not tested; the platform's CPU time limit and the byte and output limits
@@ -633,6 +635,9 @@ What the library does and does not do with a file:
 - It never evaluates code and does not touch global objects.
 - An XML part that contains `<!DOCTYPE` is treated as corrupt, so no entity is ever expanded.
 - A ZIP file with data in front of its first entry (a polyglot) is rejected as corrupt.
+- The CRC-32 of every part that is read is checked; a part that does not match it is corrupt.
+- Bytes after the end of the ZIP archive are ignored. A name that two entries share is refused when a part is read
+  by it.
 
 **`detectFormat` is not a malware scanner.** It names a format from the file's content (never from its name) and reads
 only enough of the file to do so:
@@ -992,7 +997,13 @@ In this release:
   content that is left out gives none.
 - **No layout or master text.** The text of slide layouts and masters is never extracted, and neither are the date
   and slide-number placeholders.
-- **No OCR.** Text inside images is not read.
+- **Symbol fonts in Word files.** Symbol is read in full; of Wingdings and Wingdings 2, the common characters
+  (arrows, faces, check marks, ballot boxes, bullets, circled digits). Any other symbol is written as U+FFFD. Only
+  a run's own font counts: a symbol font that comes from a style or the theme is not followed.
+- **Text encodings of XML parts.** A part is read as UTF-8 or UTF-16, or in the encoding its XML declaration names
+  when the runtime's `TextDecoder` has it. Otherwise it is read as UTF-8, with an `UNSUPPORTED_ENCODING` warning.
+- **No OCR.** Text inside images is not read. A file that gives no text but holds pictures, such as a scanned
+  document, has `status: 'partial'` and an `UNSUPPORTED_CONTENT` warning with `kind: 'image'`.
 
 ## CLI
 

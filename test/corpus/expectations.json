@@ -1,10 +1,8 @@
 {
  "document/ExternalEntityInText.docx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-14",
-  "plan": "15b",
-  "reason": "@firecrawl/anydoc reads 10 words from it."
+  "class": "broken",
+  "reason": "The part declares a DOCTYPE; markup declarations are refused so that no entity is ever expanded."
  },
  "document/bug53475-password-is-pass.docx": {
   "outcome": "error:ENCRYPTED",
@@ -75,7 +73,7 @@
   "outcome": "error:UNSUPPORTED_FORMAT",
   "class": "finding",
   "id": "KOR-1",
-  "plan": "15b",
+  "plan": "17",
   "reason": "LibreOffice reads 22 words from it."
  },
  "document/crash-517626e815e0afa9decd0ebb6d1dee63fb9907dd.docx": {
@@ -87,27 +85,13 @@
   "outcome": "error:LIMIT_EXCEEDED",
   "class": "finding",
   "id": "KOR-2",
-  "plan": "15b",
+  "plan": "27",
   "reason": "LibreOffice reads 15000 words from it."
  },
  "document/truncated62886.docx": {
   "outcome": "error:CORRUPT",
   "class": "broken",
   "reason": "LibreOffice gives no text for it either (failed)."
- },
- "integration/stress005.docx": {
-  "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-3",
-  "plan": "15b",
-  "reason": "LibreOffice reads 1727 words from it."
- },
- "integration/stress009.docx": {
-  "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-4",
-  "plan": "15b",
-  "reason": "LibreOffice reads 208 words from it."
  },
  "integration/stress025.docx": {
   "outcome": "error:UNSUPPORTED_FORMAT",
@@ -152,27 +136,6 @@
   "outcome": "error:CORRUPT",
   "class": "broken",
   "reason": "LibreOffice gives no text for it either (failed)."
- },
- "slideshow/au.asn.aes.www_conferences_2011_presentations_Fri_20Room4Level4_20930_20Maloney.pptx": {
-  "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-5",
-  "plan": "15b",
-  "reason": "LibreOffice reads 2775 words from it."
- },
- "slideshow/bug62513.pptx": {
-  "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-6",
-  "plan": "15b",
-  "reason": "LibreOffice reads 590 words from it."
- },
- "slideshow/ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx": {
-  "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-7",
-  "plan": "15b",
-  "reason": "LibreOffice reads 1692 words from it."
  },
  "slideshow/clusterfuzz-testcase-minimized-POIFuzzer-5205835528404992.pptx": {
   "outcome": "error:CORRUPT",
@@ -226,17 +189,13 @@
  },
  "spreadsheet/54764-2.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-8",
-  "plan": "15b",
-  "reason": "LibreOffice reads 3 words from it."
+  "class": "broken",
+  "reason": "The part declares a DOCTYPE; markup declarations are refused so that no entity is ever expanded."
  },
  "spreadsheet/54764.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-9",
-  "plan": "15b",
-  "reason": "LibreOffice reads 3 words from it."
+  "class": "broken",
+  "reason": "The part declares a DOCTYPE; markup declarations are refused so that no entity is ever expanded."
  },
  "spreadsheet/58616.xlsx": {
   "outcome": "error:ENCRYPTED",
@@ -247,10 +206,8 @@
  },
  "spreadsheet/Simple.xlsb": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-11",
-  "plan": "15b",
-  "reason": "SheetJS reads 10 words from it."
+  "class": "broken",
+  "reason": "Written by a pre-release of Excel 2007 whose sheet records hold four bytes the format does not define."
  },
  "spreadsheet/clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx": {
   "outcome": "error:CORRUPT",
@@ -329,17 +286,13 @@
  },
  "spreadsheet/duplicate-filename-case-insensitive.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-10",
-  "plan": "15b",
-  "reason": "LibreOffice reads 2 words from it."
+  "class": "broken",
+  "reason": "The worksheet part that is read occurs twice in the archive; neither entry is chosen."
  },
  "spreadsheet/duplicate-filename.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-13",
-  "plan": "15b",
-  "reason": "SheetJS reads 1 word from it."
+  "class": "broken",
+  "reason": "The worksheet part that is read occurs twice in the archive; neither entry is chosen."
  },
  "spreadsheet/poc-xmlbomb-empty.xlsx": {
   "outcome": "error:CORRUPT",
@@ -363,9 +316,7 @@
  },
  "spreadsheet/sample-beta.xlsx": {
   "outcome": "error:CORRUPT",
-  "class": "finding",
-  "id": "KOR-12",
-  "plan": "15b",
-  "reason": "SheetJS reads 10 words from it."
+  "class": "broken",
+  "reason": "Written by a pre-release of Excel 2007 in a namespace the standard does not define."
  }
 }

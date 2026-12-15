@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.5.0
+
 ### Added
 
 - CI runs the built ES module in headless Chrome on the real-file fixtures.
