@@ -1126,27 +1126,48 @@ it('a row with no position adds no line to a flattened table, as in a table bloc
   expect([rowsOf(r, 0), rowsOf(r, 1)]).toEqual([[['a'], ['b']], [['a\nb']]])
 })
 it('compares a header table by the text of its block: it repeats a header paragraph with that text', () => {
-  const r = build(
-    (wb) => {
-      wb.beginStory('header')
-      wb.beginTable(2)
-      wb.beginRow()
-      cell(wb, '')
-      cell(wb, ' ')
-      wb.endRow()
-      wb.beginRow()
-      cell(wb, 'a')
-      cell(wb, 'b', 'c')
-      wb.endRow()
-      wb.endTable()
-      wb.endStory()
-      wb.beginStory('header')
-      wb.paragraph('a | b c', P)
-      wb.endStory()
-    },
-    { tableText: 'pipe' },
+  // One column: the text of the table is the same in every table text format.
+  const r = build((wb) => {
+    wb.beginStory('header')
+    wb.beginTable(1)
+    wb.beginRow()
+    cell(wb, ' ')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'a')
+    wb.endRow()
+    wb.beginRow()
+    cell(wb, 'b', 'c')
+    wb.endRow()
+    wb.endTable()
+    wb.endStory()
+    wb.beginStory('header')
+    wb.paragraph('a\nb c', P)
+    wb.endStory()
+  })
+  expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([['table', 'a\nb c']])
+})
+it('which header stories repeat does not depend on tableText: a table is compared by its text in the default format', () => {
+  const kinds = (['tab', 'pipe', 'csv'] as const).map((tableText) =>
+    build(
+      (wb) => {
+        wb.beginStory('header')
+        wb.paragraph('a | b', P)
+        wb.endStory()
+        wb.beginStory('header')
+        wb.beginTable(2)
+        wb.beginRow()
+        cell(wb, 'a')
+        cell(wb, 'b')
+        wb.endRow()
+        wb.endTable()
+        wb.endStory()
+      },
+      { tableText },
+    ).blocks.map((b) => b.kind),
   )
-  expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([['table', 'a | b c']])
+  expect(kinds[1]).toEqual(kinds[0])
+  expect(kinds[2]).toEqual(kinds[0])
 })
 it('costs a paragraph a text box holds at the story level its length plus the block separator', () => {
   const r = build(

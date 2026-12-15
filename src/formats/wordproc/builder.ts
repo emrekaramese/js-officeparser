@@ -1,3 +1,4 @@
+import { DEFAULT_TABLE_TEXT } from '../../api/options'
 import type { Source } from '../../api/types'
 import {
   type BuilderMark,
@@ -184,7 +185,10 @@ type Frame = Flow | Table
 
 /** What a header or footer story needs to be compared with the earlier ones of its part (see endStory). */
 interface Repeats {
-  /** The normalized texts of the blocks the story added, in order. */
+  /**
+   * The normalized texts of the blocks the story added, in order; a table's in the default table text format, whatever
+   * the tableText option, so that which stories repeat, and so which blocks stay, does not depend on it.
+   */
   readonly texts: string[]
   /** The texts of the earlier stories of the same part that were kept. */
   readonly seen: Set<string>
@@ -468,9 +472,9 @@ export class WordprocBuilder {
     const path = part === 'body' ? this.#headings.map((h) => h.text) : []
     const result = this.#out.addTable({ rows, path, source: { format: 'docx', part } })
     if (result === 'stopped') throw new StopReading()
-    // All of `rows` were added: their table text is the block's.
+    // All of `rows` were added: their table text is the block's in the default format (see Repeats).
     if (result === 'added')
-      repeats?.texts.push(tableText(rows.map((row) => rowLine(row, undefined, this.#out.tableText))))
+      repeats?.texts.push(tableText(rows.map((row) => rowLine(row, undefined, DEFAULT_TABLE_TEXT))))
   }
 
   beginTextBox(): void {
