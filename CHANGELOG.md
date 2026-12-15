@@ -116,6 +116,9 @@
   part with a main content type; the order of `[Content_Types].xml` and the standard paths decide only without it.
   `detectFormat` reads `_rels/.rels` too. A package that holds the main parts of two formats is read as an office
   program opens it.
+- DOCX: a first-page header or footer is read only where a section shows it (`w:titlePg`), and an even-page one only
+  when the document turns even and odd headers on (`w:evenAndOddHeaders` in its settings part). They were always read,
+  which put text Word never shows into the output.
 
 ## 2.4.1
 

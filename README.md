@@ -975,8 +975,6 @@ In this release:
 - **Equations in Word files.** Hidden formatting on the runs inside an equation is ignored, so that text is extracted
   even when hidden. A text box inside an equation is not read, and neither is text in ordinary Word runs placed directly
   inside an equation, outside its math runs.
-- **Headers and footers in Word files.** First-page and even-page headers and footers are extracted even in documents
-  where Word would not show them (`w:titlePg`, `w:evenAndOddHeaders`).
 - **Formulas are not evaluated.** An Excel cell with a formula gives the result saved with it. A formula saved without
   its result leaves the cell empty and gives a `FORMULA_RESULT_MISSING` warning. Files written by libraries such as
   openpyxl or ExcelJS often save formulas without their results.

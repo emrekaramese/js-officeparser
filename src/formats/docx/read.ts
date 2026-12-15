@@ -11,6 +11,7 @@ import { type StoryPart, WordprocBuilder } from '../wordproc/builder'
 import { readChunks } from './altchunk'
 import { readDiagrams } from './diagrams'
 import { Numbering, readNumbering } from './numbering'
+import { NO_SETTINGS, readSettings } from './settings'
 import { NO_SECTION_KIND, type SectionRef, type StoryEnv, StoryReader, TYPE_ORDER } from './story'
 import { readStyles, StyleSheet } from './styles'
 
@@ -45,7 +46,9 @@ interface Reading {
  * - with include.footnotes, the target of each internal `footnotes` relationship of the main part, then of each
  *   `endnotes` one, in relationship order (`footnote`, `endnote`);
  * - with include.comments, of each `comments` one (`comment`);
- * - with include.headersFooters, the headers, then the footers, the body's sections name (see readSectionParts).
+ * - with include.headersFooters, the headers, then the footers, the body's sections name and Word shows (see
+ *   readSectionParts); the settings part (`settings`) is read for that only when a section names an even one that
+ *   exists.
  * The main part's other relationships are not followed: the glossary document of a template (its building blocks and
  * AutoText) is never read. A part that is not read is not counted either (its hidden text included). Once the output
  * has stopped no more parts are read (spec §9).
@@ -80,9 +83,21 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
   }
   if (include.comments) await readNotes(doc, rels, 'comments', 'comment')
   if (include.headersFooters) {
-    await readSectionParts(doc, mainPart, rels, body.sections, 'header')
-    await readSectionParts(doc, mainPart, rels, body.sections, 'footer')
+    // The settings part is read only when a section names an even header or footer that exists.
+    const even = body.sections.some((ref) => ref.type === 'even' && sectionKind(rels, ref.relId) === ref.kind)
+    const settings = even ? await sidePart(pkg, rels, out, 'settings', NO_SETTINGS, readSettings) : NO_SETTINGS
+    const shown: Shown = { first: body.shownFirst, even: settings.evenAndOddHeaders }
+    await readSectionParts(doc, mainPart, rels, body.sections, 'header', shown)
+    await readSectionParts(doc, mainPart, rels, body.sections, 'footer', shown)
   }
+}
+
+/** Which `first` and `even` header and footer references the pages of the body show (see readSectionParts). */
+interface Shown {
+  /** StoryReader.shownFirst of the body: `${kind} ${relId}`. */
+  readonly first: ReadonlySet<string>
+  /** The document's settings turn even and odd headers on (Settings.evenAndOddHeaders). */
+  readonly even: boolean
 }
 
 /**
@@ -142,7 +157,10 @@ async function readNotes(
  * twice. Each is looked up in `rels`, the main part's relationships (see sectionKind): one that names none of `kind`,
  * and one without an `r:id`, is skipped with a PART_SKIPPED warning on the main part's rels part (one per part, see
  * ResultBuilder.skipPart, so a rels part that could not be read warns once; StoryReader holds only the first such
- * reference of each kind in this order, the one that warns). The target of any other is read as a story of `kind`
+ * reference of each kind in this order, the one that warns). Of the others, those Word shows on no page are not read
+ * (DOCX-9): a `first` one that `shown.first` lacks (no section that has it in force turns w:titlePg on), and every
+ * `even` one unless `shown.even` (the settings turn w:evenAndOddHeaders on). A part not read for this is not claimed,
+ * so a `default` reference naming it reads it all the same. The target of any other is read as a story of `kind`
  * whose root element is `w:hdr` (`w:ftr`), see readStoryPart.
  */
 async function readSectionParts(
@@ -151,6 +169,7 @@ async function readSectionParts(
   rels: Rels,
   sections: readonly SectionRef[],
   kind: 'header' | 'footer',
+  shown: Shown,
 ): Promise<void> {
   const refs = sections
     .filter((ref) => ref.kind === kind)
@@ -171,6 +190,8 @@ async function readSectionParts(
       doc.out.skipPart(relsPart, reason)
       continue
     }
+    if (ref.type === 'first' && !shown.first.has(`${kind} ${ref.relId}`)) continue
+    if (ref.type === 'even' && !shown.even) continue
     await readStoryPart(doc, rels.targetAt(rels.indexOf(ref.relId)), kind, root)
   }
 }
@@ -207,10 +228,10 @@ async function readStoryPart(doc: Reading, part: string, story: StoryPart, root:
 }
 
 /**
- * What `read` gives of the target of the main part's first internal relationship of kind `kind` (`styles` or
- * `numbering`; DOCX-39): `empty` when there is none, or when the part cannot be read or its root element is not the
- * one `read` reads (readSecondary: PART_SKIPPED). Its other errors (a style chain longer than maxXmlDepth, say) pass
- * through.
+ * What `read` gives of the target of the main part's first internal relationship of kind `kind` (`styles`,
+ * `numbering` or `settings`; DOCX-39): `empty` when there is none, or when the part cannot be read or its root element
+ * is not the one `read` reads (readSecondary: PART_SKIPPED). Its other errors (a style chain longer than maxXmlDepth,
+ * say) pass through.
  */
 async function sidePart<T>(
   pkg: OpcPackage,

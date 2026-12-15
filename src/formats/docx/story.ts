@@ -103,6 +103,9 @@ const REFERENCE_TYPES: ReadonlyMap<string, SectionRef['type']> = new Map([
 /** The `w:type`s of header and footer references, in the order they are read within a section (DOCX-17). */
 export const TYPE_ORDER: Readonly<Record<SectionRef['type'], number>> = { first: 0, default: 1, even: 2 }
 
+/** The kinds of the parts a section's references name. */
+const SECTION_KINDS: readonly SectionRef['kind'][] = ['header', 'footer']
+
 /** The `w` elements a reader that drains skips in an anchor it still reads (see StoryReader, Draining). */
 const DRAIN_SKIPPED: ReadonlySet<string> = new Set(['p', 'tbl', 'txbxContent', 'altChunk'])
 
@@ -436,7 +439,9 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   of another kind), only the first in reading order of each kind is kept, in its place: the one warning the main
  *   part's relationships part gets names it (ResultBuilder.skipPart keeps the first reason), and the others would
  *   add nothing. So what is held is bounded by the main part's header and footer relationships, not by how many
- *   references are written, nor how often.
+ *   references are written, nor how often. The first-page references a page shows are collected too (shownFirst): a
+ *   section's w:titlePg (the first, on by isOn) shows the first reference in force for it, its own or the nearest
+ *   earlier section's.
  * - Each `w:p` is a paragraph, written when it ends (`sink.paragraph`): a heading when `env.styles.headingLevel`
  *   gives its `w:pStyle` and `w:outlineLvl` a level (of each, the first one in the paragraph's own `w:pPr` that has
  *   a valid value); else a list item when `env.numbering.listKind` gives it a kind (see #listKind: the first
@@ -653,6 +658,14 @@ export class StoryReader implements XmlHandler {
   readonly #nowhere: { header?: SectionRef; footer?: SectionRef } = {}
   /** The number of `w:sectPr` of the body begun so far: the open one is the last of them. */
   #sectionCount = 0
+  /** The first `w:titlePg` of the open section (isOn); undefined when it has none so far. */
+  #titlePg: boolean | undefined
+  /** The open section's own `first` references, the first of each kind (their `r:id`). */
+  #ownFirst: { header?: string; footer?: string } = {}
+  /** The `first` reference of each kind in force after the sections ended so far: its own or an earlier one's. */
+  readonly #first: { header?: string; footer?: string } = {}
+  /** The `first` references a page shows (see shownFirst). */
+  readonly #shownFirst = new Set<string>()
 
   constructor(sink: WordprocSink, env: StoryEnv) {
     this.#sink = sink
@@ -669,6 +682,14 @@ export class StoryReader implements XmlHandler {
    */
   get sections(): readonly SectionRef[] {
     return this.#sections
+  }
+
+  /**
+   * The `first` header and footer references a page of the body shows, as `${kind} ${relId}`: those in force (its own,
+   * else the nearest earlier section's) in a section whose `w:titlePg` is on, and that name a part of their kind.
+   */
+  get shownFirst(): ReadonlySet<string> {
+    return this.#shownFirst
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -839,11 +860,13 @@ export class StoryReader implements XmlHandler {
     }
     if (this.#propDepth !== 0) {
       if (depth === this.#propDepth) {
+        if (this.#properties === 'section') this.#endSection()
         this.#propDepth = 0
         this.#properties = undefined
         this.#inner = undefined
         this.#form = undefined
-      } else if (this.#properties === 'field' && depth === this.#propDepth + 2) this.#endFormChoice()
+      } else if (this.#inner === 'section' && depth === this.#propDepth + 1) this.#endSection()
+      else if (this.#properties === 'field' && depth === this.#propDepth + 2) this.#endFormChoice()
       return
     }
     const table = this.#tables.at(-1)
@@ -1472,10 +1495,16 @@ export class StoryReader implements XmlHandler {
    */
   #reference(name: XmlName, attrs: XmlAttrs): void {
     if (name.ns !== NS.w) return
+    if (name.local === 'titlePg') {
+      this.#titlePg ??= isOn(attrs.get('val', NS.w))
+      return
+    }
     const kind = name.local === 'headerReference' ? 'header' : name.local === 'footerReference' ? 'footer' : undefined
     if (kind === undefined) return
     const type = REFERENCE_TYPES.get(attrs.get('type', NS.w) ?? 'default') ?? 'default'
     const id = attrs.get('id', NS.r) ?? ''
+    // A section's own first reference replaces the one in force, whether it names a part or not (see #endSection).
+    if (type === 'first') this.#ownFirst[kind] ??= detach(id)
     const section = this.#sectionCount - 1
     if (this.#env.sectionKind(id) !== kind) {
       // Sections only grow, so one held from an earlier section comes first; within a section, by type, then the first.
@@ -1495,6 +1524,23 @@ export class StoryReader implements XmlHandler {
     if (this.#references.has(key)) return
     this.#references.add(key)
     this.#sections.push({ kind, type, relId, section })
+  }
+
+  /**
+   * The end of the open `w:sectPr` of the body (DOCX-9): its own `first` references come in force, and when its
+   * `w:titlePg` is on, the one in force of each kind is shown if it names a part of its kind (ECMA-376 Part 1 §17.10.5,
+   * §17.10.6). What #shownFirst holds is bounded by the main part's header and footer relationships.
+   */
+  #endSection(): void {
+    for (const kind of SECTION_KINDS) {
+      const own = this.#ownFirst[kind]
+      if (own !== undefined) this.#first[kind] = own
+      const id = this.#first[kind]
+      if (this.#titlePg === true && id !== undefined && this.#env.sectionKind(id) === kind)
+        this.#shownFirst.add(`${kind} ${id}`)
+    }
+    this.#titlePg = undefined
+    this.#ownFirst = {}
   }
 
   /** A child of the innermost open run's own `w:rPr`. */

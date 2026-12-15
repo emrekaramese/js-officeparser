@@ -171,11 +171,20 @@ describe('many references to one relationship: its target is resolved twice at m
   ] as const)(`DOCX: ${N} sections that name one %s by each of its three types`, async (kind, root) => {
     const target = dotted(`${kind}1.xml`)
     const refs = ['default', 'first', 'even'].map((type) => `<w:${kind}Reference w:type="${type}" r:id="rIdX"/>`)
+    // w:titlePg and w:evenAndOddHeaders: Word shows each of the three types, so each is read (DOCX-9).
     const r = await read(
       buildDocx({
-        body: Array.from({ length: N }, (_, i) => w.p(w.r(`b${i}`), `<w:sectPr>${refs.join('')}</w:sectPr>`)).join(''),
-        rels: [{ id: 'rIdX', type: DOCX_REL[kind], target }],
-        parts: { [`word/${kind}1.xml`]: storyXml(root, 'Tekrar') },
+        body: Array.from({ length: N }, (_, i) =>
+          w.p(w.r(`b${i}`), `<w:sectPr>${refs.join('')}<w:titlePg/></w:sectPr>`),
+        ).join(''),
+        rels: [
+          { id: 'rIdX', type: DOCX_REL[kind], target },
+          { id: 'rIdSettings', type: `${R}/settings`, target: 'settings.xml' },
+        ],
+        parts: {
+          [`word/${kind}1.xml`]: storyXml(root, 'Tekrar'),
+          'word/settings.xml': `<w:settings xmlns:w="${WML}"><w:evenAndOddHeaders/></w:settings>`,
+        },
       }),
     )
     expect([r.status, r.warnings]).toEqual(['ok', []])

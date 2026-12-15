@@ -35,6 +35,14 @@ const NS_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/m
 const SETTINGS_REL = DOCX_REL.styles.replace(/styles$/, 'settings')
 /** A hidden paragraph mark: the paragraph joins the next one. */
 const HIDDEN_MARK = '<w:rPr><w:vanish/></w:rPr>'
+/** The parts of a settings part with `inner`, related as Word relates it. */
+const settings = (inner: string): Pick<DocxSpec, 'rels' | 'parts' | 'overrides'> => ({
+  rels: [{ id: 'rIdSettings', type: SETTINGS_REL, target: 'settings.xml' }],
+  parts: { 'word/settings.xml': `<w:settings ${NS_W}>${inner}</w:settings>` },
+  overrides: { 'word/settings.xml': 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml' },
+})
+const EVEN_ON = settings('<w:zoom w:percent="100"/><w:evenAndOddHeaders/>')
+const TITLE = '<w:titlePg/>'
 
 it('adds the other stories after the body in a fixed order (DOCX-16, DOCX-35)', async () => {
   expect(parts(await read(FULL, { include: { comments: true } }))).toEqual([
@@ -98,15 +106,19 @@ it('reads headers and footers by section, first → default → even, each part 
         ref('header', 'even', 'rIdHE') +
           ref('header', 'default', 'rIdHD') +
           ref('header', 'first', 'rIdHF') +
-          ref('footer', 'default', 'rIdFD'),
+          ref('footer', 'default', 'rIdFD') +
+          TITLE,
       ),
     ) +
     w.para('Bölüm 2') +
-    sect(ref('header', 'default', 'rIdHD') + ref('header', 'first', 'rIdH2') + ref('footer', 'default', 'rIdF2'))
+    sect(
+      ref('header', 'default', 'rIdHD') + ref('header', 'first', 'rIdH2') + ref('footer', 'default', 'rIdF2') + TITLE,
+    )
   const r = await read({
     body,
     headers: { rIdHE: w.para('Çift'), rIdHD: w.para('Varsayılan'), rIdHF: w.para('İlk'), rIdH2: w.para('Varsayılan') },
     footers: { rIdFD: w.para('Sayfa'), rIdF2: w.para('Varsayılan') },
+    ...EVEN_ON,
   })
   expect(parts(r)).toEqual([
     'body:Bölüm 1',
@@ -122,7 +134,7 @@ it('a header reference without w:type, or with an unknown one, counts as default
   const body =
     w.para('x') +
     sect(
-      '<w:headerReference r:id="rIdA"/><w:headerReference w:type="first" r:id="rIdB"/><w:headerReference w:type="tuhaf" r:id="rIdC"/>',
+      '<w:headerReference r:id="rIdA"/><w:headerReference w:type="first" r:id="rIdB"/><w:headerReference w:type="tuhaf" r:id="rIdC"/><w:titlePg/>',
     )
   const r = await read({ body, headers: { rIdA: w.para('Türsüz'), rIdB: w.para('İlk'), rIdC: w.para('Bilinmeyen') } })
   expect(parts(r)).toEqual(['body:x', 'header:İlk', 'header:Türsüz', 'header:Bilinmeyen'])
@@ -154,7 +166,7 @@ it('skips a header it cannot find or read; the rest is read (DOCX-39)', async ()
     sect(
       ref('header', 'default', 'rIdYok') +
         ref('header', 'first', 'rIdDis') +
-        ref('header', 'even', 'rIdBozuk') +
+        ref('header', 'default', 'rIdBozuk') +
         ref('footer', 'default', 'rIdF'),
     )
   const r = await readDocument({
@@ -244,9 +256,9 @@ describe('side parts that break and fields left open', () => {
       body:
         w.para('x') +
         sect(
-          ref('header', 'first', 'rIdT') +
+          ref('header', 'default', 'rIdT') +
             ref('header', 'default', 'rIdK') +
-            ref('header', 'even', 'rIdA') +
+            ref('header', 'default', 'rIdA') +
             ref('footer', 'default', 'rIdF'),
         ),
       footnotes: note('1', 'Dipnot'),
@@ -308,17 +320,60 @@ describe('relationships and parts', () => {
     expect(parts(r)).toEqual(['body:x', 'footnote:Bir', 'footnote:İki'])
     expect(r.warnings).toEqual([])
   })
-  it('w:titlePg and w:evenAndOddHeaders do not change what is read', async () => {
-    const r = await read({
+  it('reads a first-page header only where w:titlePg shows it, and an even one only with w:evenAndOddHeaders (DOCX-9)', async () => {
+    const headers = { rIdE: w.para('Çift'), rIdF: w.para('İlk'), rIdD: w.para('Varsayılan') }
+    const refs = ref('header', 'even', 'rIdE') + ref('header', 'first', 'rIdF') + ref('header', 'default', 'rIdD')
+    const doc = (sectPr: string, more: Partial<DocxSpec> = {}) =>
+      read({ body: w.para('x') + sect(sectPr), headers, ...more })
+    expect(parts(await doc(refs))).toEqual(['body:x', 'header:Varsayılan'])
+    expect(parts(await doc(refs + TITLE))).toEqual(['body:x', 'header:İlk', 'header:Varsayılan'])
+    expect(parts(await doc(`${refs}<w:titlePg w:val="0"/>${TITLE}`))).toEqual(['body:x', 'header:Varsayılan'])
+    expect(parts(await doc(refs, EVEN_ON))).toEqual(['body:x', 'header:Varsayılan', 'header:Çift'])
+    expect(parts(await doc(refs, settings('<w:evenAndOddHeaders w:val="false"/>')))).toEqual([
+      'body:x',
+      'header:Varsayılan',
+    ])
+    expect(parts(await doc(refs + TITLE, EVEN_ON))).toEqual([
+      'body:x',
+      'header:İlk',
+      'header:Varsayılan',
+      'header:Çift',
+    ])
+    // The warnings of a reference that leads nowhere do not depend on the setting.
+    const dangling = await doc(ref('header', 'first', 'rIdYok'))
+    expect([parts(dangling), dangling.warnings.map((x) => x.code)]).toEqual([['body:x'], ['PART_SKIPPED']])
+  })
+  it('a section inherits the first-page header of an earlier section', async () => {
+    // Review Focus 2: Word writes the reference once; a later section with w:titlePg shows it.
+    const body =
+      w.p(w.r('Bölüm 1'), sect(ref('header', 'first', 'rIdF') + ref('header', 'default', 'rIdD'))) +
+      w.p(w.r('Bölüm 2'), sect(TITLE)) +
+      w.para('Bölüm 3') +
+      sect('')
+    const r = await read({ body, headers: { rIdF: w.para('İlk'), rIdD: w.para('Varsayılan') } })
+    expect(parts(r)).toEqual(['body:Bölüm 1', 'body:Bölüm 2', 'body:Bölüm 3', 'header:İlk', 'header:Varsayılan'])
+    // A section's own first reference replaces the inherited one: the earlier one is shown nowhere.
+    const replaced = await read({
       body:
-        w.para('x') + sect(`${ref('header', 'even', 'rIdE')}${ref('header', 'first', 'rIdF')}<w:titlePg w:val="0"/>`),
-      headers: { rIdE: w.para('Çift'), rIdF: w.para('İlk') },
-      // Related as Word relates it, so a reader that honoured the setting would find it.
-      rels: [{ id: 'rIdSettings', type: SETTINGS_REL, target: 'settings.xml' }],
-      parts: { 'word/settings.xml': `<w:settings ${NS_W}><w:evenAndOddHeaders w:val="false"/></w:settings>` },
-      overrides: { 'word/settings.xml': 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml' },
+        w.p(w.r('Bölüm 1'), sect(ref('header', 'first', 'rIdF') + ref('header', 'default', 'rIdD'))) +
+        w.para('Bölüm 2') +
+        sect(ref('header', 'first', 'rIdG') + TITLE),
+      headers: { rIdF: w.para('Eski ilk'), rIdD: w.para('Varsayılan'), rIdG: w.para('Yeni ilk') },
     })
-    expect(parts(r)).toEqual(['body:x', 'header:İlk', 'header:Çift'])
+    expect(parts(replaced)).toEqual(['body:Bölüm 1', 'body:Bölüm 2', 'header:Varsayılan', 'header:Yeni ilk'])
+  })
+  it('a settings part that cannot be read is skipped with a warning, and the even headers are not read', async () => {
+    const r = await read({
+      body: w.para('x') + sect(ref('header', 'even', 'rIdE')),
+      headers: { rIdE: w.para('Çift') },
+      ...settings(''),
+      parts: { 'word/settings.xml': `<w:settings ${NS_W}><w:zoom>` },
+    })
+    expect([parts(r), r.status, r.warnings.map((x) => [x.code, x.part])]).toEqual([
+      ['body:x'],
+      'partial',
+      [['PART_SKIPPED', 'word/settings.xml']],
+    ])
   })
   it('a header or footer reference without a relationship id is skipped on the main part’s relationships', async () => {
     const r = await read({
@@ -338,7 +393,7 @@ describe('relationships and parts', () => {
   })
   it('the relationship id "" names no header, even when a header relationship has it', async () => {
     const r = await read({
-      body: w.para('x') + sect(ref('header', 'default', '') + ref('header', 'first', 'rIdH')),
+      body: w.para('x') + sect(ref('header', 'default', '') + ref('header', 'first', 'rIdH') + TITLE),
       headers: { '': w.para('Boş'), rIdH: w.para('Üst') },
     })
     expect(parts(r)).toEqual(['body:x', 'header:Üst'])
@@ -371,7 +426,7 @@ describe('relationships and parts', () => {
       // The body knows no rIdD: the header's relationship is the header's.
       body:
         w.p(w.r('Gövde') + frame(SMARTART_REL_ID.dm) + frame('rIdD')) +
-        sect(ref('header', 'default', 'rIdH1') + ref('header', 'first', 'rIdH2')),
+        sect(ref('header', 'default', 'rIdH1') + ref('header', 'first', 'rIdH2') + TITLE),
       smartArt: { data: [{ type: 'doc' }, { text: 'Gövde şeması' }], cxn: [{ src: 0, dest: 1 }] },
       headers: { rIdH1: w.p(w.r('Üst') + frame('rIdD')), rIdH2: w.p(w.r('İlk') + frame('rIdS')) },
       parts: {
