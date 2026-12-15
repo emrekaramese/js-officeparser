@@ -2,8 +2,8 @@ import { DocError } from '../api/errors'
 import type { Limits } from '../api/types'
 
 /**
- * Counts the decompressed bytes of one extraction against `maxEntryBytes` (one part) and `maxTotalBytes` (all
- * parts together). `maxTotalBytes` is also the bound on the work done (spec §5.2).
+ * Counts the decompressed bytes of one extraction against `maxEntryBytes` (one part) and `maxTotalBytes` (all parts
+ * together). The work done grows with the bytes charged.
  */
 export class ByteBudget {
   readonly #maxEntryBytes: number

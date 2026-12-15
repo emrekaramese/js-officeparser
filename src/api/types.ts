@@ -346,11 +346,10 @@ export interface Limits {
   /** Default 128 MiB: the decompressed size of a single part. */
   maxEntryBytes: number
   /**
-   * Default 256 MiB: the decompressed total of all parts read; also bounds the work done. The one exception is a PPTX
-   * file whose slide list has more than 1,024 entries or 65,536 characters of relationship ids, or an XLSX file whose
-   * sheet list has more than 1,024 sheets or 65,536 characters of sheet names and relationship ids: its presentation or
-   * workbook part is decompressed and parsed a second time but counted once, so the work can exceed this limit by that
-   * one part.
+   * Default 256 MiB: the decompressed total of all parts read; the time an extraction takes grows with it. A PPTX file
+   * whose slide list has more than 1,024 entries or 65,536 characters of relationship ids, or an XLSX file whose sheet
+   * list has more than 1,024 sheets or 65,536 characters of sheet names and relationship ids, has its presentation or
+   * workbook part decompressed and parsed a second time but counted once.
    */
   maxTotalBytes: number
   /** Default 20 000 000. */

@@ -518,7 +518,7 @@ a limit off.
 | `maxInputBytes`: the size of the input                                                                                                                                                     | security | 100 MiB          | 16 MiB        |
 | `maxEntries`: entries in the ZIP archive, and in the Word documents embedded in a DOCX file                                                                                                | security | 10 000           | 10 000        |
 | `maxEntryBytes`: the decompressed size of one part                                                                                                                                         | security | 128 MiB          | 16 MiB        |
-| `maxTotalBytes`: the decompressed size of all parts read; also bounds the work                                                                                                             | security | 256 MiB          | 64 MiB        |
+| `maxTotalBytes`: the decompressed size of all parts read                                                                                                                                   | security | 256 MiB          | 64 MiB        |
 | `maxXmlDepth`: XML nesting depth; in a DOCX file also style chains, numbering style links and field nesting                                                                                | security | 512              | 512           |
 | `maxHeldBytes`: what the reader holds in memory besides the output while it reads, as it estimates it: shared strings, cell formats, Word styles and numbering, SmartArt data, one XML tag | security | 64 MiB           | 8 MiB         |
 | `maxOutputChars`: characters of `text`                                                                                                                                                     | output   | 20 000 000       | 2 000 000     |
@@ -526,11 +526,15 @@ a limit off.
 | `maxCells`: table cells in the output (rows × columns)                                                                                                                                     | output   | 5 000 000        | 500 000       |
 | `maxRows`: table rows in the output, all tables together                                                                                                                                   | output   | 2 000 000        | 200 000       |
 
-- **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
-  `maxTotalBytes` also bounds the work done, with one exception: a PPTX file whose slide list has more than 1,024
-  entries or 65,536 characters of relationship ids, or an XLSX file whose sheet list has more than 1,024 sheets or
-  65,536 characters of sheet names and relationship ids, has its presentation or workbook part decompressed and parsed
-  a second time but counted once, so the work can exceed the limit by that one part.
+- **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit. A
+  PPTX file whose slide list has more than 1,024 entries or 65,536 characters of relationship ids, or an XLSX file whose
+  sheet list has more than 1,024 sheets or 65,536 characters of sheet names and relationship ids, has its presentation
+  or workbook part decompressed and parsed a second time but counted once.
+- **Work and memory.** The time an extraction takes grows with the bytes it decompresses, which `maxTotalBytes` bounds;
+  what it holds in memory is bounded by `maxHeldBytes` and by the output limits. The repository's adversarial inputs
+  (`test/budget`) are measured for every release, on Node.js 24: none takes more than 130 ms for a decompressed MiB;
+  with `DEFAULT_LIMITS` none holds more than 310 MiB of live memory and each finishes in a process with a 512 MB heap;
+  with `EDGE_LIMITS` none holds more than 40 MiB and each finishes in a 128 MB heap.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
   `status: 'partial'` and an `OUTPUT_TRUNCATED` warning. The cut is made between blocks, and inside a table between
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
@@ -566,8 +570,11 @@ const result = await extract(file, { limits: EDGE_LIMITS, signal: AbortSignal.ti
 ```
 
 - **Timeouts.** An aborted `signal` makes `extract` reject with `signal.reason` (a `TimeoutError` for
-  `AbortSignal.timeout`). With a signal, the library checks it between chunks of work and gives the event loop a turn
-  about every 50 ms, so the timer can fire during a long extraction.
+  `AbortSignal.timeout`). With or without a signal, the library gives the event loop a turn after every 50 ms of parsing
+  and checks the signal then, so a timer can fire during a long extraction. Three steps cannot be interrupted and are
+  bounded by the limits instead: reading one XML tag (`maxHeldBytes`), building one table of a DOCX or PPTX file
+  (`maxCells`) and joining the final text (`maxOutputChars`). On the adversarial inputs the longest gap is 60 ms with
+  `EDGE_LIMITS` and 90 ms with `DEFAULT_LIMITS`.
 - **Cloudflare Workers.** `performance.now()` does not advance during CPU-only work there, so the library also gives the
   event loop a turn after every 1,024 steps of work while the clock stands still. Whether an `AbortSignal.timeout` then
   fires in the middle of a parse on Workers is not tested; the platform's CPU time limit and the byte and output limits
