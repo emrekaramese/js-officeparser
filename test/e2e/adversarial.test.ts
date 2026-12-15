@@ -89,9 +89,11 @@ it('__proto__ and constructor as entry names, relationship ids and part names ne
 
 it('names from the archive reach a message cut and without control characters', async () => {
   const name = 'a\n[CRITICAL] fake line\u001b[2J.xml'
+  // Two entries at one offset: a structural error that names them as the archive is read (a name that two entries
+  // share fails only when it is looked up).
   const twice = rawZip([
     { name, data: enc('<a/>') },
-    { name, data: enc('<a/>') },
+    { name, data: enc('<a/>'), cdOffset: 0 },
   ])
   const message = asFailure(await extract(twice)).error.message
   expect(message).toContain('[CRITICAL] fake line')

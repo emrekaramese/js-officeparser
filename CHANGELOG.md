@@ -61,6 +61,8 @@
   at any path.
 - A ZIP file with bytes after its end (a line end, padding) is read; it was rejected as corrupt. Data in front of the
   archive is still rejected.
+- A ZIP file in which two entries share a name (ignoring case) is read as long as no part that is read has that name;
+  it was rejected as corrupt whatever the entries were. A part with two entries still fails the document.
 
 ### Output changes
 

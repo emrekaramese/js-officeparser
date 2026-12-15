@@ -66,15 +66,24 @@ it('finds the end record behind a comment of the maximum length', async () => {
   view(b).setUint32(b.length - 100, 0x06054b50, true)
   expect((await s(b)).entries.map((e) => e.name)).toEqual(['a.xml'])
 })
-it('rejects duplicate names ignoring case', async () => {
-  await expect(
-    s(
-      rawZip([
-        { name: 'a.xml', data: new Uint8Array(1) },
-        { name: 'A.XML', data: new Uint8Array(1) },
-      ]),
-    ),
-  ).rejects.toMatchObject({ code: 'CORRUPT' })
+it('keeps entries that share a name ignoring case, and fails only when that name is looked up (CEK-11)', async () => {
+  const z = await s(
+    rawZip([
+      { name: 'a.xml', data: new Uint8Array(1) },
+      { name: 'A.XML', data: new Uint8Array(1) },
+      { name: 'b.xml', data: new Uint8Array(1) },
+    ]),
+  )
+  expect(z.entries.map((e) => e.name)).toEqual(['a.xml', 'A.XML', 'b.xml'])
+  expect([z.get('B.xml')?.name, z.get('c.xml')]).toEqual(['b.xml', undefined])
+  for (const name of ['a.xml', 'A.xml', '/a.XML'])
+    expect(() => z.get(name)).toThrow(
+      expect.objectContaining({
+        code: 'CORRUPT',
+        format: 'zip',
+        message: 'The entry name "a.xml" occurs more than once (ignoring case)',
+      }),
+    )
 })
 it('enforces maxEntries before parsing all records', async () => {
   const many = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`f${i}`, 'x']))
@@ -191,12 +200,11 @@ it('stores normalized entry names and compares them for duplicates', async () =>
   const z = await s(rawZip([{ name: '/ppt\\a.xml', data: new Uint8Array(1) }]))
   expect(z.entries.map((e) => e.name)).toEqual(['ppt/a.xml'])
   expect(z.get('/PPT\\A.xml')?.name).toBe('ppt/a.xml')
-  await expect(
-    s(
-      rawZip([
-        { name: 'a/b', data: new Uint8Array(1) },
-        { name: '\\A\\B', data: new Uint8Array(1) },
-      ]),
-    ),
-  ).rejects.toMatchObject({ code: 'CORRUPT', format: 'zip' })
+  const twice = await s(
+    rawZip([
+      { name: 'a/b', data: new Uint8Array(1) },
+      { name: '\\A\\B', data: new Uint8Array(1) },
+    ]),
+  )
+  expect(() => twice.get('a/b')).toThrow(expect.objectContaining({ code: 'CORRUPT', format: 'zip' }))
 })

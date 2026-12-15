@@ -24,7 +24,10 @@ export interface ZipArchive {
   readonly source: ByteSource
   /** In central directory order. */
   readonly entries: readonly ZipEntry[]
-  /** Looks an entry up by name, case-insensitively; the name is normalized first. */
+  /**
+   * Looks an entry up by name, case-insensitively; the name is normalized first. Throws DocError CORRUPT (format
+   * 'zip') when more than one entry has that name: a part that could be either of two entries is never read.
+   */
   get(name: string): ZipEntry | undefined
 }
 
@@ -60,9 +63,10 @@ export function decodeZipName(bytes: Uint8Array): string {
  * byte 0; bytes after its end of central directory record are ignored when the record is within the last 65,557 bytes
  * of the file; ZIP64 is supported, multi-disk archives are not.
  * Rejects with DocError LIMIT_EXCEEDED (`maxEntries`) when the archive declares more entries than allowed, and with
- * DocError CORRUPT for any structural problem: duplicate names (case-insensitive), entries whose local header and
- * data cannot fit before the next entry, or a central directory outside the file. Every DocError carries
- * `format: 'zip'`. Compression methods and flags are checked only when an entry is read.
+ * DocError CORRUPT for any structural problem: entries whose local header and data cannot fit before the next entry,
+ * or a central directory outside the file. Every DocError carries `format: 'zip'`. Compression methods and flags are
+ * checked only when an entry is read. Two entries may share a name (ignoring case); such a name is refused when it is
+ * looked up (see ZipArchive.get).
  */
 export async function readZip(source: ByteSource, ctx: Ctx): Promise<ZipArchive> {
   if (source.size < EOCD_SIZE) throw corrupt('The file is too small to be a ZIP archive')
@@ -83,16 +87,24 @@ export async function readZip(source: ByteSource, ctx: Ctx): Promise<ZipArchive>
 
   const records = parseCentralDirectory(await readAt(source, dir.offset, dir.size, 'The central directory'), dir.count)
   const entries = withDataLimits(records, dir.offset)
+  // The first entry of each name; the names more than one entry has (at most one per entry).
   const byName = new Map<string, ZipEntry>()
+  const ambiguous = new Set<string>()
   for (const entry of entries) {
     const key = entry.name.toLowerCase()
-    if (byName.has(key)) throw corrupt(`The entry name "${entry.name}" occurs more than once (ignoring case)`)
-    byName.set(key, entry)
+    if (byName.has(key)) ambiguous.add(key)
+    else byName.set(key, entry)
   }
   return {
     source,
     entries,
-    get: (name) => byName.get(normalizeZipName(name).toLowerCase()),
+    get: (name) => {
+      const key = normalizeZipName(name).toLowerCase()
+      const entry = byName.get(key)
+      if (entry !== undefined && ambiguous.has(key))
+        throw corrupt(`The entry name "${entry.name}" occurs more than once (ignoring case)`)
+      return entry
+    },
   }
 }
 
