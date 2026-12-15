@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
 import { DEFAULT_LIMITS, EDGE_LIMITS, SECURITY_LIMIT_KEYS } from '../../src/api/limits.ts'
+import { DEFAULT_TABLE_TEXT } from '../../src/api/options.ts'
 import { runCli } from '../../src/cli/run.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
@@ -127,6 +128,12 @@ it('docs/tables.md shows the same table in each table text format as extract wri
     const shown = codeBlock(tables.slice(tables.indexOf(`### ${tableText}\n`)), 'text')
     expect(shown, tableText).toBe(`${asSuccess(await extract(workbook, { tableText })).text}\n`)
   }
+})
+
+it('the options table of the README gives the default of tableText', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  const row = tableRows(readme.slice(readme.indexOf('### Options'))).find(([option]) => option === '`tableText`')
+  expect(row?.[1]).toBe(`\`'${DEFAULT_TABLE_TEXT}'\``)
 })
 
 it('gives the synopsis of --help, with a row for each of its options', async () => {

@@ -179,6 +179,7 @@ All options are optional.
 | `include.footnotes`, `include.comments` | `true`, `false`  | DOCX footnotes and endnotes; DOCX comments.                                                                      |
 | `limits`                                | `DEFAULT_LIMITS` | Overrides for some of the limits; see [Limits and untrusted input](docs/limits.md).                              |
 | `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                           |
+| `tableText`                             | `'pipe'`         | `'tab'`, `'pipe'` or `'csv'`: how a table row is written in `text`; see [Tables in the text](docs/tables.md).    |
 | `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](docs/limits.md).                        |
 | `convert`                               | none             | A converter for DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files; see [Converters](docs/convert.md).             |
 | `convertFirst`                          | `false`          | Calls `convert` before the native reader; see [Converters](docs/convert.md).                                     |

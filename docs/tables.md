@@ -8,9 +8,11 @@ sets how a row becomes a line. `rows` are the same whatever it is.
 - `'tab'`: the cells are joined with a tab character. A cell's text never holds a tab or a line break, so nothing is
   escaped.
 - `'pipe'`: the cells are joined with a space, a vertical bar and a space. A vertical bar inside a cell is written with
-  a backslash before it.
+  a backslash before it, and nothing else is escaped: to split a line, split it at `' | '` and replace each `\|` with
+  `|`.
 - `'csv'`: the cells are joined with a comma. A cell that holds a comma or a double quote is put in double quotes, and
-  each double quote in it is doubled.
+  each double quote in it is doubled. The quoting only keeps the cells apart: a cell that starts with `=`, `+`, `-` or
+  `@` is written as it is, and a spreadsheet program that opens the text as a CSV file can take it for a formula.
 
 In every format a cell's line breaks become one space, an empty cell stays empty between its separators, and the empty
 cells at the end of a row are left out. The lines of one table can therefore have different numbers of cells; `rows` is
