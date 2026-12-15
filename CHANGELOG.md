@@ -17,6 +17,8 @@
 - While `performance.now()` stands still during CPU-only work, as in Cloudflare Workers, the library also gives the
   event loop a turn after every 1,024 steps of work.
 - `detectFormat` rejects with that message in such a runtime, instead of a `ReferenceError`.
+- `UNSUPPORTED_FORMAT` messages no longer name a release; the message for a PDF lists every format the entry point
+  reads natively ("DOCX, XLSX, PPTX and XLSB" at the root).
 
 ## 2.4.1
 

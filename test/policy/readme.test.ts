@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
 import { runCli } from '../../src/cli/run.ts'
-import { NATIVE_PLANNED, NATURAL_TARGET } from '../../src/core/run.ts'
+import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult, ExtractSuccess, TableBlock } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
 import { resolveLibreOfficeOptions } from '../../src/libreoffice/options.ts'
@@ -125,10 +125,6 @@ describe('README and types: XLSX in 2.2.0', () => {
     expect(formats).toMatch(/^\| XLSX +\| Supported: workbooks and templates \(xlsx, xlsm, xltx, xltm\) +\|$/m)
     expect(formats).toMatch(/^\| PPTX +\| Supported +\|$/m)
     expect(flat(section('Known limitations'))).not.toMatch(/\bXLSX\b[^.]*\bUNSUPPORTED_FORMAT\b/)
-    expect(flat(section('Versioning and changelog'))).toContain(
-      '- **Planned:** native reading of XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and ' +
-        'RTF (2.10.0).',
-    )
   })
 
   it('the convert hook takes all eight convertible formats, in the order of NATURAL_TARGET, wherever they are listed', () => {
@@ -392,15 +388,10 @@ it('the changelog lists the converter and the CLI flag for 2.3.0', () => {
 })
 
 describe('2.4.0: XLSB', () => {
-  it('the native/convert table matches NATIVE_PLANNED', () => {
+  it('the native/convert table lists XLSB as native at the root', () => {
     const section = README.split(/^### /m).find((s) => s.startsWith('Native reading and the convert hook')) ?? ''
     expect(section.replace(/ +/g, ' ')).toContain('| XLSB | native | `/xlsx`: through `options.convert` |')
-    for (const [f, v] of Object.entries(NATIVE_PLANNED)) {
-      const row = section
-        .split('\n')
-        .find((l) => l.startsWith('| ') && new RegExp(`\\b${f.toUpperCase()}\\b`).test(l.split('|')[1] ?? ''))
-      expect(row, f).toContain(`native reading planned for ${v}`)
-    }
+    expect(README).not.toMatch(/planned for \d|native reading (is )?planned|\*\*Planned:\*\*/i)
   })
   it('the changelog names the native XLSB reading', () => {
     const sections = CHANGELOG.split(/^## /m)

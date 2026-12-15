@@ -32,12 +32,12 @@ it('words UNSUPPORTED_FORMAT as the roadmap §5.2 says (a1, b, PDF, subpath)', a
   const deck = buildPptx({ slides: [{ shapes: shape.title('A') }] })
   const xls = cfb({ Workbook: xlsWb(false) })
   expect(await extract(xls)).toMatchObject({
-    ...unsupported(`${legacy} Native XLS support is planned for 2.5.0.`),
+    ...unsupported(legacy),
     format: 'xls',
   })
   expect(await extractXlsx(xls)).toMatchObject({ ...unsupported(legacy), format: 'xls' })
   expect(await extract(PDF)).toMatchObject(
-    unsupported('PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.'),
+    unsupported('PDF is not supported. js-officeparser reads DOCX, XLSX, PPTX and XLSB files.'),
   )
   expect(await extractXlsx(PDF)).toMatchObject(
     unsupported('PDF is not supported. js-officeparser/xlsx reads XLSX files.'),

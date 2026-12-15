@@ -269,7 +269,7 @@ it('a document error prints one error line and nothing on stdout', async () => {
   expect(await runCli(['a.pdf'], x.io)).toBe(1)
   expect(x.out.stdout).toBe('')
   expect(x.out.stderr).toBe(
-    'error: UNSUPPORTED_FORMAT: PDF is not supported. js-officeparser reads DOCX, XLSX and PPTX files.\n',
+    'error: UNSUPPORTED_FORMAT: PDF is not supported. js-officeparser reads DOCX, XLSX, PPTX and XLSB files.\n',
   )
 })
 it('--json prints the whole result and leaves stderr empty', async () => {

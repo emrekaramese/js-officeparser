@@ -92,12 +92,12 @@ one table of its cells and the text of its drawing; see [Per-sheet text](#per-sh
 
 ## Supported formats
 
-| Format                                  | Status                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                                                                                                                                |
-| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                                                                                                                                |
-| PPTX                                    | Supported                                                                                                                                                                                                                                                                                                                                  |
-| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter); XLSB is read natively by the root entry point; native reading of the others follows from 2.5.0 (XLS) to 2.10.0 (RTF). |
+| Format                                  | Status                                                                                                                                                                                                                                                              |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DOCX                                    | Supported: documents and templates (docx, docm, dotx, dotm)                                                                                                                                                                                                         |
+| XLSX                                    | Supported: workbooks and templates (xlsx, xlsm, xltx, xltm)                                                                                                                                                                                                         |
+| PPTX                                    | Supported                                                                                                                                                                                                                                                           |
+| DOC, RTF, ODT, XLS, XLSB, ODS, PPT, ODP | Through the [`convert` hook](#convert-hook): bring your own converter to DOCX, XLSX or PPTX. The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](#libreoffice-converter); XLSB is read natively by the root entry point. |
 
 From a DOCX file, js-officeparser reads the body in document order, with its headings, paragraphs, lists, tables (merged
 cells included), text boxes, SmartArt text, equations (as linear text), fields and content controls, then the footnotes,
@@ -127,18 +127,18 @@ has `format: 'xlsx'` and `inputFormat: 'xlsb'`.
 
 ### Native reading and the convert hook
 
-| File                               | `js-officeparser`                                            | `js-officeparser/docx`, `/xlsx`, `/pptx`    |
-| ---------------------------------- | ------------------------------------------------------------ | ------------------------------------------- |
-| DOCX, DOCM, DOTX, DOTM             | native                                                       | `/docx`: native                             |
-| XLSX, XLSM, XLTX, XLTM             | native                                                       | `/xlsx`: native                             |
-| XLSB                               | native                                                       | `/xlsx`: through `options.convert`          |
-| PPTX, PPTM, PPSX, PPSM, POTX, POTM | native                                                       | `/pptx`: native                             |
-| XLS                                | through `options.convert`; native reading planned for 2.5.0  | `/xlsx`: through `options.convert`          |
-| DOC                                | through `options.convert`; native reading planned for 2.6.0  | `/docx`: through `options.convert`          |
-| PPT                                | through `options.convert`; native reading planned for 2.7.0  | `/pptx`: through `options.convert`          |
-| ODS                                | through `options.convert`; native reading planned for 2.8.0  | `/xlsx`: through `options.convert`          |
-| ODT, ODP                           | through `options.convert`; native reading planned for 2.9.0  | `/docx`, `/pptx`: through `options.convert` |
-| RTF                                | through `options.convert`; native reading planned for 2.10.0 | `/docx`: through `options.convert`          |
+| File                               | `js-officeparser`         | `js-officeparser/docx`, `/xlsx`, `/pptx`    |
+| ---------------------------------- | ------------------------- | ------------------------------------------- |
+| DOCX, DOCM, DOTX, DOTM             | native                    | `/docx`: native                             |
+| XLSX, XLSM, XLTX, XLTM             | native                    | `/xlsx`: native                             |
+| XLSB                               | native                    | `/xlsx`: through `options.convert`          |
+| PPTX, PPTM, PPSX, PPSM, POTX, POTM | native                    | `/pptx`: native                             |
+| XLS                                | through `options.convert` | `/xlsx`: through `options.convert`          |
+| DOC                                | through `options.convert` | `/docx`: through `options.convert`          |
+| PPT                                | through `options.convert` | `/pptx`: through `options.convert`          |
+| ODS                                | through `options.convert` | `/xlsx`: through `options.convert`          |
+| ODT, ODP                           | through `options.convert` | `/docx`, `/pptx`: through `options.convert` |
+| RTF                                | through `options.convert` | `/docx`: through `options.convert`          |
 
 When `options.convert` is given, it is called first for these files. If it returns `null`, the entry point reads the file
 itself when it can; the converter's `native` argument says whether it can. So `libreOffice({ mode: 'fallback' })` never
@@ -838,8 +838,6 @@ Files that need LibreOffice:
 | Works, WordPerfect, Word 2.0, BIFF2 to BIFF4 | In two steps.                                                                                          |
 | PowerPoint 95 and earlier                    | LibreOffice does not read them either.                                                                 |
 
-Native reading is planned: XLS in 2.5.0, DOC 2.6.0, PPT 2.7.0, ODS 2.8.0, ODT and ODP 2.9.0, RTF 2.10.0.
-
 `libreOffice(options)` checks its options at once and throws a `TypeError` or `RangeError` for a wrong one. All are
 optional:
 
@@ -941,10 +939,9 @@ On the command line, [`--libreoffice[=path]`](#cli) does the same.
 In this release:
 
 - **DOCX, XLSX, XLSB and PPTX natively.** The other legacy and OpenDocument files are read through the
-  [LibreOffice converter](#libreoffice-converter) or another [converter](#convert-hook); native reading is planned.
+  [LibreOffice converter](#libreoffice-converter) or another [converter](#convert-hook).
 - **Encrypted files.** Password-protected files, including XLS files that Excel protected with its built-in default
-  password, give `ENCRYPTED` and are never passed to the converter; native reading of default-password XLS files is
-  planned for 2.11.0.
+  password, give `ENCRYPTED` and are never passed to the converter.
 - **Damaged legacy files.** A damaged legacy file can come back as `empty` instead of `CONVERSION_FAILED`: LibreOffice
   may accept it and produce an empty document. Through the convert hook LibreOffice is always given the file's import
   filter, so it does not read a damaged file as plain text.
@@ -1039,8 +1036,6 @@ js-officeparser 2.x follows [semantic versioning](https://semver.org/). Changes 
   release: it raises `EXTRACTOR_VERSION` and lists the change under "Output changes" in the changelog. Patch releases
   never change the output.
 - **Lists that may grow in minor releases:** the error codes, the warning codes and the formats `detectFormat` names.
-- **Planned:** native reading of XLS (2.5.0), DOC (2.6.0), PPT (2.7.0), ODS (2.8.0), ODT and ODP (2.9.0) and RTF
-  (2.10.0).
 
 ## Security
 
