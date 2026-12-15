@@ -1,6 +1,6 @@
 import { GCProfiler, setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
-import { type ExtractOptions, type ExtractSuccess, extract } from '../../src/index.ts'
+import { type ExtractOptions, type ExtractResult, type ExtractSuccess, extract } from '../../src/index.ts'
 import { asSuccess } from './common.ts'
 
 // Node only: makes the garbage collector callable in-process (a new context gets `gc` once the flag is set).
@@ -44,12 +44,21 @@ export async function peakBytesAsync<T>(fn: () => Promise<T>): Promise<{ peak: n
  * chunk), measures the memory retained after a full garbage collection: the most the reading held at once (`held`).
  * `peak` is the most heap in use after any garbage collection while it reads (peakBytesAsync), which also sees what is
  * held only between two checks. `kept` is what is still retained once the result is returned: about what the result
- * holds.
+ * holds. Fails the test when the result is not a success; heldWhileExtracting returns a failure too.
  */
 export async function heldWhileReading(
   bytes: Uint8Array,
   options: ExtractOptions = {},
 ): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractSuccess }> {
+  const { held, peak, kept, checks, r } = await heldWhileExtracting(bytes, options)
+  return { held, peak, kept, checks, r: asSuccess(r) }
+}
+
+/** As heldWhileReading, whatever the result: a failed result is returned too. */
+export async function heldWhileExtracting(
+  bytes: Uint8Array,
+  options: ExtractOptions = {},
+): Promise<{ held: number; peak: number; kept: number; checks: number; r: ExtractResult }> {
   let checks = 0
   let held = 0
   const base = retainedBytes()
@@ -62,8 +71,8 @@ export async function heldWhileReading(
       return false
     },
   }
-  const { peak, value: r } = await peakBytesAsync(async () =>
-    asSuccess(await extract(bytes, { ...options, signal: signal as unknown as AbortSignal })),
+  const { peak, value: r } = await peakBytesAsync(() =>
+    extract(bytes, { ...options, signal: signal as unknown as AbortSignal }),
   )
   const kept = retainedBytes() - base
   // The input bytes stay reachable to the end, so that freeing them while reading does not hide what reading held.

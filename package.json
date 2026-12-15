@@ -128,6 +128,7 @@
     "test:fuzz": "vitest run test/fuzz",
     "test:oracle": "JS_OFFICEPARSER_ORACLE=1 vitest run test/oracle",
     "test:dist": "node scripts/dist-e2e.mjs",
+    "test:budget": "vitest run --config vitest.budget.config.ts",
     "check:pkg": "publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution",
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
@@ -139,6 +140,8 @@
     "corpus:gate": "node scripts/corpus-gate.mjs",
     "corpus:baseline": "node scripts/corpus-gate.mjs --write-baseline",
     "corpus:compare": "node scripts/corpus-compare.mjs",
+    "budget:gate": "JS_OFFICEPARSER_DUMP=.tmp/adversarial vitest run --config vitest.budget.config.ts test/budget/dump.test.ts && node scripts/budget-gate.mjs .tmp/adversarial",
+    "budget:measure": "JS_OFFICEPARSER_MEASURE=1 vitest run --config vitest.budget.config.ts test/budget/measure.test.ts",
     "verify": "node scripts/require-node24.mjs && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:pkg && pnpm size && pnpm test:dist && pnpm smoke"
   },
   "size-limit": [

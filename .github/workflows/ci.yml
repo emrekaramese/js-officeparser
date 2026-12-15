@@ -1,6 +1,7 @@
 # Every push and pull request (spec §12): lint, types and tests (the short fuzz run included) on each supported Node;
 # the package itself: build, publint/attw, size budgets, the built package on the real-file fixtures and the
-# packed-tarball smoke tests; the real-file corpus through the built package; headless Chrome; LibreOffice.
+# packed-tarball smoke tests; the real-file corpus through the built package; the work and memory budgets on
+# adversarial inputs; headless Chrome; LibreOffice.
 name: CI
 
 on:
@@ -130,6 +131,26 @@ jobs:
           name: corpus-reports
           path: test/corpus/report*.json
           if-no-files-found: ignore
+
+  # The work and memory budgets (Plan 15a): the adversarial inputs under DEFAULT_LIMITS and EDGE_LIMITS in the test
+  # process (live memory, event loop gaps, time), then each in its own process under a heap limit (512 MB and 128 MB)
+  # through the built package.
+  budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:budget
+      - run: pnpm build
+      - run: pnpm budget:gate
 
   # Chromium: the built ES module in the headless Chrome of the runner image, without a browser driver.
   browser:
