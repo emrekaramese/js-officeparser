@@ -135,6 +135,8 @@ export const DEFAULT_CASES: readonly Case[] = [
     expect: { status: 'ok' },
   },
   { name: 'xlsx-rows1', task: 18, build: () => adv.rowsXlsx(5, 1_048_576), mib: 52, expect: cut('maxRows') },
+  // Plan 16 (review of tasks 4-5): the merges of rows that keep two columns 16,383 apart, once pointers for each column.
+  { name: 'xlsx-wide-merges', task: 18, build: () => adv.wideMergesXlsx(120_000), mib: 8, expect: { status: 'ok' } },
 ]
 
 export const EDGE_CASES: readonly Case[] = [
@@ -201,6 +203,13 @@ export const EDGE_CASES: readonly Case[] = [
     expect: over('maxEntryBytes', 'xl/worksheets/sheet1.xml'),
   },
   { name: 'xlsx-rows1-edge', task: 18, build: () => adv.rowsXlsx(3, 600_000), mib: 16, expect: cut('maxRows') },
+  {
+    name: 'xlsx-wide-merges-edge',
+    task: 18,
+    build: () => adv.wideMergesXlsx(60_000),
+    mib: 4,
+    expect: { status: 'ok' },
+  },
 ]
 
 export function expectResult(r: ExtractResult, expected: Expected): void {

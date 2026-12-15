@@ -471,16 +471,21 @@ export class SheetBuilder {
    * A merge empties the filled cells of its range but the top-left one. Its rows are found among the held rows by
    * binary search. A row it empties cells of gets, once, next-filled pointers over the row's own columns (see
    * filledColumns), so a merge skips the cells already empty and each cell is emptied once; no range is materialized.
+   * The pointers are over positions, not columns: those of the row's columns among the columns `used` that the held
+   * rows use (ColumnSet.rank). A row then has at most as many as the table has columns, and all of them together are
+   * within the held area (rows × columns), so a row of a near and a far column costs two, not the columns between.
    * The rows changed get new runs at the end of the store, so the runs that repeatRow shares are never changed.
    *
    * CPU bound: a visit is each held row in a merge's rows and each run (or part of one left by an earlier merge) it
    * changes, and a merge is at least one. Once #visitBound visits are reached, for the held rows and runs (counted
    * here, before the merges), the merges left are not applied, with no warning: a merge is formatting, not data.
    */
-  #applyMerges(store: RunStore, count: number, merges: Int32List): void {
+  #applyMerges(store: RunStore, count: number, merges: Int32List, used: ColumnSet): void {
     let held = count + MAX_COLUMNS
     for (let i = 0; i < count; i++) held += store.runTo(i) - store.runFrom(i)
     const maxVisits = this.#visitBound(held)
+    /** The column at each position (see the method). */
+    const columns = used.columns()
     const filled: (Int32Array | undefined)[] = new Array(count)
     let visits = 0
     for (let k = 0; k < merges.length && visits < maxVisits; k += 4) {
@@ -493,27 +498,32 @@ export class SheetBuilder {
         const row = store.rowNumber(i)
         if (row > bottom) break
         visited++
-        // The runs of the row, and the cells the merge empties in it (all of its columns but the top-left cell), as
-        // indexes from the row's first column.
+        // The runs of the row, and the columns the merge empties in it (all of its columns but the top-left cell).
         const runFrom = store.runFrom(i)
         const runTo = store.runTo(i)
-        const base = store.column(runFrom)
-        const from = Math.max(row === top ? left + 1 : left, base) - base
-        const to = Math.min(right, store.column(runTo - 1) + store.count(runTo - 1) - 1) - base
+        const first = store.column(runFrom)
+        const fromColumn = Math.max(row === top ? left + 1 : left, first)
+        const toColumn = Math.min(right, store.column(runTo - 1) + store.count(runTo - 1) - 1)
+        if (fromColumn > toColumn) continue
+        // The same as positions from the row's first column: of the used columns from fromColumn to toColumn.
+        const base = used.rank(first)
+        const from = used.rank(fromColumn) - base
+        const to = used.rank(toColumn + 1) - 1 - base
         if (from > to) continue
         let next = filled[i]
         if (next === undefined) {
           // A row gets its pointers when a merge first empties a cell of it: skip it while no run meets those cells.
           const met =
             runFrom +
-            search(runTo - runFrom, (j) => store.column(runFrom + j) + store.count(runFrom + j) - 1 < base + from)
-          if (met === runTo || store.column(met) > base + to) continue
-          next = filledColumns(store, runFrom, runTo)
+            search(runTo - runFrom, (j) => store.column(runFrom + j) + store.count(runFrom + j) - 1 < fromColumn)
+          if (met === runTo || store.column(met) > toColumn) continue
+          next = filledColumns(store, runFrom, runTo, used)
           filled[i] = next
         }
         for (let c = find(next, from), last = -2; c <= to; last = c, c = find(next, c + 1)) {
-          // A run changes: counted at the first of its cells emptied here.
-          if (c !== last + 1 || startsRun(store, runFrom, runTo, base + c)) visited++
+          // A run changes: counted at the first of its cells emptied here (two runs can be next to each other as
+          // positions while columns lie between them).
+          if (c !== last + 1 || startsRun(store, runFrom, runTo, columns[base + c] as number)) visited++
           next[c] = c + 1
         }
       }
@@ -537,7 +547,7 @@ export class SheetBuilder {
         kept = true
       } else {
         if (kept) split = true
-        store.setRuns(i, filledRuns(store, runFrom, store.runTo(i), next))
+        store.setRuns(i, filledRuns(store, runFrom, store.runTo(i), next, used, columns))
       }
     }
   }
@@ -579,8 +589,12 @@ export class SheetBuilder {
     const count = store.rows - (this.#half ? 1 : 0)
     const merges = this.#merges
     this.#merges = undefined
-    if (merges !== undefined && count > 0) this.#applyMerges(store, count, merges)
-    const set = usedColumns(store, count)
+    let set = usedColumns(store, count)
+    if (merges !== undefined && count > 0) {
+      this.#applyMerges(store, count, merges, set)
+      // A merge can empty the only filled cell of a column.
+      set = usedColumns(store, count)
+    }
     return { store, count, columns: set.columns(), set, cells: [], lines: [], rowNumbers: [], hiddenRows: [], next: 0 }
   }
 
@@ -820,17 +834,19 @@ function search(n: number, before: (i: number) => boolean): number {
 }
 
 /**
- * The next-filled pointers of a row whose runs are `from`…`to` (exclusive) of `store` (see #applyMerges), its first
- * column at index 0: a filled column points to itself, an empty one to the column after it, and the index past the
- * row's last column to itself. One entry per column of the row: within the held area.
+ * The next-filled pointers of a row whose runs are `from`…`to` (exclusive) of `store` (see #applyMerges), over the
+ * positions of its columns among the columns `used` (all those of its runs among them), its first column at index 0: a
+ * filled position points to itself, an empty one to the position after it, and the index past the row's last column to
+ * itself. One entry per used column from the row's first to its last: within the held area.
  */
-function filledColumns(store: RunStore, from: number, to: number): Int32Array {
-  const base = store.column(from)
-  const width = store.column(to - 1) + store.count(to - 1) - base
+function filledColumns(store: RunStore, from: number, to: number, used: ColumnSet): Int32Array {
+  const base = used.rank(store.column(from))
+  const width = used.rank(store.column(to - 1) + store.count(to - 1)) - base
   const next = new Int32Array(width + 1)
   for (let c = 0; c < width; c++) next[c] = c + 1
+  // The columns of a run are used, so its cells are at consecutive positions.
   for (let k = from; k < to; k++)
-    for (let c = store.column(k) - base, end = c + store.count(k); c < end; c++) next[c] = c
+    for (let c = used.rank(store.column(k)) - base, end = c + store.count(k); c < end; c++) next[c] = c
   next[width] = width
   return next
 }
@@ -878,20 +894,33 @@ function startsRun(store: RunStore, from: number, to: number, column: number): b
 }
 
 /**
- * The runs of a row, `from`…`to` (exclusive) of `store`, left with the cells `next` marks filled: the parts of each run
- * (the whole run when the merges emptied none of its cells), as new objects.
+ * The runs of a row, `from`…`to` (exclusive) of `store`, left with the cells `next` marks filled (filledColumns, over
+ * the positions of the columns `used`, the column at each position in `columns`): the parts of each run (the whole run
+ * when the merges emptied none of its cells), as new objects.
  */
-function filledRuns(store: RunStore, from: number, to: number, next: Int32Array): Run[] {
-  const base = store.column(from)
+function filledRuns(
+  store: RunStore,
+  from: number,
+  to: number,
+  next: Int32Array,
+  used: ColumnSet,
+  columns: readonly number[],
+): Run[] {
+  const base = used.rank(store.column(from))
   const parts: Run[] = []
   for (let k = from; k < to; k++) {
-    const column = store.column(k)
-    const count = store.count(k)
-    const end = column - base + count
-    for (let c = find(next, column - base); c < end; ) {
+    const start = used.rank(store.column(k)) - base
+    const end = start + store.count(k)
+    for (let c = find(next, start); c < end; ) {
       let d = c + 1
       while (d < end && next[d] === d) d++
-      parts.push({ column: base + c, count: d - c, value: store.value(k), display: store.display(k) })
+      // Within a run, consecutive positions are consecutive columns.
+      parts.push({
+        column: columns[base + c] as number,
+        count: d - c,
+        value: store.value(k),
+        display: store.display(k),
+      })
       c = find(next, d)
     }
   }

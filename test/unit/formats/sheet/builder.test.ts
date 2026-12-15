@@ -351,6 +351,102 @@ it('a row a merge empties does not hide the columns of the row a merge changes a
     [1, 4],
   ])
 })
+it('merges in rows of a near and a far column cost about the cells held, not the columns between them', () => {
+  // Every second row has its column A merged into the row above. A pointer per column of each changed row would be
+  // 10,000 arrays of 16,385 entries (640 MiB, outside the heap) and as many passes over them.
+  const end = (merged: boolean) => {
+    const { out, sb } = setup()
+    for (let row = 1; row <= 20_000; row++) {
+      put(sb, row, 1, 'a')
+      put(sb, row, 16384, 'b')
+      if (merged && row % 2 === 0) sb.merge(row - 1, 1, row, 1)
+    }
+    const started = performance.now()
+    sb.end()
+    const ms = performance.now() - started
+    const t = tableOf(out.finish({}))
+    return { ms, rows: t?.rows.slice(0, 2), columns: t?.columnNumbers, length: t?.rows.length }
+  }
+  const plain = end(false)
+  const merged = end(true)
+  expect([merged.rows, merged.columns, merged.length]).toEqual([
+    [
+      ['a', 'b'],
+      [null, 'b'],
+    ],
+    [1, 16384],
+    20_000,
+  ])
+  expect(merged.ms).toBeLessThan(5 * plain.ms + 100)
+})
+it('merges, runs and repeated rows give the cells a plain grid gives, at the rows and columns that hold one', () => {
+  // Runs (first column, count) that never overlap, near and far; merges over rows 1–15 and columns among them.
+  const RUNS = [
+    [1, 1],
+    [2, 2],
+    [4, 1],
+    [6, 3],
+    [20, 1],
+    [100, 2],
+    [16000, 5],
+    [16384, 1],
+  ] as const
+  const COLUMNS = [1, 2, 3, 4, 5, 6, 7, 8, 20, 100, 101, 16000, 16002, 16004, 16384]
+  const row = fc.record({
+    gap: fc.integer({ min: 1, max: 2 }),
+    runs: fc.subarray([...RUNS], { minLength: 1 }),
+    repeat: fc.integer({ min: 0, max: 2 }),
+  })
+  const merge = fc.tuple(
+    fc.integer({ min: 1, max: 15 }),
+    fc.constantFrom(...COLUMNS),
+    fc.integer({ min: 1, max: 15 }),
+    fc.constantFrom(...COLUMNS),
+  )
+  fc.assert(
+    fc.property(fc.array(row, { maxLength: 6 }), fc.array(merge, { maxLength: 5 }), (rows, merges) => {
+      const { out, sb } = setup()
+      const grid = new Map<number, Map<number, string>>()
+      let at = 0
+      for (const { gap, runs, repeat } of rows) {
+        at += gap
+        const cells = new Map<number, string>()
+        for (const [column, count] of runs) {
+          sb.cells(at, column, count, `${at}-${column}`, `${at}-${column}`)
+          for (let c = column; c < column + count; c++) cells.set(c, `${at}-${column}`)
+        }
+        grid.set(at, cells)
+        sb.repeatRow(at, repeat)
+        for (let k = 1; k <= repeat; k++) grid.set(at + k, cells)
+        at += repeat
+      }
+      // A merge empties the filled cells of its range but its top-left one, whatever the order of the merges.
+      const emptied = new Set<string>()
+      for (const [r1, c1, r2, c2] of merges) {
+        sb.merge(r1, c1, r2, c2)
+        const [top, bottom, left, right] = [Math.min(r1, r2), Math.max(r1, r2), Math.min(c1, c2), Math.max(c1, c2)]
+        for (let r = top; r <= bottom; r++)
+          for (let c = left; c <= right; c++) if (r !== top || c !== left) emptied.add(`${r},${c}`)
+      }
+      sb.end()
+      const left = [...grid].flatMap(([r, cells]) =>
+        [...cells].filter(([c]) => !emptied.has(`${r},${c}`)).map(([c, v]) => [r, c, v] as const),
+      )
+      const rowNumbers = [...new Set(left.map(([r]) => r))].sort((a, b) => a - b)
+      const columnNumbers = [...new Set(left.map(([, c]) => c))].sort((a, b) => a - b)
+      const expected = rowNumbers.map((r) =>
+        columnNumbers.map((c) => left.find(([lr, lc]) => lr === r && lc === c)?.[2] ?? null),
+      )
+      const t = tableOf(out.finish({}))
+      expect(t === undefined ? [[], [], []] : [t.rows, t.rowNumbers, t.columnNumbers]).toEqual([
+        expected,
+        rowNumbers,
+        columnNumbers,
+      ])
+    }),
+    { numRuns: 500 },
+  )
+})
 it('a run marks each column it covers, and repeated rows share them', () => {
   const run = setup()
   run.sb.cells(1, 2, 3, 'r', 'r')

@@ -67,6 +67,21 @@ export function denseXlsx(rows: number): Uint8Array {
   return buildXlsx({ sheets: [{ name: 'S' }], extra: { 'xl/worksheets/sheet1.xml': denseSheet(rows) } })
 }
 
+/**
+ * A workbook of one sheet, `S`, of `rows` rows of two numeric cells, in columns A and XFD, whose column A is merged
+ * into the row above in every second row: each merge changes a row whose first and last columns are 16,383 apart.
+ */
+export function wideMergesXlsx(rows: number): Uint8Array {
+  const data = repeated(SHEET_HEAD, '<row><c><v>7</v></c><c r="XFD1"><v>7</v></c></row>', rows, '</sheetData>')
+  const merges = numbered(
+    '<mergeCells>',
+    (k) => `<mergeCell ref="A${2 * k + 1}:A${2 * k + 2}"/>`,
+    Math.floor(rows / 2),
+    '</mergeCells></worksheet>',
+  )
+  return buildXlsx({ sheets: [{ name: 'S' }], extra: { 'xl/worksheets/sheet1.xml': join([data, merges]) } })
+}
+
 /** A workbook of `sheets` sheets, `S1` …, each of `rows` rows of one numeric cell. */
 export function rowsXlsx(sheets: number, rows: number): Uint8Array {
   const part = repeated(SHEET_HEAD, '<row><c><v>7</v></c></row>', rows, SHEET_TAIL)
