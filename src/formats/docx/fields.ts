@@ -75,8 +75,9 @@ function isFormValue(type: string): boolean {
  * A field's type is the first word of the first 64 characters of its instruction (white space of any kind around it),
  * in any case. What is held is bounded: at most `maxDepth` fields, each with the first 255 characters of its
  * instruction and the entry it was given (StoryReader gives one bounded by the output limit). A step costs at most
- * those 255 characters; dropDown one copy of its entry. The fields of a text box are a FieldStack of their own (StoryReader): the fields open around the
- * box (`outside`) count towards `maxDepth` too, so all the stacks open at once hold at most `maxDepth` fields.
+ * those 255 characters; dropDown one copy of its entry. The fields of a text box are a FieldStack of their own
+ * (StoryReader): the fields open around the box (`outside`) count towards `maxDepth` too, so all the stacks open at
+ * once hold at most `maxDepth` fields.
  *
  * A field that never ends hides the text after it (DOCX-7): the text met while fields hide it (hide) is counted for the
  * outermost open field that hides it, and forgotten with that field when it ends; a field nested in an instruction is
