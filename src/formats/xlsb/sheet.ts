@@ -47,7 +47,8 @@ export async function readSheet(
   excludedHidden: boolean,
 ): Promise<SheetExtras> {
   const records = new SheetRecords(part, sb, c, excludedHidden)
-  await readBinPart(pkg, part, records.onRecord)
+  // An excluded hidden sheet is only probed for its first cell: the head of a large one is read.
+  await readBinPart(pkg, part, records.onRecord, !excludedHidden)
   return records.finish()
 }
 

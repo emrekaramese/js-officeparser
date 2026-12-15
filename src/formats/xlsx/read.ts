@@ -67,7 +67,7 @@ async function readSharedStrings(pkg: OpcPackage, rels: Rels, maxChars: number):
   const rel = rels.first('sharedStrings')
   if (rel === undefined) return []
   const reader = new SharedStringsReader(rel.target, maxChars, pkg.ctx.held)
-  await pkg.parse(rel.target, reader)
+  await pkg.parse(rel.target, reader, true)
   return reader.strings
 }
 
@@ -83,7 +83,7 @@ async function readStyles(pkg: OpcPackage, rels: Rels, out: ResultBuilder): Prom
   await readSecondary(out, rel.target, async () => {
     const reader = new StylesReader(rel.target, pkg.ctx.held)
     try {
-      await pkg.parse(rel.target, reader)
+      await pkg.parse(rel.target, reader, true)
     } catch (err) {
       if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) pkg.ctx.held.release(reader.heldBytes)
       throw err
@@ -218,7 +218,8 @@ class SheetLoop {
     const reader = new WorksheetReader(part, sb, out, this.#ctx, excluded)
     const read = await readSecondary(out, part, async () => {
       try {
-        await pkg.parse(part, reader)
+        // An excluded hidden sheet is only probed for its first cell: the head of a large one is read.
+        await pkg.parse(part, reader, !excluded)
       } catch (err) {
         if (!(err instanceof StopReading)) throw err
       }

@@ -25,16 +25,21 @@ export async function readSst(pkg: OpcPackage, part: string): Promise<readonly s
   const strings: string[] = []
   const sst = new RecordBlock(BRT.BEGIN_SST, BRT.END_SST, part)
   const held = pkg.ctx.held
-  await readBinPart(pkg, part, (type, data) => {
-    if (sst.step(type)) return true
-    if (type === BRT.SST_ITEM && sst.open) {
-      // normalizeText returns a flat string that owns its memory.
-      const text = normalizeText(lf(data.wideString(1).text))
-      held.charge(part, HELD.sharedString + 2 * text.length)
-      strings.push(text)
-    }
-    return true
-  })
+  await readBinPart(
+    pkg,
+    part,
+    (type, data) => {
+      if (sst.step(type)) return true
+      if (type === BRT.SST_ITEM && sst.open) {
+        // normalizeText returns a flat string that owns its memory.
+        const text = normalizeText(lf(data.wideString(1).text))
+        held.charge(part, HELD.sharedString + 2 * text.length)
+        strings.push(text)
+      }
+      return true
+    },
+    true,
+  )
   sst.finish()
   return strings
 }

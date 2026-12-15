@@ -26,6 +26,9 @@
   64 KiB or more are kept as they are, not copied.
 - Of `[Content_Types].xml`, only the first `maxEntries` Override elements and the first `maxEntries` Default elements
   are kept; a package has at most one of each for an entry.
+- A part that is always read to its end (relationships, content types, shared strings, styles, numbering, a worksheet,
+  SmartArt data) fails with `LIMIT_EXCEEDED` before it is read when its declared size is over `maxEntryBytes` or over
+  what is left of `maxTotalBytes`, as it already did with `inflateRaw`.
 
 ### Output changes
 
@@ -35,6 +38,8 @@
   need more than `maxHeldBytes` now fails with `LIMIT_EXCEEDED`; such files were read before, with hundreds of
   megabytes of memory. Raise `limits.maxHeldBytes` to read them.
 - Content type declarations past the first `maxEntries` are ignored.
+- A damaged archive whose side part declares a size over a limit fails with `LIMIT_EXCEEDED` instead of skipping the
+  part.
 
 ## 2.4.1
 

@@ -45,18 +45,23 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
     charged += bytes
   }
   try {
-    await readBinPart(pkg, part, (type, data) => {
-      if (fmts.step(type) || xfs.step(type)) return true
-      if (type === BRT.FMT && fmts.open) {
-        const id = data.u16(0)
-        if (!byId.has(id)) charge(HELD.numberFormat)
-        byId.set(id, classifyNumFmt(id, data.wideString(2).text))
-      } else if (type === BRT.XF && xfs.open) {
-        charge(HELD.cellFormat)
-        ids.push(data.u16(2))
-      }
-      return true
-    })
+    await readBinPart(
+      pkg,
+      part,
+      (type, data) => {
+        if (fmts.step(type) || xfs.step(type)) return true
+        if (type === BRT.FMT && fmts.open) {
+          const id = data.u16(0)
+          if (!byId.has(id)) charge(HELD.numberFormat)
+          byId.set(id, classifyNumFmt(id, data.wideString(2).text))
+        } else if (type === BRT.XF && xfs.open) {
+          charge(HELD.cellFormat)
+          ids.push(data.u16(2))
+        }
+        return true
+      },
+      true,
+    )
     fmts.finish()
     xfs.finish()
   } catch (err) {

@@ -347,12 +347,13 @@ export class RecordBlock {
 /**
  * Walks the records of the ZIP entry `part` with readRecords, as OpcPackage.parse does for XML. Rejects with DocError
  * CORRUPT ('Part not found') when the archive has no such entry, and otherwise with the errors of inflateEntry and
- * readRecords, which name the entry as stored.
+ * readRecords, which name the entry as stored. `whole`: the caller always reads the part to its end, so its declared
+ * size is checked against the byte limits before it is read (see inflateEntry).
  */
-export async function readBinPart(pkg: OpcPackage, part: string, onRecord: OnRecord): Promise<void> {
+export async function readBinPart(pkg: OpcPackage, part: string, onRecord: OnRecord, whole = false): Promise<void> {
   const entry = pkg.zip.get(part)
   if (entry === undefined) throw new DocError('CORRUPT', 'Part not found', { part })
-  await readRecords(inflateEntry(pkg.zip, entry, pkg.ctx), entry.name, pkg.ctx, onRecord)
+  await readRecords(inflateEntry(pkg.zip, entry, pkg.ctx, whole), entry.name, pkg.ctx, onRecord)
 }
 
 /**

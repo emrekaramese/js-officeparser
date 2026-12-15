@@ -239,7 +239,7 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<StyleSh
   const { limits, scheduler, held } = pkg.ctx
   const reader = new StylesReader(part, held)
   try {
-    await pkg.parse(part, reader)
+    await pkg.parse(part, reader, true)
     const paragraphs = await resolveChains(reader.paragraphs, limits.maxXmlDepth, part, scheduler)
     const numbering = await resolveChains(reader.numbering, limits.maxXmlDepth, part, scheduler)
     const characters = await resolveChains(reader.characters, limits.maxXmlDepth, part, scheduler)

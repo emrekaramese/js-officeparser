@@ -69,7 +69,7 @@ export async function readSmartArt(
   const maxChars = pkg.ctx.limits.maxOutputChars
   const model = new DataModelReader(data.target, maxChars, pkg.ctx.held)
   try {
-    if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
+    if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model, true), AFTER_STOP))) return []
 
     const drawingRelId = model.drawingRelId
     const drawing = drawingRelId === undefined ? undefined : followed(rels.get(drawingRelId), 'diagramDrawing')
@@ -77,7 +77,7 @@ export async function readSmartArt(
     if (drawing !== undefined && pkg.has(drawing.target) && claim(pkg, drawing.target, seen, probed)) {
       const reader = new DrawingReader(drawing.target, maxChars)
       // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
-      if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
+      if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader, true), AFTER_STOP))
         return reader.texts.list
     }
     return await model.texts(pkg.ctx.scheduler)

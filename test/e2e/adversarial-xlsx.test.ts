@@ -210,6 +210,26 @@ it('an excluded hidden sheet is inflated only to its first filled cell (maxTotal
   expect(on.error).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxTotalBytes' })
 })
 
+it('an excluded hidden sheet larger than maxEntryBytes is still only probed; read whole, it fails at once', {
+  timeout: 30_000,
+}, async () => {
+  const rows = Array.from(
+    { length: 100_000 },
+    (_, k) => `<row r="${k + 1}"><c r="A${k + 1}" t="inlineStr"><is><t>gizli ${k}</t></is></c></row>`,
+  ).join('')
+  const spec: XlsxSpec = {
+    sheets: [
+      { name: 'V', rows: [['v']] },
+      { name: 'H', state: 'hidden', xml: sheetXml(rows) },
+    ],
+  }
+  const limits = { maxEntryBytes: 1024 * 1024 }
+  const off = await read(spec, { limits })
+  expect([off.text, off.hidden.sheets]).toEqual(['V\n\nv', 1])
+  const on = asFailure(await extract(buildXlsx(spec), { limits, include: { hidden: true } }))
+  expect(on.error).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxEntryBytes', part: 'xl/worksheets/sheet2.xml' })
+})
+
 it('a worksheet nested past maxXmlDepth fails with LIMIT_EXCEEDED, never skipped', async () => {
   const deep = '<extLst>'.repeat(600) + '</extLst>'.repeat(600)
   const f = asFailure(await extract(buildXlsx({ sheets: [{ name: 'S', xml: sheetXml('', deep) }] })))

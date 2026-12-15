@@ -37,9 +37,10 @@ export interface OpcPackage {
   rels(sourcePart: string): Promise<Rels>
   /**
    * Streams `part` through parseXml to `handler`. Rejects with DocError CORRUPT ('Part not found') when the archive
-   * has no such entry, and otherwise with the errors of inflateEntry and parseXml.
+   * has no such entry, and otherwise with the errors of inflateEntry and parseXml. `whole`: the caller always reads the
+   * part to its end, so its declared size is checked against the byte limits before it is read (see inflateEntry).
    */
-  parse(part: string, handler: XmlHandler): Promise<void>
+  parse(part: string, handler: XmlHandler, whole?: boolean): Promise<void>
 }
 
 const CONTENT_TYPES_PART = '[Content_Types].xml'
@@ -95,10 +96,10 @@ class Package implements OpcPackage {
     return rels
   }
 
-  async parse(part: string, handler: XmlHandler): Promise<void> {
+  async parse(part: string, handler: XmlHandler, whole = false): Promise<void> {
     const entry = this.zip.get(part)
     if (entry === undefined) throw new DocError('CORRUPT', 'Part not found', { part })
-    await parseXml(inflateEntry(this.zip, entry, this.ctx), handler, this.ctx, entry.name)
+    await parseXml(inflateEntry(this.zip, entry, this.ctx, whole), handler, this.ctx, entry.name)
   }
 
   private async readRels(sourcePart: string, entry: ZipEntry): Promise<Rels> {
@@ -113,7 +114,7 @@ class Package implements OpcPackage {
         { part: entry.name },
       )
     const reader = new RelsReader()
-    await parseXml(inflateEntry(this.zip, entry, this.ctx), reader, this.ctx, entry.name)
+    await parseXml(inflateEntry(this.zip, entry, this.ctx, true), reader, this.ctx, entry.name)
     return reader.rels(source, this.hasPart, () => this.ctx.scheduler.tick())
   }
 }
@@ -130,7 +131,7 @@ async function readContentTypes(zip: ZipArchive, ctx: Ctx): Promise<ContentTypes
   if (entry === undefined) return { defaults: new Map(), overrides: new Map() }
   const reader = new ContentTypesReader(ctx.limits.maxEntries)
   try {
-    await parseXml(inflateEntry(zip, entry, ctx), reader, ctx, entry.name)
+    await parseXml(inflateEntry(zip, entry, ctx, true), reader, ctx, entry.name)
   } catch (err) {
     // What was read before the error is dropped with the reader: the part counts as missing.
     if (isSkippable(err)) return { defaults: new Map(), overrides: new Map() }

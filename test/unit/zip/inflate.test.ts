@@ -125,6 +125,44 @@ it('A2: a local entry missing from the central directory is never seen', async (
   )
   expect(z.entries.map((e) => e.name)).toEqual(['a.xml'])
 })
+it('a part read whole fails on its declared size before any byte of it is read', async () => {
+  const bytes = rawZip([{ name: 'a.xml', data: new Uint8Array(100), method: 8, declaredSize: 2048 }])
+  const reads: number[] = []
+  const ctx = createCtx(resolveOptions({ limits: { maxEntryBytes: 1024 } }))
+  const inner = await toSource(bytes, 1e9)
+  const source: ByteSource = {
+    size: inner.size,
+    read: (offset, length) => {
+      reads.push(length)
+      return inner.read(offset, length)
+    },
+  }
+  const z = await readZip(source, ctx)
+  reads.length = 0
+  await expect(inflateEntry(z, entry(z, 'a.xml'), ctx, true).next()).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxEntryBytes',
+    part: 'a.xml',
+  })
+  expect(reads).toEqual([])
+  // Not whole: the data is read, and its real size decides.
+  const drain = async () => {
+    for await (const _ of inflateEntry(z, entry(z, 'a.xml'), ctx)) {
+      // read to the end
+    }
+  }
+  await expect(drain()).rejects.toMatchObject({ code: 'CORRUPT', part: 'a.xml' })
+})
+it('a part read whole fails on a declared size above the remaining maxTotalBytes', async () => {
+  const { z, ctx } = await open(zip({ 'a.xml': new Uint8Array(2048) }, { level: 6 }), {
+    limits: { maxEntryBytes: 1 << 20, maxTotalBytes: 1024 },
+  })
+  await expect(inflateEntry(z, entry(z, 'a.xml'), ctx, true).next()).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    limit: 'maxTotalBytes',
+    part: 'a.xml',
+  })
+})
 it('uses inflateRaw when given and validates its output', async () => {
   const inflateRaw = vi.fn((_c: Uint8Array, size: number) => new Uint8Array(size + 1))
   const { z, ctx } = await open(zip({ 'a.xml': '<a/>' }, { level: 6 }), { inflateRaw })

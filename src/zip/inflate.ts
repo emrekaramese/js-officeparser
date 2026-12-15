@@ -39,9 +39,19 @@ export const UNSUPPORTED_RUNTIME_MESSAGE: string =
  * whose size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
  * A deflated entry read without `inflateRaw` in a runtime without DecompressionStream('deflate-raw') throws DocError
  * UNSUPPORTED_RUNTIME with `part`.
+ *
+ * `whole`: the caller reads the part to its end, so a declared size over `maxEntryBytes` or over what is left of
+ * `maxTotalBytes` throws DocError LIMIT_EXCEEDED at once, before any byte of the entry is read (see checkDeclaredSize).
+ * Otherwise the decompressed bytes decide, as they come: a caller that stops early reads the head of a large part.
  */
-export async function* inflateEntry(zip: ZipArchive, entry: ZipEntry, ctx: Ctx): AsyncGenerator<Uint8Array> {
+export async function* inflateEntry(
+  zip: ZipArchive,
+  entry: ZipEntry,
+  ctx: Ctx,
+  whole = false,
+): AsyncGenerator<Uint8Array> {
   const part = entry.name
+  if (whole) checkDeclaredSize(entry, ctx)
   const dataOffset = await openEntry(zip.source, entry)
   if (entry.flags & FLAG_ENCRYPTED) throw new DocError('ENCRYPTED', `Part "${part}" is encrypted`, { part })
   let chunks: AsyncGenerator<Uint8Array>
@@ -222,22 +232,8 @@ async function* inflateWith(
 ): AsyncGenerator<Uint8Array> {
   // An abort while the part was opened (a Blob read, say) never starts a decompression that may take long.
   await ctx.scheduler.tick()
-  const part = entry.name
-  const { maxEntryBytes, maxTotalBytes } = ctx.limits
-  const remaining = maxTotalBytes - ctx.bytes.totalBytes
-  const maxBytes = Math.min(maxEntryBytes, remaining)
-  if (entry.uncompressedSize > maxEntryBytes)
-    throw new DocError(
-      'LIMIT_EXCEEDED',
-      `Part "${part}" is larger than maxEntryBytes (${maxEntryBytes} bytes) when decompressed`,
-      { part, limit: 'maxEntryBytes' },
-    )
-  if (entry.uncompressedSize > remaining)
-    throw new DocError(
-      'LIMIT_EXCEEDED',
-      `The decompressed parts would be larger than maxTotalBytes (${maxTotalBytes} bytes) in total; the limit was reached in part "${part}"`,
-      { part, limit: 'maxTotalBytes' },
-    )
+  checkDeclaredSize(entry, ctx)
+  const maxBytes = Math.min(ctx.limits.maxEntryBytes, ctx.limits.maxTotalBytes - ctx.bytes.totalBytes)
   // Errors of inflateRaw itself pass through unchanged.
   const out: unknown = await inflateRaw(compressed, entry.uncompressedSize, maxBytes)
   // An abort during the call is noticed before anything is handed on, even for an empty part (no slice, no tick).
@@ -245,6 +241,27 @@ async function* inflateWith(
   if (!isUint8Array(out)) throw new TypeError('The inflateRaw option must return a Uint8Array')
   if (out.length > maxBytes || out.length !== entry.uncompressedSize) throw sizeMismatch(entry, out.length)
   for (let at = 0; at < out.length; at += PART_SLICE) yield out.subarray(at, at + PART_SLICE)
+}
+
+/**
+ * Throws DocError LIMIT_EXCEEDED with `part` when the declared decompressed size of `entry` is over `maxEntryBytes`
+ * (`limit: 'maxEntryBytes'`) or over what is left of `maxTotalBytes` (`limit: 'maxTotalBytes'`).
+ */
+function checkDeclaredSize(entry: ZipEntry, ctx: Ctx): void {
+  const part = entry.name
+  const { maxEntryBytes, maxTotalBytes } = ctx.limits
+  if (entry.uncompressedSize > maxEntryBytes)
+    throw new DocError(
+      'LIMIT_EXCEEDED',
+      `Part "${part}" is larger than maxEntryBytes (${maxEntryBytes} bytes) when decompressed`,
+      { part, limit: 'maxEntryBytes' },
+    )
+  if (entry.uncompressedSize > maxTotalBytes - ctx.bytes.totalBytes)
+    throw new DocError(
+      'LIMIT_EXCEEDED',
+      `The decompressed parts would be larger than maxTotalBytes (${maxTotalBytes} bytes) in total; the limit was reached in part "${part}"`,
+      { part, limit: 'maxTotalBytes' },
+    )
 }
 
 function sizeMismatch(entry: ZipEntry, size: number): DocError {

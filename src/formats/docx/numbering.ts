@@ -215,7 +215,7 @@ export async function readNumbering(pkg: OpcPackage, part: string): Promise<Numb
   const held = pkg.ctx.held
   const reader = new NumberingReader(part, held)
   try {
-    await pkg.parse(part, reader)
+    await pkg.parse(part, reader, true)
   } catch (err) {
     if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) held.release(reader.heldBytes)
     throw err
