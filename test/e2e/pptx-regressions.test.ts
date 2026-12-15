@@ -492,9 +492,9 @@ describe('A7: namespaces are resolved by URI', () => {
     const other = await read({ ...deck(), strict: true, prefixes: { p: 'pml', a: 'dml', r: 'rel' } })
     expect(other).toEqual(transitional)
   })
-  it('a14 is not a known namespace: a slide that names it in mc:Ignorable skips its a14:m equations, as 2.1.2 did', async () => {
-    // An equation in a paragraph, and one alone in an mc:Choice whose mc:Fallback is a picture's text. With a14 in
-    // mc:Ignorable the a14:m subtrees are skipped, so the mc:Choice produces nothing and yields to its mc:Fallback.
+  it('an a14:m equation is read also when the slide names a14 in mc:Ignorable (XP-25)', async () => {
+    // An equation in a paragraph, and one alone in an mc:Choice whose mc:Fallback is a picture's text: both are read,
+    // whether or not a14 is in mc:Ignorable.
     const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
     const eq = '<a14:m><m:oMathPara><m:oMath><m:r><m:t>πr</m:t></m:r></m:oMath></m:oMathPara></a14:m>'
     const inline = shape.textBox(['Alan:']).replace('<a:endParaRPr', `${eq}<a:endParaRPr`)
@@ -510,7 +510,7 @@ describe('A7: namespaces are resolved by URI', () => {
       }
     }
     expect([(await read(slide(' mc:Ignorable="a14"'))).text, (await read(slide(''))).text]).toEqual([
-      'Alan:\n\n[resim]',
+      'Alan:πr\n\nπr',
       'Alan:πr\n\nπr',
     ])
   })

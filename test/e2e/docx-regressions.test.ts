@@ -163,10 +163,10 @@ it('D10: a large but valid document is streamed: memory follows the output, not 
   expect(held).toBeLessThan(16 * MiB)
   expect(r.status === 'ok' && r.text === 'x'.repeat(600_000)).toBe(true)
 })
-it('a14 is not a known namespace: a document that names it in mc:Ignorable skips its a14:m equations, as 2.1.2 did', async () => {
+it('an a14:m equation is read also when the document names a14 in mc:Ignorable (XP-25)', async () => {
   const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
   const math = '<m:oMath><m:r><m:t>πr</m:t></m:r></m:oMath>'
   const body = `${w.p(`<w:r><w:t>Alan:</w:t></w:r><a14:m>${math}</a14:m>`)}${w.p(`<a14:m><m:oMathPara>${math}</m:oMathPara></a14:m>`)}`
   const text = async (ignorable: string) => (await read({ body, documentAttrs: `xmlns:a14="${A14}"${ignorable}` })).text
-  expect([await text(' mc:Ignorable="a14"'), await text('')]).toEqual(['Alan:', 'Alan:πr\n\nπr'])
+  expect([await text(' mc:Ignorable="a14"'), await text('')]).toEqual(['Alan:πr\n\nπr', 'Alan:πr\n\nπr'])
 })

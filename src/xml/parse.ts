@@ -39,7 +39,8 @@ const EMPTY_CHUNK = new Uint8Array(0)
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
- * their attributes dropped, but for those `mc:ProcessContent` names, whose content is read without them; of an
+ * their attributes dropped, but for those `mc:ProcessContent` names, whose content is read without them, and for an
+ * `a14:m` (an equation of a DrawingML text), which is sent as it would be if not ignorable (XP-25); of an
  * `mc:AlternateContent`, the first `mc:Choice` that is understood (one whose `Requires` names no namespace outside
  * Office, see PartReader.understood) is sent when it has non-whitespace text or an `a:graphicData` element, when it
  * outgrows the bound on what may be held, or when there is no `mc:Fallback`; the `mc:Fallback` is sent otherwise. The
@@ -146,6 +147,9 @@ const OFFICE_NAMESPACES: readonly string[] = [
   'http://purl.oclc.org/ooxml/',
   'urn:schemas-microsoft-com:',
 ]
+
+/** The namespace of a14:m, the element PowerPoint and Word wrap an Office Math equation of a DrawingML text in. */
+const A14_NAMESPACE = 'http://schemas.microsoft.com/office/drawing/2010/main'
 
 /**
  * The most names of one mc:ProcessContent that are read (see PartReader.addProcessContent): the rest of the value is
@@ -331,9 +335,10 @@ class PartReader implements TokenSink {
         // A later mc:Choice, or one not understood: the next one, or the mc:Fallback, may still be chosen.
         role = SKIP
       }
-    } else if (parent !== undefined && ignorable.has(name.ns)) {
+    } else if (parent !== undefined && ignorable.has(name.ns) && !(name.ns === A14_NAMESPACE && name.local === 'm')) {
       // Never the root: a root skipped as ignorable would read as an empty part, and the readers' root checks would not run.
-      // One that mc:ProcessContent names is left out, but its content is read (ECMA-376 Part 3 §10.1.2).
+      // One that mc:ProcessContent names is left out, but its content is read (ECMA-376 Part 3 §10.1.2). An a14:m is
+      // never skipped (XP-25): it is sent as an unknown wrapper, so the equation in it is read.
       role = this.processes(name) ? PASS : SKIP
     } else if (isMc(name, 'AlternateContent')) {
       role = ALTERNATES

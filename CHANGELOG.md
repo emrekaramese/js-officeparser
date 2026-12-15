@@ -132,6 +132,8 @@
   next `mc:Choice`, or the `mc:Fallback`, is. Only the first `mc:Choice` was considered before, whatever it required.
 - Markup compatibility: the content of an ignored element that `mc:ProcessContent` names is read; it was skipped with
   the element.
+- An equation PowerPoint or Word writes in `a14:m` is read also when the part lists `a14` in `mc:Ignorable`; it was
+  skipped without a warning, and the fallback picture's text took its place.
 
 ## 2.4.1
 

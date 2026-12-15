@@ -378,6 +378,14 @@ describe('markup compatibility', () => {
     expect(seenBeforeChoiceEnd).toEqual(['+a', '+pic', '-pic', '+t', '"new"', '-t', '+graphicData', '-graphicData'])
     expect(ev.join(' ')).toBe('+a +pic -pic +t "new" -t +graphicData -graphicData -a')
   })
+  it('never skips an a14:m equation as ignorable: its Choice wins over the Fallback (XP-25)', async () => {
+    const A14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
+    const xml =
+      `<p:a ${P} ${MC} xmlns:a14="${A14}" mc:Ignorable="a14"><a14:m><p:t>πr</p:t></a14:m><a14:other><p:t>gone</p:t></a14:other>` +
+      '<mc:AlternateContent><mc:Choice Requires="a14"><a14:m><p:t>eq</p:t></a14:m></mc:Choice>' +
+      '<mc:Fallback><p:t>resim</p:t></mc:Fallback></mc:AlternateContent></p:a>'
+    expect(await run(xml)).toBe(`+p:a +${A14}:m +p:t "πr" -t -m +${A14}:m +p:t "eq" -t -m -a`)
+  })
   it('mc:ProcessContent reads the content of an ignored element, by name or for a whole namespace (CEK-16)', async () => {
     const Z = 'xmlns:z="urn:zz" xmlns:y="urn:yy"'
     expect(
