@@ -19,7 +19,8 @@ export interface OpcPackage {
    * The Override elements of `[Content_Types].xml`: the part key (see partKey) of each PartName, its escapes decoded,
    * to its content type. When the PartName with its escapes as written gives another key, that key maps to the content
    * type too, for a part stored under a URI-escaped item name. The first one wins for a key. Empty when
-   * `[Content_Types].xml` is missing or cannot be read.
+   * `[Content_Types].xml` is missing or cannot be read. Only the first `maxEntries` Override elements are kept, and the
+   * first `maxEntries` Default elements: a package has at most one of each for an entry.
    */
   readonly overrides: ReadonlyMap<string, string>
   /** Whether the archive has an entry named `part`. */
@@ -127,7 +128,7 @@ interface ContentTypes {
 async function readContentTypes(zip: ZipArchive, ctx: Ctx): Promise<ContentTypes> {
   const entry = zip.get(CONTENT_TYPES_PART)
   if (entry === undefined) return { defaults: new Map(), overrides: new Map() }
-  const reader = new ContentTypesReader()
+  const reader = new ContentTypesReader(ctx.limits.maxEntries)
   try {
     await parseXml(inflateEntry(zip, entry, ctx), reader, ctx, entry.name)
   } catch (err) {
@@ -138,27 +139,44 @@ async function readContentTypes(zip: ZipArchive, ctx: Ctx): Promise<ContentTypes
   return reader
 }
 
-/** Collects the Default and Override elements of `[Content_Types].xml`; the first one wins for a key. */
+/**
+ * Collects the Default and Override elements of `[Content_Types].xml`; the first one wins for a key. Only the first
+ * `max` Override elements and the first `max` Default elements are looked at: the rest cost nothing but their parsing.
+ */
 class ContentTypesReader implements XmlHandler, ContentTypes {
   readonly defaults: Map<string, string> = new Map()
   readonly overrides: Map<string, string> = new Map()
+  readonly #max: number
+  #overrideCount = 0
+  #defaultCount = 0
+
+  constructor(max: number) {
+    this.#max = max
+  }
 
   start(name: XmlName, attrs: XmlAttrs): void {
     if (name.ns !== NS.ct) return
-    const type = attrs.get('ContentType')
-    if (type === undefined) return
     if (name.local === 'Override') {
-      const partName = attrs.get('PartName')
-      if (partName !== undefined) {
-        // A PartName is a URI: resolving it from the root drops the leading `/` and decodes its escapes. The form with
-        // the escapes as written is kept too, for a part stored under a URI-escaped item name.
-        setFirst(this.overrides, partKey(resolveTarget('', partName)), type)
-        setFirst(this.overrides, partKey(resolveTargetUndecoded('', partName)), type)
-      }
+      if (++this.#overrideCount <= this.#max) this.#override(attrs)
     } else if (name.local === 'Default') {
-      const extension = attrs.get('Extension')
-      if (extension !== undefined) setFirst(this.defaults, extension.toLowerCase(), type)
+      if (++this.#defaultCount <= this.#max) this.#default(attrs)
     }
+  }
+
+  #override(attrs: XmlAttrs): void {
+    const type = attrs.get('ContentType')
+    const partName = attrs.get('PartName')
+    if (type === undefined || partName === undefined) return
+    // A PartName is a URI: resolving it from the root drops the leading `/` and decodes its escapes. The form with the
+    // escapes as written is kept too, for a part stored under a URI-escaped item name.
+    setFirst(this.overrides, partKey(resolveTarget('', partName)), type)
+    setFirst(this.overrides, partKey(resolveTargetUndecoded('', partName)), type)
+  }
+
+  #default(attrs: XmlAttrs): void {
+    const type = attrs.get('ContentType')
+    const extension = attrs.get('Extension')
+    if (type !== undefined && extension !== undefined) setFirst(this.defaults, extension.toLowerCase(), type)
   }
 
   end(): void {}

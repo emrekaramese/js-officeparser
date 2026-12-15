@@ -191,6 +191,25 @@ it('[Content_Types].xml: broken is empty, limits are not swallowed', async () =>
     limit: 'maxXmlDepth',
   })
 })
+it('keeps at most maxEntries Override and Default elements of [Content_Types].xml', async () => {
+  const defaults = Array.from({ length: 50 }, (_, i) => `<Default Extension="e${i}" ContentType="d${i}"/>`).join('')
+  const overrides = Array.from({ length: 50 }, (_, i) => `<Override PartName="/p/${i}.xml" ContentType="t${i}"/>`).join(
+    '',
+  )
+  const ct = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${defaults}${overrides}</Types>`
+  const c = ctx({ limits: { maxEntries: 4 } })
+  const pkg = await openPackage(
+    await readZip(await toSource(zip({ '[Content_Types].xml': ct, 'p/0.xml': '<a/>' }), 1e9), c),
+    c,
+  )
+  expect([...pkg.overrides]).toEqual([
+    ['p/0.xml', 't0'],
+    ['p/1.xml', 't1'],
+    ['p/2.xml', 't2'],
+    ['p/3.xml', 't3'],
+  ])
+  expect([pkg.contentType('x/a.e3'), pkg.contentType('x/a.e4')]).toEqual(['d3', undefined])
+})
 it('isSkippable', () => {
   expect(isSkippable(new DocError('CORRUPT', 'x', { part: 'a' }))).toBe(true)
   expect(isSkippable(new DocError('ENCRYPTED', 'x', { part: 'a' }))).toBe(true)

@@ -24,6 +24,8 @@
   reads natively ("DOCX, XLSX, PPTX and XLSB" at the root).
 - A `ReadableStream` input is read from its chunks without being joined, so it is held once in memory; chunks of
   64 KiB or more are kept as they are, not copied.
+- Of `[Content_Types].xml`, only the first `maxEntries` Override elements and the first `maxEntries` Default elements
+  are kept; a package has at most one of each for an entry.
 
 ### Output changes
 
@@ -32,6 +34,7 @@
 - A file whose shared strings, cell formats, styles, numbering definitions, SmartArt data model or a single XML tag
   need more than `maxHeldBytes` now fails with `LIMIT_EXCEEDED`; such files were read before, with hundreds of
   megabytes of memory. Raise `limits.maxHeldBytes` to read them.
+- Content type declarations past the first `maxEntries` are ignored.
 
 ## 2.4.1
 

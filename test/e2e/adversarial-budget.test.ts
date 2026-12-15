@@ -1,6 +1,7 @@
 // The same pattern in every reader: what a reader holds is charged to maxHeldBytes (roadmap v2 §6.9).
 import { HELD } from '../../src/core/budget.ts'
 import { extract } from '../../src/index.ts'
+import { contentTypesDocx } from '../helpers/adversarial.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { buildDocx, w } from '../helpers/docx.ts'
 import { buildPptx, dataModelXml, REL, SMARTART_REL_ID, shape, smartArtDeck } from '../helpers/pptx.ts'
@@ -186,4 +187,9 @@ describe('a single XML tag carried across chunks is charged', () => {
     )
     expect([r.text, r.warnings.map((x) => [x.code, x.part])]).toEqual(['metin', [['PART_SKIPPED', 'word/styles.xml']]])
   })
+})
+
+it('twenty thousand junk content type declarations change nothing', async () => {
+  const r = asSuccess(await extract(contentTypesDocx(20_000)))
+  expect([r.status, r.format, r.text]).toEqual(['ok', 'docx', 'metin'])
 })
