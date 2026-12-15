@@ -3,8 +3,8 @@ export interface Scheduler {
   /** Throws `signal.reason` when the signal has been aborted; otherwise does nothing. */
   check(): void
   /**
-   * Calls check(). When a signal was given and more than the time slice has passed since the last yield, yields
-   * to a macrotask so that timers such as `AbortSignal.timeout` can fire, then checks the signal again.
+   * Calls check(). When more than the time slice has passed since the last yield, yields to a macrotask, with or
+   * without a signal, so that timers and other callers get a turn; then checks the signal again.
    */
   tick(): Promise<void>
 }
@@ -25,8 +25,9 @@ export function later(callback: () => void): void {
 }
 
 /**
- * Creates the scheduler of one extraction. Without a signal nothing can cancel the work, so tick() never yields
- * and only costs a microtask.
+ * Creates the scheduler of one extraction. Its tick() calls check(); when more than the time slice has passed since
+ * the last yield, it yields to a macrotask, with or without a signal, so that timers and other callers get a turn;
+ * then checks the signal again.
  */
 export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_SLICE_MS): Scheduler {
   let lastYield = performance.now()
@@ -37,7 +38,7 @@ export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_
     check,
     async tick(): Promise<void> {
       check()
-      if (signal !== undefined && performance.now() - lastYield > sliceMs) {
+      if (performance.now() - lastYield > sliceMs) {
         await yieldToMacrotask()
         // The time spent waiting for the timer does not count towards the next slice.
         lastYield = performance.now()
@@ -47,8 +48,9 @@ export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_
   }
 }
 
+/** Resolves in a later macrotask, through the timer taken when the module loaded (see later). */
 function yieldToMacrotask(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(() => resolve(), 0)
+    timeout(() => resolve(), 0)
   })
 }

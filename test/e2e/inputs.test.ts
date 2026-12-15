@@ -4,6 +4,7 @@
 import type { ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
+import { storedDocx } from '../helpers/adversarial.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
 
 /** `n` bytes that do not compress, the same on every run (xorshift32). */
@@ -186,4 +187,16 @@ describe('a detached (transferred) buffer is a wrong input: a TypeError, never a
     for (const call of [extract, extractText, extractPptx, extractPptxText, detectFormat])
       await expect(call(make())).rejects.toThrow(new TypeError(message))
   })
+})
+
+it('an extraction without a signal lets timers run', { timeout: 30_000 }, async () => {
+  const bytes = storedDocx(32)
+  let turns = 0
+  const timer = setInterval(() => {
+    turns++
+  }, 5)
+  const r = await extract(bytes, { limits: { maxOutputChars: Infinity, maxBlocks: Infinity } })
+  clearInterval(timer)
+  expect(r.status).toBe('ok')
+  expect(turns).toBeGreaterThanOrEqual(3)
 })

@@ -69,23 +69,39 @@ it('tick rejects with the abort reason before yielding', async () => {
   expect(rejection).toBe(reason)
 })
 
-it('tick never yields without a signal', async () => {
+it('tick yields after the time slice without a signal too', async () => {
   const s = createScheduler(undefined, 0)
-  expect(
-    await yieldsDuring(async () => {
-      for (let i = 0; i < 10; i++) await s.tick()
-    }),
-  ).toBe(false)
+  let timerRan = false
+  setTimeout(() => {
+    timerRan = true
+  }, 0)
+  await s.tick()
+  await s.tick()
+  expect(timerRan).toBe(true)
 })
-
-it('tick does not yield before the time slice has passed', async () => {
-  const s = createScheduler(new AbortController().signal, 60_000)
-  expect(
-    await yieldsDuring(async () => {
-      for (let i = 0; i < 10; i++) await s.tick()
-    }),
-  ).toBe(false)
+it('tick does not yield before the time slice has passed, with or without a signal', async () => {
+  for (const signal of [undefined, new AbortController().signal]) {
+    const s = createScheduler(signal, 60_000)
+    expect(
+      await yieldsDuring(async () => {
+        for (let i = 0; i < 10; i++) await s.tick()
+      }),
+    ).toBe(false)
+  }
 })
+it('tick yields under fake timers installed after loading', async () => {
+  // A negative slice: every tick yields. performance stays real, so the slice is measured.
+  const s = createScheduler(new AbortController().signal, -1)
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval'],
+  })
+  try {
+    await s.tick()
+    await s.tick()
+  } finally {
+    vi.useRealTimers()
+  }
+}, 2000)
 
 it('tick yields once per 50 ms slice by default, counting from the last yield', async () => {
   const now = vi.spyOn(performance, 'now').mockReturnValue(0)

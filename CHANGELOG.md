@@ -7,6 +7,11 @@
 - CI runs the built ES module in headless Chrome on the real-file fixtures.
 - CI runs the built ES module in workerd, the Cloudflare Workers runtime, on the real-file fixtures.
 
+### Changed
+
+- `extract` gives the event loop a turn after every 50 ms of parsing without a `signal` too; before, a call without a
+  signal could block it for the whole read of a stored or `inflateRaw`-decoded part.
+
 ## 2.4.1
 
 ### Fixed
