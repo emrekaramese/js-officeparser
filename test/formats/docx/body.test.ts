@@ -55,6 +55,19 @@ it('turns w:sym into Unicode (DOCX-04, D5)', async () => {
   })
   expect(r.text).toBe('α✓€')
 })
+it('reads w:sym characters of Wingdings and Wingdings 2, and leaves U+FFFD for a symbol it has no character for (DOCX-8)', async () => {
+  const sym = (font: string, char: string) => `<w:r><w:sym w:font="${font}" w:char="${char}"/></w:r>`
+  const body = w.p(
+    w.r('Tamam ') +
+      sym('Wingdings', 'F04A') +
+      w.r(' bkz. ') +
+      sym('Wingdings', 'F0E0') +
+      sym('Wingdings 2', 'F052') +
+      sym('Webdings', 'F061') +
+      sym('Wingdings 3', 'F07D'),
+  )
+  expect(await texts({ body })).toEqual(['Tamam ☺ bkz. →☑��'])
+})
 it('takes the visible text of hyperlinks (DOCX-15)', async () => {
   const r = await read({
     body: w.p(

@@ -23,9 +23,24 @@ it.each([
   ['Wingdings', 'F0FB', '✗'],
   ['Wingdings', 'F0FC', '✓'],
   ['Arial', '20AC', '€'],
-  ['Arial', 'F041', 'A'],
   [undefined, '0041', 'A'],
   ['Arial', '1F600', '😀'],
+  ['Wingdings', 'F04A', '☺'],
+  ['Wingdings', 'F04B', '😐'],
+  ['Wingdings', 'F0E0', '→'],
+  ['Wingdings', 'F0DF', '←'],
+  ['Wingdings', 'F0E8', '➡'],
+  ['Wingdings', 'F0F3', '⬄'],
+  ['Wingdings', 'F021', '✏'],
+  ['Wingdings', 'F09F', '•'],
+  ['Wingdings', '0081', '➀'],
+  ['Wingdings 2', 'F052', '☑'],
+  ['Wingdings 2', 'F054', '☒'],
+  ['wingdings 2', 'F0A3', '☐'],
+  ['Wingdings 2', 'F050', '✓'],
+  ['Wingdings', 'F020', ' '],
+  ['Webdings', 'F020', ' '],
+  ['Arial', 'F020', ' '],
 ] as const)('%s %s → %s', (font, char, out) => expect(symbolChar(font, char)).toBe(out))
 it.each([
   ['Arial', 'xyz'],
@@ -35,14 +50,25 @@ it.each([
   ['Arial', '0000'],
   ['Arial', '001F'],
   ['Arial', '110000'],
-  ['Wingdings', 'F021'],
-  ['Wingdings 2', 'F0A3'],
-  ['Webdings', 'F061'],
 ] as const)('%s %s → nothing', (font, char) => expect(symbolChar(font, char)).toBe(''))
+it.each([
+  ['Webdings', 'F061'],
+  ['Wingdings 3', 'F07D'],
+  ['Wingdings', 'F0B7'],
+  ['Wingdings', '01FC'],
+  ['Wingdings 2', 'F041'],
+  ['Symbol', 'F0F0'],
+  ['Symbol', '03B1'],
+  ['Arial', 'F041'],
+  [' Symbol', 'F061'],
+  [undefined, 'F0B7'],
+] as const)('%s %s → U+FFFD: a symbol without a character leaves a mark (DOCX-8)', (font, char) =>
+  expect(symbolChar(font, char)).toBe('�'),
+)
 
 it('maps the 160 Adobe Symbol codes whose Unicode value is outside the Private Use Area, one character each', () => {
   const chars = Array.from({ length: 0xe0 }, (_, i) => symbolChar('Symbol', (0xf020 + i).toString(16)))
-  const mapped = chars.filter((c) => c !== '')
+  const mapped = chars.filter((c) => c !== '�')
   expect(mapped).toHaveLength(160)
   expect(mapped.every((c) => c.length === 1 && !(c >= '\uE000' && c <= '\uF8FF'))).toBe(true)
 })
@@ -69,25 +95,25 @@ describe('choices the rules leave open', () => {
   it('compares the font name ignoring case only: surrounding white space makes it another font', () => {
     expect([symbolChar('SYMBOL', 'F061'), symbolChar(' Symbol', 'F061'), symbolChar('WINGDINGS', 'F0FC')]).toEqual([
       'α',
-      'a',
+      '�',
       '✓',
     ])
   })
-  it('a Symbol code outside Adobe Symbol, or one that goes to the Private Use Area, gives nothing', () => {
+  it('a Symbol code outside Adobe Symbol, or one that goes to the Private Use Area, gives U+FFFD', () => {
     // 0x7F–0x9F and 0xF0 are not in the mapping file; 0x60 (radical extender) and 0xE6 (paren top) go to the PUA.
     const codes = ['F07F', 'F080', 'F09F', 'F0F0', 'F060', 'F0E6', 'F0FE', '03B1', '2022', '0100']
-    expect(codes.map((c) => symbolChar('Symbol', c))).toEqual(codes.map(() => ''))
+    expect(codes.map((c) => symbolChar('Symbol', c))).toEqual(codes.map(() => '�'))
   })
   it('a Symbol code the mapping file gives two values takes the smallest, except those the rules name', () => {
     // 0xA4: U+2044 FRACTION SLASH and U+2215 DIVISION SLASH.
     expect(symbolChar('Symbol', 'F0A4')).toBe('\u2044')
   })
-  it('the Wingdings checkboxes also come from their low-byte codes; other Wingdings codes give nothing', () => {
+  it('the Wingdings checkboxes also come from their low-byte codes; a code without a character gives U+FFFD', () => {
     expect([symbolChar('Wingdings', '00FC'), symbolChar('Wingdings', '00A8'), symbolChar('Wingdings', '01FC')]).toEqual(
-      ['✓', '☐', ''],
+      ['✓', '☐', '�'],
     )
     expect([symbolChar('wingdings 3', '0041'), symbolChar('WEBDINGS', '0041'), symbolChar('Wingding', '0041')]).toEqual(
-      ['', '', 'A'],
+      ['�', '�', 'A'],
     )
   })
   it('another font gives the code itself: C1 controls, noncharacters and the highest code point included', () => {

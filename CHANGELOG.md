@@ -121,6 +121,9 @@
   which put text Word never shows into the output.
 - DOCX: a heading that ends with a style separator (a hidden paragraph mark) is a block of its own, and the text
   after the separator is a paragraph under it. The two were one heading before, which put body text into `path`.
+- DOCX: `w:sym` characters of Wingdings (the AutoCorrect arrows and faces, bullets, circled digits) and Wingdings 2
+  (check marks and ballot boxes) are read. A symbol the reader has no character for (Webdings, Wingdings 3, other
+  codes) now leaves U+FFFD in the text instead of nothing.
 
 ## 2.4.1
 

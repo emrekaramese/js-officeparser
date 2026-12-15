@@ -31,37 +31,137 @@ const SYMBOL: string =
   '◊\u2329\0\0\0∑\0\0\0\0\0\0\0\0\0\0' + // 0xE0
   '\0\u232A∫⌠\0⌡\0\0\0\0\0\0\0\0\0\0' // 0xF0
 
-/** The only Wingdings codes read: the ballot boxes and check marks Word writes for checkboxes. */
+/** U+FFFD: a symbol the reader has no character for. */
+const UNKNOWN = '�'
+
+/**
+ * Wingdings codes to Unicode: the characters Word's AutoCorrect and bullets use most. A code whose own character is
+ * outside the Basic Multilingual Plane's common blocks takes the nearest common one (0x21 is a pencil, 0xDF a
+ * leftwards arrow). Codes not listed give U+FFFD.
+ */
 const WINGDINGS: ReadonlyMap<number, string> = new Map([
-  [0xa8, '☐'],
-  [0xfb, '✗'],
-  [0xfc, '✓'],
-  [0xfd, '☒'],
-  [0xfe, '☑'],
+  [0x21, '✏'], // ✏ pencil
+  [0x22, '✂'], // ✂
+  [0x23, '✁'], // ✁
+  [0x28, '☎'], // ☎
+  [0x29, '✆'], // ✆
+  [0x2a, '✉'], // ✉
+  [0x45, '☜'], // ☜
+  [0x46, '☞'], // ☞
+  [0x47, '☝'], // ☝
+  [0x48, '☟'], // ☟
+  [0x4a, '☺'], // ☺ AutoCorrect :)
+  [0x4b, '\u{1F610}'], // 😐 AutoCorrect :|
+  [0x4c, '☹'], // ☹ AutoCorrect :(
+  [0x6c, '●'], // ●
+  [0x6e, '■'], // ■
+  [0x6f, '☐'], // ☐
+  [0x71, '❑'], // ❑
+  [0x72, '❒'], // ❒
+  [0x75, '◆'], // ◆
+  [0x76, '❖'], // ❖
+  [0x80, '⓪'], // ⓪
+  [0x81, '➀'], // ➀ … 0x8A ➉
+  [0x82, '➁'],
+  [0x83, '➂'],
+  [0x84, '➃'],
+  [0x85, '➄'],
+  [0x86, '➅'],
+  [0x87, '➆'],
+  [0x88, '➇'],
+  [0x89, '➈'],
+  [0x8a, '➉'],
+  [0x8b, '⓿'], // ⓿
+  [0x8c, '➊'], // ➊ … 0x95 ➓
+  [0x8d, '➋'],
+  [0x8e, '➌'],
+  [0x8f, '➍'],
+  [0x90, '➎'],
+  [0x91, '➏'],
+  [0x92, '➐'],
+  [0x93, '➑'],
+  [0x94, '➒'],
+  [0x95, '➓'],
+  [0x9f, '•'], // •
+  [0xa7, '▪'], // ▪
+  [0xa8, '☐'], // ☐
+  [0xd8, '➢'], // ➢
+  [0xdf, '←'], // ← AutoCorrect <--
+  [0xe0, '→'], // → AutoCorrect -->
+  [0xe1, '↑'], // ↑
+  [0xe2, '↓'], // ↓
+  [0xe3, '↖'], // ↖
+  [0xe4, '↗'], // ↗
+  [0xe5, '↙'], // ↙
+  [0xe6, '↘'], // ↘
+  [0xe7, '⬅'], // ⬅ AutoCorrect <==
+  [0xe8, '➡'], // ➡ AutoCorrect ==>
+  [0xe9, '⬆'], // ⬆
+  [0xea, '⬇'], // ⬇
+  [0xef, '⇦'], // ⇦
+  [0xf0, '⇨'], // ⇨
+  [0xf1, '⇧'], // ⇧
+  [0xf2, '⇩'], // ⇩
+  [0xf3, '⬄'], // ⬄ AutoCorrect <=>
+  [0xfb, '✗'], // ✗
+  [0xfc, '✓'], // ✓
+  [0xfd, '☒'], // ☒
+  [0xfe, '☑'], // ☑
+])
+
+/** Wingdings 2 codes to Unicode: its check marks, ballot boxes and plain bullets. Codes not listed give U+FFFD. */
+const WINGDINGS_2: ReadonlyMap<number, string> = new Map([
+  [0x4f, '✗'], // ✗
+  [0x50, '✓'], // ✓
+  [0x51, '☒'], // ☒
+  [0x52, '☑'], // ☑
+  [0x53, '☒'], // ☒
+  [0x54, '☒'], // ☒
+  [0x98, '●'], // ●
+  [0x99, '○'], // ○
+  [0xa2, '■'], // ■
+  [0xa3, '☐'], // ☐
 ])
 
 /**
- * The Unicode text of the `w:sym` whose `w:font` is `font` and whose `w:char` is `char` (spec §8.3):
+ * Whether the font named `name`, in lower case, is a symbol font: Symbol, or a name that starts with `wingdings` or
+ * `webdings`.
+ */
+function isSymbolName(name: string | undefined): boolean {
+  return name !== undefined && (name === 'symbol' || name.startsWith('wingdings') || name.startsWith('webdings'))
+}
+
+/**
+ * The Unicode text of the `w:sym` whose `w:font` is `font` and whose `w:char` is `char` (spec §8.3), by these rules in
+ * order (the font name is compared ignoring case):
  *
- * - `char` is a hexadecimal code; a code in F000–F0FF (where symbol fonts put their glyphs) is its low byte. Nothing
- *   when it is absent or empty, not hexadecimal, below 0x20 (after that step too), a surrogate (U+D800–U+DFFF) or
- *   above U+10FFFF.
- * - The font name is compared ignoring case. `Symbol`: the Adobe Symbol encoding (see SYMBOL); a code outside it gives
- *   nothing. `Wingdings`: only its checkbox characters (see WINGDINGS). Any other font whose name starts with
- *   `wingdings` or `webdings`: nothing. Any other font, or none: the code itself.
+ * 1. `char` is a hexadecimal code; nothing when it is absent or empty, or not hexadecimal.
+ * 2. A code in F000–F0FF (where symbol fonts put their glyphs) is its low byte. Nothing when the code is then below
+ *    0x20, a surrogate (U+D800–U+DFFF) or above U+10FFFF.
+ * 3. A space (0x20) in F000–F0FF or in a symbol font (Symbol, a name that starts with `wingdings` or `webdings`) is a
+ *    space.
+ * 4. `Symbol`, `Wingdings` and `Wingdings 2`: the character of the code in its table (SYMBOL, the Adobe Symbol
+ *    encoding; WINGDINGS; WINGDINGS_2); U+FFFD when the table has none, a code above 0xFF included.
+ * 5. Any other font whose name starts with `wingdings` or `webdings` (no table): U+FFFD.
+ * 6. Any other font, or none: U+FFFD for a code in F000–F0FF, else the code itself.
+ *
+ * U+FFFD leaves a mark where a symbol was that the reader has no character for (DOCX-8).
  */
 export function symbolChar(font: string | undefined, char: string | undefined): string {
   const hex = char === undefined ? undefined : HEX.exec(char)?.[1]
   if (hex === undefined) return ''
   let code = Number.parseInt(hex, 16)
-  if (code >= 0xf000 && code <= 0xf0ff) code -= 0xf000
+  const pua = code >= 0xf000 && code <= 0xf0ff
+  if (pua) code -= 0xf000
   if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return ''
   const name = font?.toLowerCase()
+  if (code === 0x20 && (pua || isSymbolName(name))) return ' '
   if (name === 'symbol') {
-    const c = SYMBOL[code - 0x20]
-    return c === undefined || c === '\0' ? '' : c
+    const c = code <= 0xff ? SYMBOL[code - 0x20] : undefined
+    return c === undefined || c === '\0' ? UNKNOWN : c
   }
-  if (name === 'wingdings') return WINGDINGS.get(code) ?? ''
-  if (name?.startsWith('wingdings') || name?.startsWith('webdings')) return ''
-  return String.fromCodePoint(code)
+  if (name === 'wingdings') return WINGDINGS.get(code) ?? UNKNOWN
+  if (name === 'wingdings 2') return WINGDINGS_2.get(code) ?? UNKNOWN
+  if (isSymbolName(name)) return UNKNOWN
+  return pua ? UNKNOWN : String.fromCodePoint(code)
 }
