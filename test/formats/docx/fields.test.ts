@@ -322,3 +322,16 @@ describe('choices the rules leave open', () => {
     expect(await texts(body)).toEqual(['derinde değil', 'ilki sayılır', 'kutu değil', '☐', 'dış metin'])
   })
 })
+it('a SYMBOL field gives its character and a MACROBUTTON field its display text (DOCX-18)', async () => {
+  const f = (instruction: string) => fld('begin') + instr(instruction) + fld('end')
+  expect(await texts(w.p(w.r('Sıcaklık 25') + f(' SYMBOL 176 \\f "Symbol" ') + w.r('C')))).toEqual(['Sıcaklık 25°C'])
+  expect(await texts(w.p(f(' MACROBUTTON NoMacro [Adınızı yazmak için tıklayın] ') + w.r(' ← istem')))).toEqual([
+    '[Adınızı yazmak için tıklayın] ← istem',
+  ])
+  // Nested in the instruction of another field it is not text; with a result of its own the result is.
+  const outer =
+    fld('begin') + instr(' IF ') + f(' SYMBOL 176 ') + instr(' = 1 "a" "b" ') + fld('separate') + w.r('b') + fld('end')
+  expect(await texts(w.p(outer))).toEqual(['b'])
+  const withResult = fld('begin') + instr(' SYMBOL 176 ') + fld('separate') + w.r('sonuç') + fld('end')
+  expect(await texts(w.p(withResult))).toEqual(['sonuç'])
+})

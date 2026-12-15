@@ -135,6 +135,8 @@
 - DOCX: each character of a run whose own font is a symbol font takes the font of its range: `w:ascii` for
   U+0000–U+007F, `w:hAnsi` above. An `é` in a run whose `w:ascii` is Symbol and whose `w:hAnsi` is Times New Roman
   stays `é`; it was U+FFFD. An absent attribute no longer takes the font of the other one.
+- DOCX: a `SYMBOL` field gives the character it shows and a `MACROBUTTON` field its display text; both have no result
+  and were left out.
 - DOCX: a table cell marked as the continuation of a vertical merge (`w:vMerge`) with no merge above it is read as a
   cell of its own. Its text was dropped without a warning.
 - Markup compatibility: an `mc:Choice` whose `Requires` names a namespace that is not an Office one is not read; the

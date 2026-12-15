@@ -156,3 +156,26 @@ it('an open field in its result has lost nothing; a field nested in it that neve
   f.reset()
   expect(f.lost).toBe(0)
 })
+it('a SYMBOL or MACROBUTTON field without a result gives the text it shows; the instruction is kept to 255 characters', () => {
+  const end = (...instruction: string[]) => {
+    const f = new FieldStack(8, 'p')
+    f.begin()
+    for (const part of instruction) f.instruction(part)
+    return f.end()
+  }
+  expect(end(' SYMBOL 183 ', '\\f "Symbol" \\s 11')).toBe('•')
+  expect(end(' symbol 0xB0 \\f Symbol')).toBe('°')
+  expect(end(' SYMBOL 252 \\f "Wingdings"')).toBe('✓')
+  expect(end(' SYMBOL 8364 \\u ')).toBe('€')
+  expect(end(' SYMBOL 97 \\f "Webdings" ')).toBe('�')
+  expect([end(' SYMBOL x '), end(' SYMBOL '), end(' SYMBOLS 65 ')]).toEqual(['', '', ''])
+  expect(end(' MACROBUTTON  AcceptAllChangesShown   Tıkla  ve yaz ')).toBe('Tıkla  ve yaz')
+  expect([end(' MACROBUTTON NoMacro'), end(' MACROBUTTON ')]).toEqual(['', ''])
+  expect(end(` MACROBUTTON M ${'a'.repeat(300)}`)).toBe('a'.repeat(240))
+  // A field that has a result shows its result, not this text.
+  const f = new FieldStack(8, 'p')
+  f.begin()
+  f.instruction(' SYMBOL 183 \\f "Symbol" ')
+  f.separate()
+  expect(f.end()).toBe('')
+})
