@@ -1,8 +1,10 @@
 // The adversarial set of the alpha.0 bar (spec §13): ZIP and XML attacks through the public entry point.
 import type { TableBlock } from '../../src/index.ts'
 import { extract } from '../../src/index.ts'
-import { asSuccess, concat, enc } from '../helpers/common.ts'
+import { asFailure, asSuccess, concat, enc } from '../helpers/common.ts'
+import { buildDocx } from '../helpers/docx.ts'
 import { buildFiles, buildPptx, overlappingPptx, shape } from '../helpers/pptx.ts'
+import { rawZip } from '../helpers/raw-zip.ts'
 import { zip } from '../helpers/zip.ts'
 
 it.each([
@@ -83,4 +85,21 @@ it('__proto__ and constructor as entry names, relationship ids and part names ne
   const block = r.blocks[0]
   if (block === undefined) return expect.fail('no block')
   for (const o of [r, r.metadata, block, block.source]) expect(Object.getPrototypeOf(o)).toBe(Object.prototype)
+})
+
+it('names from the archive reach a message cut and without control characters', async () => {
+  const name = 'a\n[CRITICAL] fake line\u001b[2J.xml'
+  const twice = rawZip([
+    { name, data: enc('<a/>') },
+    { name, data: enc('<a/>') },
+  ])
+  const message = asFailure(await extract(twice)).error.message
+  expect(message).toContain('[CRITICAL] fake line')
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the test is about them
+  expect(message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/)
+  const main = `word/${'x'.repeat(50_000)}.xml`
+  const broken = asFailure(
+    await extract(buildDocx({ body: '', mainPart: main, parts: { [main]: '<w:document' } })),
+  ).error
+  expect([broken.code, broken.part?.length, broken.message.length <= 1025]).toEqual(['CORRUPT', 1025, true])
 })

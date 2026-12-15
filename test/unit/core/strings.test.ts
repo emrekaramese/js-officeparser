@@ -1,4 +1,4 @@
-import { detach, StringJoiner } from '../../../src/core/strings.ts'
+import { detach, StringJoiner, tidy } from '../../../src/core/strings.ts'
 import { bigString, MiB, retainedBytes } from '../../helpers/heap.ts'
 
 it('returns a string equal to its argument', () => {
@@ -72,4 +72,12 @@ describe('StringJoiner', () => {
     expect(joined.held).toBeLessThan(4 * MiB)
     expect(joined.kept).toBeLessThan(4 * MiB)
   })
+})
+
+it('tidy turns control characters into spaces and cuts a long text', () => {
+  expect(tidy('a\nb\u001b[2Jc\u0085d')).toBe('a b [2Jc d')
+  expect(tidy('kısa metin')).toBe('kısa metin')
+  const long = tidy('x'.repeat(5000))
+  expect([long.length, long.endsWith('…')]).toEqual([1025, true])
+  expect(tidy('abcdef', 3)).toBe('abc…')
 })

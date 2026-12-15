@@ -23,7 +23,7 @@ import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
 import { hasText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
-import { detach, hash } from './strings'
+import { detach, hash, tidy } from './strings'
 
 // The output of one extraction (spec §7, §8.1, §9). Readers add every block as soon as they produce it, so the
 // output budget stops reading at once and memory stays bounded by the output limits. The one sanctioned exception is
@@ -523,7 +523,7 @@ export class ResultBuilder implements BlockSink {
    * is named as long as the document makes it, and a document can name many, so what is kept of them is bounded (spec
    * §9: a small file cannot produce a huge result): a warning shows the first MAX_PART characters of the name, names
    * that differ anywhere stay different parts, and the first MAX_SKIPPED parts are named; one more warning, with no
-   * part, says that more were skipped.
+   * part, says that more were skipped. The message has no control characters and at most 1,024 characters (see tidy).
    */
   skipPart(part: string, reason: string): void {
     this.#open()
@@ -546,7 +546,7 @@ export class ResultBuilder implements BlockSink {
     keys.add(key)
     this.#warnings.push({
       code: 'PART_SKIPPED',
-      message: `The part could not be read and was skipped: ${reason}`,
+      message: tidy(`The part could not be read and was skipped: ${reason}`),
       part: clip(part, MAX_PART),
     })
   }

@@ -14,6 +14,21 @@ export function detach(s: string): string {
   return s.length < MIN_VIEW_LENGTH ? s : ` ${s}`.slice(1)
 }
 
+// The C0 and C1 control characters and DEL: U+0000–U+001F and U+007F–U+009F.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g
+
+/**
+ * `text` for an error or warning message: every control character (U+0000–U+001F, U+007F–U+009F) becomes a space, and
+ * a text longer than `max` characters is cut to its first `max` and `…`. A name taken from the archive can then neither
+ * forge a line of a log nor make a message tens of kilobytes long. A short text without control characters is returned
+ * as it is.
+ */
+export function tidy(text: string, max = 1024): string {
+  const out = text.replace(CONTROL_CHARACTERS, ' ')
+  return out.length > max ? detach(`${out.slice(0, max)}…`) : out
+}
+
 /** The number of pieces a StringJoiner joins into one string at a time. */
 const JOIN_BATCH = 1024
 

@@ -376,7 +376,11 @@ describe('a part whose own name is past the bound: its relationships are not rea
         buildXlsx({ sheets: [{ name: 'S', rows: [['x']] }], paths: { workbook: `${folder}/workbook.xml` } }),
       ),
     )
-    expect(f.error).toMatchObject({ code: 'CORRUPT', part: `${folder}/_rels/workbook.xml.rels`, message: MESSAGE })
+    expect(f.error).toMatchObject({
+      code: 'CORRUPT',
+      part: `${`${folder}/_rels/workbook.xml.rels`.slice(0, 1024)}…`,
+      message: MESSAGE,
+    })
   })
 })
 

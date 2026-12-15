@@ -29,6 +29,9 @@
 - A part that is always read to its end (relationships, content types, shared strings, styles, numbering, a worksheet,
   SmartArt data) fails with `LIMIT_EXCEEDED` before it is read when its declared size is over `maxEntryBytes` or over
   what is left of `maxTotalBytes`, as it already did with `inflateRaw`.
+- Error and warning messages hold no control characters and at most 1,024 characters, and `error.part` at most 1,024,
+  as `warning.part` already did: names taken from the archive can no longer forge a log line or grow a message to tens
+  of kilobytes.
 
 ### Output changes
 
@@ -40,6 +43,7 @@
 - Content type declarations past the first `maxEntries` are ignored.
 - A damaged archive whose side part declares a size over a limit fails with `LIMIT_EXCEEDED` instead of skipping the
   part.
+- `PART_SKIPPED` messages hold no control characters and at most 1,024 characters.
 
 ## 2.4.1
 

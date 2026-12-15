@@ -16,8 +16,10 @@ import { type ByteSource, toSource } from '../io/source'
 import { readMetadata } from '../opc/core-props'
 import type { OpcPackage } from '../opc/package'
 import { type Detection, detect } from '../sniff/detect'
+import { clip } from '../xml/tokenizer'
 import { type Ctx, createCtx } from './context'
 import { ResultBuilder, StopReading } from './result'
+import { tidy } from './strings'
 
 // One extract call (spec §5.1, §6, §6.1): input → detection → reader or converter → result, with every error mapped
 // by the throwing rule of spec §6.
@@ -104,6 +106,9 @@ const INTERNAL_MESSAGE =
 
 type FailureError = ExtractFailure['error']
 
+/** The most characters of a part name a failed result shows, as a PART_SKIPPED warning does (MAX_PART in result.ts). */
+const MAX_PART_CHARS = 1024
+
 /**
  * Extracts the text of `input` (spec §6). Rejects only with a TypeError or RangeError for a wrong input or option,
  * with the caller's own error when reading the input fails, and with `signal.reason` once the signal is aborted;
@@ -189,18 +194,19 @@ class Run {
   /**
    * The failed result `err` becomes: a DocError keeps its code, message, part and limit (never its cause) and names
    * its own format, else the format detected last; anything else is a bug (or a failing inflateRaw hook) and becomes
-   * INTERNAL with `err` as its hidden cause.
+   * INTERNAL with `err` as its hidden cause. The message has no control characters and at most 1,024 characters (see
+   * tidy), and the part at most 1,024, as a warning's: both may carry names taken from the archive.
    */
   failed(err: unknown): ExtractFailure {
     if (err instanceof DocError) {
-      const error: FailureError = { code: err.code, message: err.message }
-      if (err.part !== undefined) error.part = err.part
+      const error: FailureError = { code: err.code, message: tidy(err.message) }
+      if (err.part !== undefined) error.part = clip(err.part, MAX_PART_CHARS)
       if (err.limit !== undefined) error.limit = err.limit
       return this.#result(err.format ?? this.#format ?? 'unknown', error)
     }
     return this.#result(
       this.#format ?? 'unknown',
-      withCause({ code: 'INTERNAL', message: INTERNAL_MESSAGE + messageOf(err) }, err),
+      withCause({ code: 'INTERNAL', message: tidy(INTERNAL_MESSAGE + messageOf(err)) }, err),
     )
   }
 
