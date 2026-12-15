@@ -601,3 +601,29 @@ it('a shared string index past the table is left empty with the same warning as 
   ])
   await expectParity(spec)
 })
+it('a row cut in its middle gives no shared-string count, as XLSX', async () => {
+  const spec: XlsbSpec = {
+    sst: ['a'],
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          { r: 1, cells: [{ c: 1, t: 'isst', v: 0 }] },
+          {
+            r: 2,
+            cells: [
+              { c: 1, t: 'isst', v: 9 },
+              { c: 2, t: 'rk', v: 42 },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), { limits: { maxCells: 1 } }))
+  expect([r.status, r.warnings.map((w) => [w.code, w.kind ?? w.limit])]).toEqual([
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxCells']],
+  ])
+  await expectParity(spec, { limits: { maxCells: 1 } })
+})

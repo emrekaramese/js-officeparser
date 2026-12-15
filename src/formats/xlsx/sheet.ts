@@ -149,7 +149,8 @@ export interface CellCtx {
  * - none, or `n`: a number when the trimmed text is an XSD double of at most 64 characters that is finite, written by
  *   the format of the cell's style (numberCell); else the text as it is (`INF`, `NaN`) `[Plan kararı]`;
  * - `s`: the shared string at the trimmed index, when it is an integer and there is one; else no cell, counted for the
- *   sheet's CONTENT_SKIPPED warning of kind 'shared-string' (CEK-15; an empty entry is an empty cell, not counted);
+ *   sheet's CONTENT_SKIPPED warning of kind 'shared-string' (CEK-15) unless the value is white space only (no value,
+ *   as `<v></v>`); an empty entry is an empty cell, not counted;
  * - `b`: true for `1` or `true`, false for `0` or `false` (trimmed), written `TRUE` and `FALSE` (XLSX-29); else no
  *   cell;
  * - `e`: the trimmed text (`#N/A`);
@@ -162,12 +163,11 @@ export interface CellCtx {
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
  * (rich value: a picture in the cell, IMAGE(), a linked data type) gives an UNSUPPORTED_CONTENT warning of kind
  * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. A cell `s`
- * that names no shared string is counted with sb.sharedStringMissing. None is counted for a cell that sb.excludes leaves
- * out. All are counted per row and committed when the row ends, so that a row cut in its middle (its cell refused, the
- * row dropped whole) gives none, nor do the cells after the cut. A row
- * the builder holds whole and leaves out later still gives them: the one row held past maxCells that the table drops
- * once the next row's first filled cell cuts the sheet, and the rows end() drops; the sheet is then partial, with
- * OUTPUT_TRUNCATED. The formulas are given to the builder as their rows end (it warns in end()), and the rich-value
+ * that names no shared string is counted with sb.sharedStringMissing. None is counted for a cell that sb.excludes
+ * leaves out. All are counted per row and committed when the row ends, so that a row cut in its middle (its cell
+ * refused, the row dropped whole) gives none, nor do the cells after the cut. A row the builder holds whole and leaves
+ * out later still gives them: the one row held past maxCells that the table drops once the next row's first filled
+ * cell cuts the sheet, and the rows end() drops; the sheet is then partial, with OUTPUT_TRUNCATED. The formulas are given to the builder as their rows end (it warns in end()), and the rich-value
  * cells of the committed rows by warnRichValues, once, after the part is parsed: a part that fails gives neither, as
  * the rollback of its blocks keeps warnings.
  *
@@ -422,7 +422,8 @@ export class WorksheetReader implements XmlHandler {
         const strings = this.#ctx.strings
         const index = unsignedInt(raw, strings.length)
         if (index !== undefined && index < strings.length) return this.#textValue(strings[index] as string)
-        this.#noString = true
+        // A value of white space only names nothing, as one that is empty: the cell has no value.
+        if (raw.trim() !== '') this.#noString = true
         return false
       }
       case 'b': {

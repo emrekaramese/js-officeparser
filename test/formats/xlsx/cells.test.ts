@@ -653,3 +653,18 @@ it('a cell that names a shared string the workbook does not have is left empty w
     0,
   ])
 })
+it('a cell of type s whose value is only white space has no value: it is empty and not counted', async () => {
+  const { r, t } = await table({ sheets: [{ name: 'S', rows: [[{ t: 's', v: ' ' }, { t: 's', v: '' }, 42]] }] })
+  expect([r.status, t?.rows, r.warnings]).toEqual(['ok', [[42]], []])
+})
+it('a row cut in its middle gives no shared-string count: its cells are dropped whole', async () => {
+  // Row 2's first filled cell (B2) widens the table past maxCells: the row is cut, A2's missing string with it.
+  const r = await book(
+    { sheets: [{ name: 'S', rows: [[inline('a')], [{ t: 's', v: '9' }, 42]] }] },
+    { limits: { maxCells: 1 } },
+  )
+  expect([r.status, r.warnings.map((w) => [w.code, w.kind ?? w.limit])]).toEqual([
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxCells']],
+  ])
+})

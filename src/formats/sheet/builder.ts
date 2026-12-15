@@ -413,9 +413,9 @@ export class SheetBuilder {
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
-   *  The hidden rows and columns are counted, and the formula and skipped-cell warnings given, first: a rollback of the
-   *  sheet's blocks (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held
-   *  follows the table, unless the sheet was cut.
+   *  The hidden rows and columns are counted, and the formula and skipped-cell warnings given, first: a rollback of
+   *  the sheet's blocks (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing
+   *  text held follows the table, unless the sheet was cut.
    *
    *  Synchronous: it builds the rows of the table that prepare() did not (all of them when it was not called), in one
    *  pass bounded by what is held and by the merge visits, which never pass the default limits' bound or the held rows
