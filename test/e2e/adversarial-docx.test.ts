@@ -20,14 +20,15 @@ it.each([
     part: 'word/document.xml',
   })
 })
-it('fields nested deeper than maxXmlDepth are LIMIT_EXCEEDED; one unclosed field hides only the rest of its story', async () => {
+it('fields nested deeper than maxXmlDepth are LIMIT_EXCEEDED; one field that never ends hides the rest of its story and says so', async () => {
   expect(asFailure(await run({ body: w.p(fld('begin').repeat(600)) })).error).toMatchObject({
     code: 'LIMIT_EXCEEDED',
     limit: 'maxXmlDepth',
   })
   expect(await run({ body: w.para('önce') + w.p(fld('begin') + w.r('sonra')) })).toMatchObject({
-    status: 'ok',
+    status: 'partial',
     text: 'önce',
+    warnings: [{ code: 'CONTENT_SKIPPED', kind: 'field', part: 'word/document.xml', count: 5 }],
   })
 })
 it('a giant gridSpan is cut to the columns; a table over maxCells is cut', async () => {

@@ -40,15 +40,60 @@ it('a TOC field spanning paragraphs keeps its entries and page numbers (Review F
     w.para('Gövde')
   expect(await texts(body)).toEqual(['Giriş 1', 'Yöntem 3', 'Gövde'])
 })
-it('a stray end is ignored; an unclosed field hides only the rest of its story', async () => {
+const FIELD = (part: string, count: number) => ({
+  code: 'CONTENT_SKIPPED',
+  message: 'A field that never ends hides the text after it',
+  part,
+  kind: 'field',
+  count,
+})
+const vml = (paras: string) =>
+  `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${paras}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+
+it('a stray end is ignored; a field that never ends hides the rest of its story, with a warning (DOCX-7)', async () => {
   expect(await texts(w.p(fld('end') + w.r('metin')))).toEqual(['metin'])
-  expect(
-    await texts(w.para('önce') + w.p(fld('begin') + instr(' REF x ') + w.r('kayıp')) + w.para('kayıp da')),
-  ).toEqual(['önce'])
+  const r = await read({
+    body: w.para('önce') + w.p(fld('begin') + instr(' REF x ') + w.r('kayıp')) + w.para('kayıp da'),
+  })
+  expect([r.status, r.text, r.warnings]).toEqual(['partial', 'önce', [FIELD('word/document.xml', 13)]])
+})
+it('a field left open after its separator, or with no text after it, hides nothing and gives no warning', async () => {
+  const shown = await read({
+    body: w.p(fld('begin') + instr(' DATE ') + fld('separate') + w.r('01.01.2024')) + w.para('sonra'),
+  })
+  expect([shown.status, shown.text, shown.warnings]).toEqual(['ok', '01.01.2024\n\nsonra', []])
+  const last = await read({ body: w.para('önce') + w.p(fld('begin') + instr(' PAGE ')) })
+  expect([last.status, last.text, last.warnings]).toEqual(['ok', 'önce', []])
+})
+it('counts what the open field hides in the cells and paragraphs after it', async () => {
+  const open = w.p(w.r('H1') + fld('begin') + instr(' REF x ') + w.r('gizli'))
+  const r = await read({
+    body:
+      w.tbl(w.tr(w.tc(open) + w.tc(w.para('H2'))) + w.tr(w.tc(w.para('A2')) + w.tc(w.para('B2'))), 2) +
+      w.para('Sonra.'),
+  })
+  // gizli (5) + H2 (2) + A2 (2) + B2 (2) + Sonra. (6)
+  expect([r.status, r.text, r.warnings]).toEqual(['partial', 'H1', [FIELD('word/document.xml', 17)]])
+})
+it('a text box and a header report their own open fields; a box in a hidden field counts for the field around it', async () => {
+  const box = await read({
+    body:
+      w.p(w.r('Çapa') + vml(w.p(fld('begin') + instr(' REF y ') + w.r('kutu-gizli')) + w.para('kutu-ikinci'))) +
+      w.para('Gövde devam.'),
+  })
+  // kutu-gizli (10) + kutu-ikinci (11); the body goes on after the box.
+  expect([box.text, box.warnings]).toEqual(['Çapa\n\nGövde devam.', [FIELD('word/document.xml', 21)]])
+  const around = await read({ body: w.p(fld('begin') + instr(' REF z ') + w.r('a') + vml(w.para('kutu'))) })
+  expect([around.status, around.warnings]).toEqual(['partial', [FIELD('word/document.xml', 5)]])
+  const header = await read({
+    body: `${w.para('x')}<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr>`,
+    headers: { rIdH1: w.p(fld('begin') + instr(' REF x ') + w.r('gizli üst')) },
+  })
+  expect([header.text, header.warnings]).toEqual(['x', [FIELD('word/header-rIdH1.xml', 9)]])
 })
 it('fields nested deeper than maxXmlDepth fail the document with LIMIT_EXCEEDED', async () => {
   const nested = (n: number) => w.p(fld('begin').repeat(n) + w.r('x'))
-  expect((await read({ body: nested(8) }, { limits: { maxXmlDepth: 8 } })).status).toBe('empty')
+  expect((await read({ body: nested(8) }, { limits: { maxXmlDepth: 8 } })).status).toBe('partial')
   expect(asFailure(await readDocument({ body: nested(9) }, { limits: { maxXmlDepth: 8 } })).error).toEqual({
     code: 'LIMIT_EXCEEDED',
     message: 'Fields are nested deeper than maxXmlDepth (8)',

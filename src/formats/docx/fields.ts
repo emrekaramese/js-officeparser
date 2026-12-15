@@ -19,6 +19,8 @@ interface Field {
   checked: boolean
   /** The entry dropDown gave it. */
   entry: string
+  /** The characters of text hidden while it was the outermost open field that hides the text (see FieldStack.hide). */
+  hidden: number
 }
 
 /** The text that stands for a checkbox (DOCX-26): `☒` checked, `☐` not. */
@@ -47,6 +49,10 @@ function isFormValue(type: string): boolean {
  * given (StoryReader gives one bounded by the output limit). A step costs at most those 64 characters; dropDown one
  * copy of its entry. The fields of a text box are a FieldStack of their own (StoryReader): the fields open around the
  * box (`outside`) count towards `maxDepth` too, so all the stacks open at once hold at most `maxDepth` fields.
+ *
+ * A field that never ends hides the text after it (DOCX-7): the text met while fields hide it (hide) is counted for the
+ * outermost open field that hides it, and forgotten with that field when it ends; a field nested in an instruction is
+ * hidden legitimately. What the fields still open and still hiding have counted is `lost`.
  */
 export class FieldStack {
   readonly #maxDepth: number
@@ -56,6 +62,8 @@ export class FieldStack {
   readonly #outside: number
   /** The number of open fields that hide the text (Field.hides). */
   #hiding = 0
+  /** The index of the outermost open field that hides the text; -1 when none does. */
+  #outer = -1
 
   /**
    * `maxDepth`: limits.maxXmlDepth, the most fields open at once; `part`: the story part, for that error; `outside`:
@@ -65,6 +73,16 @@ export class FieldStack {
     this.#maxDepth = maxDepth
     this.#part = part
     this.#outside = outside
+  }
+
+  /**
+   * The characters of text that the open fields that still hide it have hidden (see hide): what a field that never ends
+   * has hidden once its story or text box ends.
+   */
+  get lost(): number {
+    let lost = 0
+    for (const field of this.#fields) if (field.hides) lost += field.hidden
+    return lost
   }
 
   /** The number of fields open at once in this stack and those around it. */
@@ -90,8 +108,18 @@ export class FieldStack {
         limit: 'maxXmlDepth',
         part: this.#part,
       })
-    this.#fields.push({ instruction: '', result: false, hides: true, checked: false, entry: '' })
+    if (this.#hiding === 0) this.#outer = this.#fields.length
+    this.#fields.push({ instruction: '', result: false, hides: true, checked: false, entry: '', hidden: 0 })
     this.#hiding++
+  }
+
+  /**
+   * Counts `n` characters of text met while the fields hide it, for the outermost open field that hides it; nothing
+   * when none does.
+   */
+  hide(n: number): void {
+    const field = this.#fields[this.#outer]
+    if (field !== undefined) field.hidden += n
   }
 
   /** Adds `text` to the instruction of the innermost open field, up to its first 64 characters; none: nothing. */
@@ -118,7 +146,7 @@ export class FieldStack {
   end(): string {
     const field = this.#fields.pop()
     if (field === undefined) return ''
-    if (field.hides) this.#hiding--
+    if (field.hides && --this.#hiding === 0) this.#outer = -1
     const type = typeOf(field.instruction)
     if (type === 'FORMCHECKBOX') return checkBoxText(field.checked)
     return type === 'FORMDROPDOWN' ? field.entry : ''
@@ -140,6 +168,7 @@ export class FieldStack {
   reset(): void {
     this.#fields.length = 0
     this.#hiding = 0
+    this.#outer = -1
   }
 
   /** Recounts `field`, the innermost open field, after its instruction or its phase changed. */
@@ -147,6 +176,8 @@ export class FieldStack {
     const hides = !field.result || isFormValue(typeOf(field.instruction))
     if (hides === field.hides) return
     field.hides = hides
-    this.#hiding += hides ? 1 : -1
+    if (hides) {
+      if (this.#hiding++ === 0) this.#outer = this.#fields.length - 1
+    } else if (--this.#hiding === 0) this.#outer = -1
   }
 }

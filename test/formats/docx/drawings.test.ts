@@ -418,6 +418,7 @@ describe('choices the rules leave open', () => {
         sectionKind: () => undefined,
         smartArt: new Map(),
         warn: ignore,
+        skipped: ignore,
         chunks: new Map(),
         stop: (): never => {
           throw new Error('No altChunk is played here')

@@ -255,6 +255,7 @@ async function readBody(
     sectionKind: NO_SECTION_KIND,
     smartArt,
     warn: (kind) => out.warnUnsupported(part, kind),
+    skipped: (kind, count) => out.warnSkipped(part, kind, count),
     chunks: 'unsupported',
     stop: (limit) => {
       out.stop(limit)

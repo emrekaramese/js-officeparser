@@ -76,6 +76,9 @@
   example a document that is one HTML altChunk or one chart) has `status: 'partial'` instead of `'empty'`.
 - A DOCX, PPTX, XLSX or XLSB file whose only content is pictures has `status: 'partial'` and `UNSUPPORTED_CONTENT`
   warnings of kind `'image'`, instead of an empty result without warnings.
+- A DOCX field that is still in its instruction when its story or text box ends no longer hides the text after it
+  silently: the result has `status: 'partial'` and a `CONTENT_SKIPPED` warning of kind `'field'` whose `count` is the
+  number of characters hidden.
 
 ## 2.4.1
 

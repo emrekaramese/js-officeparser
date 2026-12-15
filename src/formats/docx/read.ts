@@ -1,4 +1,4 @@
-import type { WarningKind } from '../../api/types'
+import type { SkippedKind, WarningKind } from '../../api/types'
 import { claim, isSkippable, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/result'
 import type { FormatReader } from '../../core/run'
@@ -102,7 +102,8 @@ async function storyEnv(
   const smartArt = await readDiagrams(doc.pkg, part, rels, doc.out, doc.seen)
   const chunks = await readChunks(doc.pkg, part, doc.out, doc.budget)
   const warn = (kind: WarningKind): void => doc.out.warnUnsupported(part, kind)
-  return { ...doc.env, part, root, sectionKind, smartArt, chunks, warn }
+  const skipped = (kind: SkippedKind, count: number): void => doc.out.warnSkipped(part, kind, count)
+  return { ...doc.env, part, root, sectionKind, smartArt, chunks, warn, skipped }
 }
 
 /**

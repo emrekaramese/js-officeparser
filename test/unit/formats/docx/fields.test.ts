@@ -130,3 +130,29 @@ describe('choices the rules leave open', () => {
     expect(f.visible).toBe(false)
   })
 })
+
+it('counts the text an open field hides for the outermost field that hides, and forgets it when that field ends', () => {
+  const f = new FieldStack(8, 'p')
+  expect(f.lost).toBe(0)
+  f.hide(9) // nothing hides: not counted
+  f.begin() // A, in its instruction
+  f.hide(5)
+  f.begin() // B, nested in A's instruction
+  f.hide(2) // counted for A
+  expect(f.end()).toBe('')
+  expect(f.lost).toBe(7)
+  expect(f.end()).toBe('')
+  expect(f.lost).toBe(0)
+})
+it('an open field in its result has lost nothing; a field nested in it that never ends has', () => {
+  const f = new FieldStack(8, 'p')
+  f.begin()
+  f.hide(3)
+  f.separate()
+  expect(f.lost).toBe(0)
+  f.begin()
+  f.hide(4)
+  expect(f.lost).toBe(4)
+  f.reset()
+  expect(f.lost).toBe(0)
+})

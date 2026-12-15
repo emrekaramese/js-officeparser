@@ -464,6 +464,7 @@ describe('StoryReader.sections', () => {
       includeHidden: false,
       smartArt: new Map(),
       warn: ignore,
+      skipped: ignore,
       chunks: new Map(),
       stop: (): never => {
         throw new Error('No altChunk is played here')

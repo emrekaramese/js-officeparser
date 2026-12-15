@@ -1,4 +1,4 @@
-import type { WarningKind } from '../../api/types'
+import type { SkippedKind, WarningKind } from '../../api/types'
 import type { OutputLimit } from '../../core/result'
 import { detach } from '../../core/strings'
 import { hasText, TextBuffer } from '../../text/normalize'
@@ -58,6 +58,11 @@ export interface StoryEnv {
   readonly smartArt: Diagrams
   /** Reports content of the part that is not extracted: one UNSUPPORTED_CONTENT per part and kind, counted. */
   readonly warn: (kind: WarningKind) => void
+  /**
+   * Reports content of the part that was met and left out: one CONTENT_SKIPPED per part and kind, `count` summed (the
+   * characters a field that never ends hid, see StoryReader).
+   */
+  readonly skipped: (kind: SkippedKind, count: number) => void
   /**
    * The part's altChunks, read before the part (readChunks), by the Id of the part's `aFChunk` relationship: what a
    * `w:altChunk@r:id` naming it plays. 'unsupported' in an embedded document: every altChunk there is reported, never
@@ -285,6 +290,8 @@ interface OpenBox {
   readonly fields: FieldStack
   /** Whether the fields of the stories around that one show text (StoryReader.#around, before the box). */
   readonly around: boolean
+  /** StoryReader.#hider before the box. */
+  readonly hider: FieldStack | undefined
 }
 
 /** An open `w:object` (an embedded or linked object): its depth, and whether it has been found to be an OLE object. */
@@ -463,7 +470,9 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   `w:checked`, else its first `w:default`, else unchecked) and the selected entry of its first `w:ddList` (the
  *   index of its first integer `w:result`, else of its first integer `w:default`, else 0, each read only before the
  *   first `w:listEntry`; an index out of range selects ''). The text a field's end gives (FieldStack.end) is written
- *   where the field was, when visible there.
+ *   where the field was, when visible there. A field still in its instruction when its story or text box ends has
+ *   hidden the text after it: the characters it hid are reported (env.skipped, kind 'field'). Only text is counted (the
+ *   events above and a checkbox's state); a hidden equation, SmartArt diagram or altChunk is not.
  * - Content controls (DOCX-25, DOCX-26): a `w:sdt` is read through, unless its own `w:sdtPr` has a `w:showingPlcHdr`
  *   that is on (isOn) or a `w14:checkbox`: then the text of its `w:sdtContent` is not written, nor the paragraphs
  *   that start in it, though its structure is read (the fields in it still open and close; its tables keep their rows
@@ -622,6 +631,11 @@ export class StoryReader implements XmlHandler {
   #fields: FieldStack
   /** Whether the fields around the innermost open text box show text (the boxes around it, the story); true outside. */
   #around = true
+  /**
+   * Of the stacks of fields around the innermost open text box, the nearest one that hides the text: the text the box
+   * does not show for them is counted there (see #hide). Undefined outside a box, or when none hides it.
+   */
+  #hider: FieldStack | undefined = undefined
   /** The header and footer references of the body's sections (see sections). */
   readonly #sections: SectionRef[] = []
   /** The kind, type and `r:id` of each reference in #sections that names a part, as one key. */
@@ -744,7 +758,8 @@ export class StoryReader implements XmlHandler {
     }
     if (local === 'txbxContent') {
       this.#sink.beginTextBox()
-      this.#boxes.push({ depth, fields: this.#fields, around: this.#around })
+      this.#boxes.push({ depth, fields: this.#fields, around: this.#around, hider: this.#hider })
+      if (!this.#fields.visible) this.#hider = this.#fields
       this.#around = this.#visible()
       this.#fields = new FieldStack(this.#env.maxDepth, this.#env.part, this.#fields.open)
       return
@@ -817,8 +832,10 @@ export class StoryReader implements XmlHandler {
     else if (depth === this.#boxes.at(-1)?.depth) {
       // The fields still open in the box end with it.
       const box = this.#boxes.pop() as OpenBox
+      this.#reportLost()
       this.#fields = box.fields
       this.#around = box.around
+      this.#hider = box.hider
       this.#sink.endTextBox()
     } else if (depth === this.#objects.at(-1)?.depth) this.#objects.pop()
     else if (depth === this.#mathPara?.depth) this.#mathPara = undefined
@@ -831,6 +848,7 @@ export class StoryReader implements XmlHandler {
     else if (depth === table?.depth) this.#endTable()
     else if (depth === this.#storyDepth) {
       this.#storyDepth = 0
+      this.#reportLost()
       this.#fields.reset()
       // A note or comment places what its paragraphs hold in the sink, and that paragraph adds nothing (see the class).
       if (NOTES.has(this.#env.root)) this.#sink.paragraph('', PARAGRAPH)
@@ -1042,13 +1060,36 @@ export class StoryReader implements XmlHandler {
    * include.hidden.
    */
   #write(text: string, hidden?: boolean): void {
-    if (!this.#writes()) return
+    if (!this.#writes()) {
+      this.#hide(text.length)
+      return
+    }
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
     if (hidden ?? this.#runHidden(paragraph)) {
       if (!paragraph.hidden && hasText(text)) paragraph.hidden = true
       if (!this.#env.includeHidden) return
     }
     paragraph.text.append(text)
+  }
+
+  /**
+   * Counts `n` characters of text that are not written because fields hide them (see FieldStack.hide): for the open
+   * fields of the story or text box when they hide it, else for the nearest stack around the box that does (#hider).
+   * Text that a content control does not show, or that is not read while draining, is not counted.
+   */
+  #hide(n: number): void {
+    if (this.#quietDepth !== 0 || this.#drain !== undefined) return
+    if (!this.#fields.visible) this.#fields.hide(n)
+    else if (!this.#around) this.#hider?.hide(n)
+  }
+
+  /**
+   * The story or text box whose fields are #fields ends: what its fields that never end hid is reported (env.skipped,
+   * kind 'field').
+   */
+  #reportLost(): void {
+    const lost = this.#fields.lost
+    if (lost > 0) this.#env.skipped('field', lost)
   }
 
   /**
