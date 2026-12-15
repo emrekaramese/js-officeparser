@@ -472,7 +472,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   first `w:listEntry`; an index out of range selects ''). The text a field's end gives (FieldStack.end) is written
  *   where the field was, when visible there. A field still in its instruction when its story or text box ends has
  *   hidden the text after it: the characters it hid are reported (env.skipped, kind 'field'). Only text is counted (the
- *   events above and a checkbox's state); a hidden equation, SmartArt diagram or altChunk is not.
+ *   events above, and the state of a checkbox in a paragraph or as a block); a hidden equation, SmartArt diagram or
+ *   altChunk is not.
  * - Content controls (DOCX-25, DOCX-26): a `w:sdt` is read through, unless its own `w:sdtPr` has a `w:showingPlcHdr`
  *   that is on (isOn) or a `w14:checkbox`: then the text of its `w:sdtContent` is not written, nor the paragraphs
  *   that start in it, though its structure is read (the fields in it still open and close; its tables keep their rows
@@ -1174,7 +1175,8 @@ export class StoryReader implements XmlHandler {
   /**
    * An element `name` at `depth` of a namespace other than `w`, in a paragraph or where blocks go (`context`): an
    * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, an OLE
-   * object of a `w:object`, or a picture (an `a:blip`, a `v:imagedata` outside a `w:object`). Any other is read through.
+   * object of a `w:object`, or a picture (an `a:blip`, a `v:imagedata` outside a `w:object`). Any other is read
+   * through.
    */
   #foreign(name: XmlName, attrs: XmlAttrs, depth: number, context: Context): void {
     const local = name.local
@@ -1557,7 +1559,12 @@ export class StoryReader implements XmlHandler {
    */
   #endControl(): void {
     const control = this.#controls.pop() as OpenControl
-    if (!control.checkbox || control.place === 'row' || !this.#writes()) return
+    if (!control.checkbox || control.place === 'row') return
+    if (!this.#writes()) {
+      // Its state is one character of text the fields may hide (#hide).
+      this.#hide(1)
+      return
+    }
     if (control.place === 'block') {
       this.#glyphParagraph(control)
       return

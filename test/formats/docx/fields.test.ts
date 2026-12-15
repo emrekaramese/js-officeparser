@@ -144,6 +144,16 @@ it('reads content controls; skips those showing placeholder text (DOCX-25)', asy
     sdt('<w:showingPlcHdr w:val="0"/>', w.para('dolu'))
   expect(await texts(body)).toEqual(['Ayşe Yılmaz', 'Tarih:', 'dolu'])
 })
+it('the state of a w14 checkbox an open field hides is counted; the content of the checkbox is not', async () => {
+  const box =
+    '<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr>' +
+    '<w:sdtContent><w:r><w:t>☒☒</w:t></w:r></w:sdtContent></w:sdt>'
+  const inline = await read({ body: w.para('önce') + w.p(fld('begin') + instr(' REF x ') + box) })
+  expect([inline.status, inline.text, inline.warnings]).toEqual(['partial', 'önce', [FIELD('word/document.xml', 1)]])
+  const block = `<w:sdt><w:sdtPr><w14:checkbox/></w:sdtPr><w:sdtContent>${w.para('☒☒')}</w:sdtContent></w:sdt>`
+  const asBlock = await read({ body: w.para('önce') + w.p(fld('begin') + instr(' REF x ')) + block })
+  expect([asBlock.status, asBlock.text, asBlock.warnings]).toEqual(['partial', 'önce', [FIELD('word/document.xml', 1)]])
+})
 it('w14 checkboxes give their state, not their glyph (DOCX-26)', async () => {
   const box = (checked: string) =>
     `<w:sdt><w:sdtPr><w14:checkbox>${checked}<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>` +
