@@ -72,8 +72,11 @@ const CDATA_CLOSE = ']]>'
 
 /** `onProgress` runs once per this many tokens (spec §5.2: cancellation is checked about every 64K tokens). */
 const PROGRESS_INTERVAL = 65_536
-/** The longest reference accepted: `&#x`, 8 hex digits and `;`. A longer one is an error, never an overflow. */
-const MAX_REFERENCE_LENGTH = 12
+/**
+ * The longest reference accepted: '&#', 29 digits and ';' (leading zeros are legal, XML 1.0 §4.1). A longer one is
+ * an error, never an overflow.
+ */
+const MAX_REFERENCE_LENGTH = 32
 /** A start tag with this many attributes checks duplicates with a Set rather than a scan, to stay linear. */
 const DUPLICATE_SET_THRESHOLD = 8
 /**
@@ -91,8 +94,8 @@ const MAX_QUOTED = 40
 // (§2.2) and NUL. With the u flag the surrogate range matches lone surrogates only.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this matches
 const REPLACED_IN_TEXT = /\r\n?|[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/gu
-const DECIMAL_DIGITS = /^[0-9]{1,8}$/
-const HEX_DIGITS = /^[0-9A-Fa-f]{1,8}$/
+const DECIMAL_DIGITS = /^[0-9]+$/
+const HEX_DIGITS = /^[0-9A-Fa-f]+$/
 
 // XML 1.0 (fifth edition) §2.3 NameStartChar and NameChar, for names with non-ASCII characters.
 const NAME_START_CHARS =

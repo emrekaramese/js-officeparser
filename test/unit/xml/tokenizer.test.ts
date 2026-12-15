@@ -171,19 +171,19 @@ describe('references and characters', () => {
       ),
     ).toBe(`<a x=<>&"'👍>"<>&\\"'👍AB"</a>`)
   })
-  it.each([
-    '&#X41;',
-    '&#-1;',
-    '&# 1;',
-    '&#123456789;',
-    '&#x000000041;',
-    '&#x10FFFF0;',
-    '&amp',
-    '&;',
-    '& amp;',
-    '&AMP;',
-    '&ampamp;',
-  ])('rejects %s', (ref) => expect(() => collect(`<a>${ref}</a>`)).toThrow(XmlSyntaxError))
+  it.each(['&#X41;', '&#-1;', '&# 1;', '&#123456789;', '&#x10FFFF0;', '&amp', '&;', '& amp;', '&AMP;', '&ampamp;'])(
+    'rejects %s',
+    (ref) => expect(() => collect(`<a>${ref}</a>`)).toThrow(XmlSyntaxError),
+  )
+  it('accepts character references with any number of leading zeros up to 32 characters (CEK-23)', () => {
+    const longest = `&#${'0'.repeat(27)}66;` // 32 characters
+    expect(collect(`<a x="&#0000000065;">&#0000000065;&#x0000000041;&#x000000041;${longest}</a>`)).toBe(
+      '<a x=A>"AAAB"</a>',
+    )
+  })
+  it.each([`&#${'0'.repeat(28)}66;`, '&#00000000001114112;', '&#x0000000000110000;'])('rejects %s', (ref) =>
+    expect(() => collect(`<a>${ref}</a>`)).toThrow(XmlSyntaxError),
+  )
   it('replaces characters XML 1.0 forbids and lone surrogates with U+FFFD, and drops NUL', () => {
     // A literal CR in text is a line feed (XML 1.0 §2.11, D07); the &#13; below stays a CR.
     expect(collect('<a>\x01\x08\x0B\x0C\x0E\x1F\uFFFE\uFFFF|\uD800x\uDC00|\0\t\n\r\x7F</a>')).toBe(

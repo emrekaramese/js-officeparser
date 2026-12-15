@@ -63,6 +63,8 @@
   archive is still rejected.
 - A ZIP file in which two entries share a name (ignoring case) is read as long as no part that is read has that name;
   it was rejected as corrupt whatever the entries were. A part with two entries still fails the document.
+- A character reference written with more than eight digits of leading zeros (`&#0000000065;`) is read; it made the
+  part corrupt.
 
 ### Output changes
 

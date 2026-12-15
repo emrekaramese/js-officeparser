@@ -233,3 +233,6 @@ describe('choices the rules leave open', () => {
     expect(await texts({ body: w.p(w.r('dış ') + link + w.r('son')) })).toEqual(['iç', 'dış son'])
   })
 })
+it('reads character references written with leading zeros (CEK-23)', async () => {
+  expect(await texts({ body: w.p('<w:r><w:t>x&#0000000065;y&#x0000000041;z</w:t></w:r>') })).toEqual(['xAyAz'])
+})
