@@ -2,8 +2,10 @@
 import { HELD } from '../../src/core/budget.ts'
 import { extract } from '../../src/index.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
+import { buildDocx, w } from '../helpers/docx.ts'
+import { buildPptx, dataModelXml, REL, SMARTART_REL_ID, shape, smartArtDeck } from '../helpers/pptx.ts'
 import { buildXlsb } from '../helpers/xlsb.ts'
-import { buildXlsx } from '../helpers/xlsx.ts'
+import { buildXlsx, smartArtParts, xdr } from '../helpers/xlsx.ts'
 
 const KiB = 1024
 const LIMIT = 256 * KiB
@@ -72,5 +74,46 @@ describe('cell formats are charged in both workbook formats', () => {
     const styles = `<styleSheet xmlns="${NS}"><numFmts>${numFmts}</numFmts><cellXfs><xf/></cellXfs></styleSheet>`
     const r = await extract(buildXlsx({ styles, sheets: [{ name: 'S', rows: [[1]] }] }), opts)
     expect(asFailure(r).error).toEqual(exceeded('xl/styles.xml'))
+  })
+})
+
+describe('a SmartArt data model is charged wherever the diagram lives', () => {
+  const cost = HELD.diagramPoint + HELD.diagramConnection
+  /** A model of one doc point and `n` nodes with text, each a child of the doc point. */
+  const model = (n: number) =>
+    dataModelXml({
+      data: [{ type: 'doc' }, ...Array.from({ length: n }, (_, i) => ({ text: `m${i}` }))],
+      cxn: Array.from({ length: n }, (_, i) => ({ src: 0, dest: i + 1 })),
+    })
+  const pptx = (n: number) => buildPptx(smartArtDeck({ rawData: model(n) }))
+  const xlsx = (n: number) => {
+    const sa = smartArtParts({ rawData: model(n) })
+    return buildXlsx({
+      sheets: [{ name: 'S', rows: [['a']], drawing: xdr.smartArt(), drawingRels: sa.rels }],
+      extra: sa.files,
+    })
+  }
+  const docx = (n: number) => buildDocx({ body: w.para('gövde'), smartArt: { rawData: model(n) } })
+  it.each([
+    ['pptx', pptx, 'ppt/diagrams/data1.xml'],
+    ['xlsx', xlsx, 'xl/diagrams/data1.xml'],
+    ['docx', docx, 'word/diagrams/data1.xml'],
+  ] as const)('%s', async (_format, build, part) => {
+    expect(asSuccess(await extract(build(fits(cost)), opts)).status).toBe('ok')
+    expect(asFailure(await extract(build(over(cost)), opts)).error).toEqual(exceeded(part))
+  })
+  it('gives the charge back once a diagram is read: two diagrams of two thirds of the limit each are read', async () => {
+    const n = Math.floor(((2 / 3) * LIMIT) / cost)
+    const deck = smartArtDeck({ rawData: model(n) })
+    const second = {
+      shapes: shape.smartArt(),
+      rels: [{ id: SMARTART_REL_ID.dm, type: REL.diagramData, target: '../diagrams/data2.xml' }],
+    }
+    const bytes = buildPptx({
+      slides: [...deck.slides, second],
+      extra: { ...deck.extra, 'ppt/diagrams/data2.xml': model(n) },
+    })
+    const r = asSuccess(await extract(bytes, opts))
+    expect([r.status, r.blocks.length]).toEqual(['ok', 2 * n])
   })
 })

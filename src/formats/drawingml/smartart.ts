@@ -1,3 +1,4 @@
+import { HELD, type HeldBudget } from '../../core/budget'
 import { claim, type PartOutput, readRelsOrSkip, readSecondary } from '../../core/part-policy'
 import type { Scheduler } from '../../core/scheduler'
 import type { OpcPackage } from '../../opc/package'
@@ -38,7 +39,9 @@ const AFTER_STOP = true
  * - A data part that cannot be read, or whose root element is not `dgm:dataModel`, is PART_SKIPPED (readSecondary)
  *   and the result is []. A drawing part that cannot be read, or whose root element is not `dsp:drawing`, is
  *   PART_SKIPPED and the text comes from the data model: none of the drawing's text is used. Other errors (limits,
- *   aborts) are passed on.
+ *   aborts) are passed on: a data model larger than maxHeldBytes fails the document with LIMIT_EXCEEDED.
+ * - The data model's points and connections are charged to maxHeldBytes while it is read and given back once the
+ *   diagram is done, whichever way: the model lives for one diagram. The texts returned are not charged.
  * - Each part is read once (spec §9). `seen` holds the keys (see partKey) of the parts read so far: a data part in it
  *   gives [], a drawing part in it is not read again (the data model is read instead), and the parts read are added
  *   (see claim: not a part the archive lacks along with its rels part, which no attempt can read, so each attempt at
@@ -64,19 +67,23 @@ export async function readSmartArt(
   const data = followed(rels.get(dataRelId), 'diagramData')
   if (data === undefined || !claim(pkg, data.target, seen, probed)) return []
   const maxChars = pkg.ctx.limits.maxOutputChars
-  const model = new DataModelReader(data.target, maxChars)
-  if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
+  const model = new DataModelReader(data.target, maxChars, pkg.ctx.held)
+  try {
+    if (!(await readSecondary(out, data.target, () => pkg.parse(data.target, model), AFTER_STOP))) return []
 
-  const drawingRelId = model.drawingRelId
-  const drawing = drawingRelId === undefined ? undefined : followed(rels.get(drawingRelId), 'diagramDrawing')
-  // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
-  if (drawing !== undefined && pkg.has(drawing.target) && claim(pkg, drawing.target, seen, probed)) {
-    const reader = new DrawingReader(drawing.target, maxChars)
-    // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
-    if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
-      return reader.texts.list
+    const drawingRelId = model.drawingRelId
+    const drawing = drawingRelId === undefined ? undefined : followed(rels.get(drawingRelId), 'diagramDrawing')
+    // A drawing whose part is not in the package is no drawing (spec §8.2): the data model is read, without a warning.
+    if (drawing !== undefined && pkg.has(drawing.target) && claim(pkg, drawing.target, seen, probed)) {
+      const reader = new DrawingReader(drawing.target, maxChars)
+      // A drawing that cannot be read is PART_SKIPPED; its text is dropped and the data model's is read instead.
+      if (await readSecondary(out, drawing.target, () => pkg.parse(drawing.target, reader), AFTER_STOP))
+        return reader.texts.list
+    }
+    return await model.texts(pkg.ctx.scheduler)
+  } finally {
+    pkg.ctx.held.release(model.heldBytes)
   }
-  return model.texts(pkg.ctx.scheduler)
 }
 
 /** `rel` when it is of `kind` (it is internal: Rels.get finds only the relationships followed); undefined otherwise. */
@@ -132,8 +139,10 @@ function parseOrder(value: string | undefined): number | undefined {
 /**
  * Reads a SmartArt data part (`dgm:dataModel`) in one pass: the paragraph texts of each point (`dgm:ptLst/dgm:pt`,
  * by `modelId`; the first point wins for an id), the `parOf` connections (`dgm:cxnLst/dgm:cxn`, `type` default
- * `parOf`), and `dgm:extLst/a:ext/dsp:dataModelExt@relId`. A root other than `dgm:dataModel` throws CORRUPT. What it
- * keeps is bounded by the size of the part.
+ * `parOf`), and `dgm:extLst/a:ext/dsp:dataModelExt@relId`. A root other than `dgm:dataModel` throws CORRUPT. Its
+ * points and connections are charged to maxHeldBytes; its texts are bounded by the size of the part. Each point
+ * (HELD.diagramPoint) and connection (HELD.diagramConnection) is charged before it is stored, LIMIT_EXCEEDED past the
+ * limit; `heldBytes` is what the reader charged, for its caller to give back once the diagram is done.
  */
 class DataModelReader implements XmlHandler {
   /** `dsp:dataModelExt@relId`: the relationship of the host part to the diagram's cached drawing. */
@@ -141,8 +150,11 @@ class DataModelReader implements XmlHandler {
   readonly #part: string
   /** limits.maxOutputChars: the bound on the text held (see Texts, TextBuffer). */
   readonly #maxChars: number
-  /** The normalized, non-empty paragraph texts of each point by `modelId` (none for transitions and presentation points). */
-  readonly #points = new Map<string, Texts>()
+  /**
+   * The normalized, non-empty paragraph texts of each point by `modelId`; undefined for a point without a `dgm:t`
+   * whose text is taken (transitions, presentation points and points without text).
+   */
+  readonly #points = new Map<string, Texts | undefined>()
   /** The `modelId` of the first `doc` point. */
   #root: string | undefined = undefined
   /** The `parOf` connections by `srcId`, in document order. */
@@ -153,15 +165,28 @@ class DataModelReader implements XmlHandler {
   #skipDepth = 0
   /** The local name of the open child of the root (`ptLst`, `cxnLst`, `extLst`); undefined when none is open. */
   #list: string | undefined = undefined
-  /** The texts of the open point whose text is taken; undefined when none is open. */
-  #point: Texts | undefined = undefined
+  /** The open point whose text is taken, and its texts once its first `dgm:t` is open; undefined when none is open. */
+  #point: { readonly id: string; texts: Texts | undefined } | undefined = undefined
   /** The reader of the open `dgm:t` of that point. */
   #text: TextBodyReader | undefined = undefined
   #textDepth = 0
+  readonly #held: HeldBudget
+  #heldBytes = 0
 
-  constructor(part: string, maxChars: number) {
+  constructor(part: string, maxChars: number, held: HeldBudget) {
     this.#part = part
     this.#maxChars = maxChars
+    this.#held = held
+  }
+
+  /** What this reader charged to maxHeldBytes. */
+  get heldBytes(): number {
+    return this.#heldBytes
+  }
+
+  #charge(bytes: number): void {
+    this.#held.charge(this.#part, bytes)
+    this.#heldBytes += bytes
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -190,8 +215,13 @@ class DataModelReader implements XmlHandler {
       else if (this.#list === 'extLst' && name.ns === NS.a && name.local === 'ext') return
     } else if (depth === 4) {
       if (dgm && name.local === 't' && this.#point !== undefined) {
-        const texts = this.#point
-        this.#text = new TextBodyReader((p) => texts.add(p), this.#maxChars, 'block')
+        const p = this.#point
+        if (p.texts === undefined) {
+          p.texts = new Texts(this.#maxChars)
+          this.#points.set(p.id, p.texts)
+        }
+        const texts = p.texts
+        this.#text = new TextBodyReader((para) => texts.add(para), this.#maxChars, 'block')
         this.#textDepth = depth
         return
       }
@@ -237,10 +267,11 @@ class DataModelReader implements XmlHandler {
     while (stack.length > 0) {
       if (++steps % CHECK_EVERY === 0) await scheduler.tick()
       const id = stack.pop() as string
-      const point = this.#points.get(id)
-      if (point === undefined || visited.has(id)) continue
+      if (!this.#points.has(id) || visited.has(id)) continue
       visited.add(id)
-      for (const text of point.list) texts.push(text)
+      // A point without texts adds none, but its children are walked.
+      const point = this.#points.get(id)
+      if (point !== undefined) for (const text of point.list) texts.push(text)
       // Each point is visited once, so its children are sorted at most once.
       const children = this.#children.get(id)?.sort(byOrder)
       if (children !== undefined) for (let i = children.length - 1; i >= 0; i--) stack.push((children[i] as Child).id)
@@ -248,15 +279,18 @@ class DataModelReader implements XmlHandler {
     return texts
   }
 
-  /** A `dgm:pt`: its texts are kept unless its type has none or its `modelId` was taken. */
+  /**
+   * A `dgm:pt`: charged and kept unless its `modelId` was taken; its texts are taken unless its type has none (they
+   * are kept once its first `dgm:t` opens).
+   */
   #startPoint(attrs: XmlAttrs): void {
     const id = attrs.get('modelId')
     if (id === undefined || this.#points.has(id)) return
     const type = attrs.get('type')?.trim() ?? 'node'
+    this.#charge(HELD.diagramPoint)
     if (type === 'doc') this.#root ??= id
-    const texts = new Texts(this.#maxChars)
-    this.#points.set(id, texts)
-    if (!TEXTLESS_POINTS.has(type)) this.#point = texts
+    this.#points.set(id, undefined)
+    if (!TEXTLESS_POINTS.has(type)) this.#point = { id, texts: undefined }
   }
 
   /** A `dgm:cxn`: kept when it is a `parOf` connection with both ends. */
@@ -265,6 +299,7 @@ class DataModelReader implements XmlHandler {
     const src = attrs.get('srcId')
     const dest = attrs.get('destId')
     if (src === undefined || dest === undefined) return
+    this.#charge(HELD.diagramConnection)
     const child: Child = { id: dest, order: parseOrder(attrs.get('srcOrd')) }
     const children = this.#children.get(src)
     if (children === undefined) this.#children.set(src, [child])
