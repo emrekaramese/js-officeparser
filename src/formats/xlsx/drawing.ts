@@ -4,7 +4,7 @@ import { type OutputLimit, type ResultBuilder, StopReading } from '../../core/re
 import { detach } from '../../core/strings'
 import type { OpcPackage } from '../../opc/package'
 import { normalizeText } from '../../text/normalize'
-import { NS } from '../../xml/namespaces'
+import { isKnownNs, NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
 import { lastSegment, unsupportedKind } from '../drawingml/graphic'
@@ -178,7 +178,10 @@ export async function readDrawing(part: string, ctx: DrawingCtx): Promise<void> 
  * text (ResultBuilder). Connectors and every other element are skipped; the parser has chosen the branch of each
  * mc:AlternateContent (the Fallback of a chartex or slicer frame is never read). A root other than `xdr:wsDr` throws
  * CORRUPT. A state machine over the element depth: it keeps the open anchor, shape or frame and the depths of the open
- * groups, and never recurses over nesting.
+ * groups, and never recurses over nesting. An element of a namespace the reader does not know (isKnownNs; the empty
+ * namespace included) is read through below the root, as unwrapUnknown reads slides (D02): its children are read as its
+ * parent's, in a text body too. Not inside the xdr:cNvPr of a hidden xdr:sp, where an a14:compatExt is looked for where
+ * it is written.
  */
 class DrawingReader implements XmlHandler {
   /** The items, in document order. */
@@ -221,6 +224,11 @@ class DrawingReader implements XmlHandler {
   #hidden: Scope | undefined = undefined
   /** The depth of the open `xdr:cNvPr` of a hidden `xdr:sp`, which may name a legacy form control; 0 when none is. */
   #cNvPrDepth = 0
+  /**
+   * The #depth at which each open element read through (D02) was met, innermost last: such an element is not counted
+   * in #depth, so its children are read as children of its parent.
+   */
+  readonly #through: number[] = []
   /** That `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: the shape stands in for a legacy form control. */
   #standIn = false
 
@@ -234,6 +242,12 @@ class DrawingReader implements XmlHandler {
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
+    // D02: below the root, an element of a namespace the reader does not know is read through, as unwrapUnknown reads
+    // slides; not inside the xdr:cNvPr of a hidden shape, where an a14:compatExt is looked for where it is written.
+    if (this.#depth > 0 && this.#cNvPrDepth === 0 && !isKnownNs(name.ns)) {
+      this.#through.push(this.#depth)
+      return
+    }
     const depth = ++this.#depth
     if (this.#skipDepth !== 0) return
     if (this.#inner !== undefined) {
@@ -257,6 +271,10 @@ class DrawingReader implements XmlHandler {
   }
 
   end(name: XmlName): void {
+    if (this.#through.at(-1) === this.#depth) {
+      this.#through.pop()
+      return
+    }
     const depth = this.#depth--
     if (this.#skipDepth !== 0) {
       if (depth === this.#skipDepth) this.#skipDepth = 0

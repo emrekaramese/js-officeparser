@@ -35,6 +35,20 @@ const cellOf = (v: string) => [{ r: 1, cells: [{ c: 1, t: 'st' as const, v }] }]
 const CUT = Uint8Array.of(0x01, 0x64)
 
 describe('sheet drawings', () => {
+  it('reads a text box inside a wrapper of an unknown namespace, as the XLSX reader does (D02)', async () => {
+    const spec: XlsbSpec = {
+      sheets: [
+        {
+          name: 'S',
+          rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }],
+          drawing: `<x:w xmlns:x="urn:example:x">${xdr.textBox(['sarılı kutu'])}</x:w>`,
+        },
+      ],
+    }
+    const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+    expect([r.status, r.text, r.warnings]).toEqual(['ok', 'S\n\na\n\nsarılı kutu', []])
+    await expectParity(spec)
+  })
   it('reads text boxes of sheet drawings after the table, as the XLSX reader does', async () => {
     const spec: XlsbSpec = {
       sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }], drawing: shapeXml }],

@@ -134,6 +134,9 @@
   the element.
 - An equation PowerPoint or Word writes in `a14:m` is read also when the part lists `a14` in `mc:Ignorable`; it was
   skipped without a warning, and the fallback picture's text took its place.
+- Text inside elements of namespaces the reader does not know, and that the file does not mark ignorable, is read in
+  PowerPoint slides and notes, SmartArt diagrams and sheet drawings, as in Word documents; it was left out without a
+  warning, and a hidden shape inside such an element was not counted.
 
 ## 2.4.1
 

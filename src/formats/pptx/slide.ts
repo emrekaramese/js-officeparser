@@ -13,6 +13,7 @@ import type { OpcPackage } from '../../opc/package'
 import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
+import { unwrapUnknown } from '../../xml/unwrap'
 import { isTrue } from '../../xml/xsd'
 import { lastSegment, unsupportedKind } from '../drawingml/graphic'
 import { readSmartArt } from '../drawingml/smartart'
@@ -73,7 +74,8 @@ export interface SlideState {
  * fills the place each frame kept (see SlideReader.resolveSmartArt), also when the output stopped while the slide was
  * parsed: those places precede the cut (spec §9). A hidden slide that is not included is read into a probe instead,
  * which stops at the first block that produces text (`state.probeFound`). Throws StopReading when the output (or the
- * probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`.
+ * probe) stops, CORRUPT when the root element is not `p:sld`, and the errors of `pkg.parse`. The part is read through
+ * unwrapUnknown: an element of a namespace the reader does not know is read as if only its content were there (D02).
  */
 export async function readSlide(
   pkg: OpcPackage,
@@ -84,7 +86,7 @@ export async function readSlide(
 ): Promise<void> {
   const reader = new SlideReader(part, 'slide', ctx, out, state, pkg.ctx.limits)
   try {
-    await pkg.parse(part, reader)
+    await pkg.parse(part, unwrapUnknown(reader))
   } catch (err) {
     // A probe's stop is the answer it looked for. The output's stop leaves the frames read so far to resolve; then
     // resolveSmartArt throws StopReading again.
@@ -99,7 +101,8 @@ export async function readSlide(
  * the caller sets the slide's path once the slide and its notes are read). Nothing else of the notes slide is read:
  * not its other placeholders, text boxes, tables or graphic frames. Hidden shapes follow the slide's rules (see
  * SlideReader) by `sink.includeHidden`, so a probe sees them. Throws StopReading when `sink` stops, CORRUPT when the
- * root element is not `p:notes`, and the errors of `pkg.parse`.
+ * root element is not `p:notes`, and the errors of `pkg.parse`. The part is read through unwrapUnknown: an element of
+ * a namespace the reader does not know is read as if only its content were there (D02).
  */
 export async function readNotes(
   pkg: OpcPackage,
@@ -109,7 +112,7 @@ export async function readNotes(
   sink: BlockSink,
 ): Promise<void> {
   const state: SlideState = { hidden, title: undefined, footers: NO_FOOTERS, probeFound: false }
-  await pkg.parse(part, new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits))
+  await pkg.parse(part, unwrapUnknown(new SlideReader(part, 'notes', ctx, sink, state, pkg.ctx.limits)))
 }
 
 /** The kind of part a SlideReader reads, which is also the `part` of the blocks it adds. */

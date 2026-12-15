@@ -365,9 +365,11 @@ describe('how a drawing part is read (decisions)', () => {
     const hiddenProps = '<xdr:nvGrpSpPr><xdr:cNvPr id="9" name="G" hidden="1"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr>'
     const anchor = (inner: string) =>
       `<xdr:absoluteAnchor><xdr:pos x="0" y="0"/>${inner}<xdr:clientData/></xdr:absoluteAnchor>`
-    const cases: Array<[string, string[]]> = [
+    // The hidden shapes each case counts are 0 unless it says another number.
+    const cases: Array<[string, string[], number?]> = [
       [shape, []],
-      [anchor(`<foo>${shape}</foo>`), []],
+      // D02: an element of no namespace, like one of an unknown namespace, is read through.
+      [anchor(`<foo>${shape}</foo>`), ['şekil']],
       [`<xdr:foo>${anchor(shape)}</xdr:foo>`, []],
       [`<xdr:foo>${shape}</xdr:foo>`, []],
       [anchor(shape.replace('<xdr:sp ', '<xdr:cxnSp ').replace('</xdr:sp>', '</xdr:cxnSp>')), []],
@@ -379,13 +381,14 @@ describe('how a drawing part is read (decisions)', () => {
       ],
       [anchor(hiddenProps + shape), ['şekil']],
       [anchor(shape.replace('<xdr:cNvPr ', '<foo/><xdr:cNvSpPr hidden="1"/><xdr:cNvPr ')), ['şekil']],
-      [anchor(shape.replace(/<xdr:cNvPr ([^>]*)\/>/, '<foo><xdr:cNvPr hidden="1" $1/></foo>')), ['şekil']],
+      // D02: the xdr:cNvPr in a wrapper is the shape's own, and hides it.
+      [anchor(shape.replace(/<xdr:cNvPr ([^>]*)\/>/, '<foo><xdr:cNvPr hidden="1" $1/></foo>')), [], 1],
       // An anchor in an anchor is no shape of it.
       [anchor(xdr.textBox(['şekil'])), []],
     ]
-    for (const [drawing, expected] of cases) {
+    for (const [drawing, expected, hidden = 0] of cases) {
       const r = await book({ sheets: [{ name: 'S', rows: [['a']], drawing }] })
-      expect([drawing, texts(r), r.hidden.shapes, r.warnings]).toEqual([drawing, expected, 0, []])
+      expect([drawing, texts(r), r.hidden.shapes, r.warnings]).toEqual([drawing, expected, hidden, []])
     }
   })
 
@@ -618,4 +621,23 @@ it('a picture in a hidden group or on an excluded hidden sheet is not counted; w
   ])
   const hiddenSheet = { sheets: [{ name: 'S', state: 'hidden' as const, drawing: xdr.picture() }] }
   expect((await book(hiddenSheet)).warnings).toEqual([])
+})
+it('reads anchors and shapes inside wrappers of unknown namespaces; a wrapped check box is still a stand-in (D02)', async () => {
+  const X = 'xmlns:x="urn:example:x"'
+  /** `anchored` with its xdr:sp inside a wrapper, in the anchor. */
+  const wrapShape = (anchored: string) =>
+    anchored.replace('<xdr:sp ', `<x:w ${X}><xdr:sp `).replace('</xdr:sp>', '</xdr:sp></x:w>')
+  const drawing =
+    `<x:w ${X}>${xdr.textBox(['sarılı çapa'])}</x:w>` +
+    wrapShape(xdr.textBox(['sarılı şekil'])) +
+    xdr.group([`<x:w ${X}>${xdr.sp(['grupta sarılı'])}</x:w>`]) +
+    `<x:w ${X}>${xdr.checkBox('onay')}</x:w>` +
+    `<x:w ${X}>${xdr.textBox(['gizli'], { hidden: '1' })}</x:w>`
+  const r = await book({ sheets: [{ name: 'S', rows: [['a']], drawing }] })
+  expect([r.status, texts(r), r.hidden.shapes, r.warnings]).toEqual([
+    'ok',
+    ['sarılı çapa', 'sarılı şekil', 'grupta sarılı', 'onay'],
+    1,
+    [],
+  ])
 })
