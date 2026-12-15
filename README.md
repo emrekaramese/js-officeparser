@@ -122,7 +122,7 @@ Use `pnpm add`, `yarn add` or `bun add` in the same way; Deno imports `npm:js-of
 or later is required.
 
 The package ships ES modules and CommonJS with TypeScript types, and has no runtime dependencies. Installed, the
-package takes 1,536.0 kB unpacked, in 45 files (a 453.6 kB download), as `npm pack` reports: both builds, unminified
+package takes 1,535.8 kB unpacked, in 45 files (a 453.6 kB download), as `npm pack` reports: both builds, unminified
 and with their types, the command-line tool, this README, the changelog, the security policy and the pages of `docs/`.
 
 What an import adds to a bundle, measured with size-limit (ESM, minified and gzipped):

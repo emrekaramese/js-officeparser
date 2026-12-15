@@ -5,7 +5,7 @@
 `js-officeparser/libreoffice` runs LibreOffice as a child process and turns legacy and OpenDocument files into OOXML,
 for the [`convert` hook](convert.md). It works in Node.js only (the `node` export condition). **LibreOffice must be
 installed on the machine that runs your code, such as your server.** It is not available in browsers or edge runtimes;
-there, use a converter that calls your own server, as described in [Convert hook](convert.md).
+there, use a converter that calls your own server, as described in [Converters](convert.md).
 
 ```js
 import { readFile } from 'node:fs/promises'
@@ -131,7 +131,7 @@ and `to` (`'docx'`, `'xlsx'` or `'pptx'`), `extension`, `signal` and `maxBytes`.
 - On Windows the code path exists (`taskkill` ends the process tree) but is not tested. A LibreOffice process left
   behind after a successful conversion is not killed there, because Node.js has no Job Objects and killing by pid
   after the exit could hit an unrelated process; timeouts and aborts still kill the tree.
-- Bun and Deno are expected to work through their Node.js compatibility layer; this is not tested.
+- On Bun and Deno it is not tested.
 - LibreOffice installed with snap is not found automatically; pass `path` and a `tempDir` under `$HOME`.
 
 On the command line, [`--libreoffice[=path]`](cli.md) does the same.

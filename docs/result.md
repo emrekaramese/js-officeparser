@@ -167,9 +167,10 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   shape tree (z-order, back to front), which is not always the visual reading order (see
   [Known limitations](formats.md#known-limitations)). Each block has a `kind` (`'heading'`, `'paragraph'`,
   `'list-item'` or `'table'`), its `text`, its `path` (on a slide: the slide title; in a workbook: the sheet name) and
-  its `source`. In a DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with `source.part` naming
-  each (`'body'`, `'footnote'`, …). The `path` of a body block is the headings above it; blocks outside the body have
-  `path: []`. A text box follows the paragraph it is anchored to. In an XLSX file: sheet by sheet, in tab order.
+  its `source`. In a DOCX file: the body first, then the footnotes, endnotes, comments, headers and footers, with
+  `source.part` naming each (`'body'`, `'footnote'`, …). The `path` of a body block is the headings above it; blocks
+  outside the body have `path: []`. A text box follows the paragraph it is anchored to. In an XLSX file: sheet by
+  sheet, in tab order.
   - Speaker notes follow the blocks of their slide, with `part: 'notes'`.
   - Slide footers come at the end of the blocks, once for each distinct text, with `part: 'footer'`.
   - A slide's title placeholder becomes one `heading`, with `level: 1`.
@@ -225,7 +226,7 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
 - **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See
   [Versioning and changelog](../README.md#versioning-and-changelog).
 - **`conversion`**: `{ from, to }` when the result was read from the file the converter returned; on a failed result,
-  when the error is the converter's own or came from the file it returned; see [Convert hook](convert.md).
+  when the error is the converter's own or came from the file it returned; see [Converters](convert.md).
 
 The result never contains the options or hooks you passed, so it can be logged or returned from an API without
 exposing them.
@@ -234,8 +235,8 @@ exposing them.
 
 By default, content that the file marks as hidden is left out: hidden text (the Hidden font effect in Word), slides,
 sheets, rows, columns and shapes. Text that is only hard to see, such as white or very small text, is not marked as
-hidden and stays in the output. Every successful result has a `hidden` summary of what was left out. It counts only hidden items that would add text, so `found: true` means that `include: { hidden: true }` would add
-something.
+hidden and stays in the output. Every successful result has a `hidden` summary of what was left out. It counts only
+hidden items that would add text, so `found: true` means that `include: { hidden: true }` would add something.
 
 The library cannot ask the user whether hidden content should be read, but your application can:
 
