@@ -14,6 +14,7 @@ import {
 import { detach } from '../../core/strings'
 import { normalizeText } from '../../text/normalize'
 import type { ParaKind } from '../wordproc/builder'
+import { type Run, RunStore } from './store'
 
 // The shared output rules of one sheet (roadmap §3.3; spec §7, §7.1, §7.2, §8.4, §8.6, §9). The spreadsheet readers
 // (XLSX; XLSB, XLS and ODS later) give the cells of a sheet in reading order: this module holds them run-length coded,
@@ -36,26 +37,6 @@ export interface SheetInfo {
   readonly hidden: boolean
 }
 
-/** `count` equal filled cells from `column` to the right. Its strings are detached. */
-interface Run {
-  readonly column: number
-  readonly count: number
-  readonly value: Cell
-  /** The text form of the cell (spec §8.1). */
-  readonly display: string
-}
-
-/** A row with at least one filled cell. */
-interface Row {
-  readonly row: number
-  readonly hidden: boolean
-  /**
-   * Ascending and disjoint. The rows repeatRow makes share the array of the row they repeat, so it is copied before
-   * it changes.
-   */
-  runs: Run[]
-}
-
 /** Drawing text given before end(): normalized and detached. */
 interface Drawing {
   readonly kind: ParaKind
@@ -63,8 +44,9 @@ interface Drawing {
 }
 
 /**
- * The cells of one sheet and its blocks. Only filled cells are held (cellHasText), as runs: an empty cell or row is
- * never held, repeated cells are never materialized, and repeated rows share their runs (XLSX-07).
+ * The cells of one sheet and its blocks. Only filled cells are held (cellHasText), as runs in a RunStore: flat chunked
+ * lists of integers and values, about 21 bytes a run and 12 a row, with no object per row or run. An empty cell or row
+ * is never held, repeated cells are never materialized, and repeated rows share their runs (XLSX-07).
  *
  * Hidden content (spec §8.6, XLSX-25, -36). With include.hidden off, the cells of the hidden row (hideRow) and of
  * hidden columns (hideColumns) are not held, and an excluded hidden sheet holds nothing: its first filled cell or
@@ -104,8 +86,8 @@ export class SheetBuilder {
   readonly #exclude: boolean
   /** The sheet is hidden and include.hidden is off: nothing of it enters the output; it is only counted. */
   readonly #excludedSheet: boolean
-  /** The held rows, ascending. */
-  #rows: Row[] = []
+  /** The held rows, ascending, and their runs. */
+  #store = new RunStore()
   /** The runs of the held rows, those a repeated row shares counted for each row. */
   #runs = 0
   /** The first and last column held; MAX_COLUMNS + 1 and 0 while nothing is. */
@@ -143,8 +125,6 @@ export class SheetBuilder {
   /** The text of the last held row, and of all held rows (display length of each cell). */
   #rowChars = 0
   #heldChars = 0
-  /** The last held row shares its runs with the row it repeats (repeatRow). */
-  #shared = false
   /** The merged ranges, corrected and clipped: first row, first column, last row, last column of each; none yet. */
   #merges: Int32List | undefined = undefined
   /** The limit that cut the sheet, once cut. */
@@ -255,16 +235,16 @@ export class SheetBuilder {
     const n = Math.min(count, MAX_ROWS - row)
     this.#seenRow = row + n
     if (this.#seenHidden && !this.#sheet.hidden) this.#rowsHidden += n
-    const rows = this.#rows
-    const repeated = rows.at(-1)
-    if (repeated?.row !== row) return true
+    const store = this.#store
+    const repeated = store.rows - 1
+    if (repeated < 0 || store.rowNumber(repeated) !== row) return true
+    const runs = store.runTo(repeated) - store.runFrom(repeated)
     for (let k = 1; k <= n; k++) {
       const limit = this.#rowLimit()
       if (limit !== undefined) return this.#cutAt(limit, false)
-      rows.push({ row: row + k, hidden: repeated.hidden, runs: repeated.runs })
-      this.#runs += repeated.runs.length
+      store.repeatRow(row + k)
+      this.#runs += runs
       this.#heldChars += this.#rowChars
-      this.#shared = true
     }
     return true
   }
@@ -294,7 +274,7 @@ export class SheetBuilder {
     this.#merges ??= new Int32List()
     const merges = this.#merges
     if (this.#maxCells !== Number.POSITIVE_INFINITY) {
-      const bound = this.#visitBound(this.#rows.length + this.#runs + MAX_COLUMNS)
+      const bound = this.#visitBound(this.#store.rows + this.#runs + MAX_COLUMNS)
       if (merges.length >= 4 * bound) return
     }
     merges.push(top)
@@ -380,24 +360,26 @@ export class SheetBuilder {
     if (this.#rowsHidden > 0) out.countHidden('rows', this.#rowsHidden)
     if (this.#columnsHidden > 0) out.countHidden('columns', this.#columnsHidden)
     if (this.#formulas > 0) out.warnFormulaResultMissing(this.#formulaPart, this.#formulas)
-    let rows = this.#rows
-    this.#rows = []
-    if (this.#half) rows.pop()
+    const store = this.#store
+    this.#store = new RunStore()
+    // The rows that stay: the half row is left out.
+    const count = store.rows - (this.#half ? 1 : 0)
     const merges = this.#merges
     this.#merges = undefined
-    if (merges !== undefined && rows.length > 0) rows = this.#applyMerges(rows, merges)
-    // The column range of what is left.
+    if (merges !== undefined && count > 0) this.#applyMerges(store, count, merges)
+    // The column range of what is left: a row the merges left without a run adds none.
     let first = MAX_COLUMNS + 1
     let last = 0
-    for (const { runs } of rows) {
-      const head = runs[0] as Run
-      const tail = runs[runs.length - 1] as Run
-      first = Math.min(first, head.column)
-      last = Math.max(last, tail.column + tail.count - 1)
+    for (let i = 0; i < count; i++) {
+      const from = store.runFrom(i)
+      const to = store.runTo(i)
+      if (from === to) continue
+      first = Math.min(first, store.column(from))
+      last = Math.max(last, store.column(to - 1) + store.count(to - 1) - 1)
     }
     const drawings = this.#drawings
     this.#drawings = []
-    this.#addBlocks(rows, first, last, drawings)
+    this.#addBlocks(store, count, first, last, drawings)
     // The cut dropped rows, or holding the drawing text stopped, and the output did not report it (the table fit, or
     // no row was left): stop the output there.
     const lost = this.#cut ?? this.#drawingCut
@@ -421,22 +403,23 @@ export class SheetBuilder {
   }
 
   /**
-   * Applies `merges` to `rows` (not empty) in their order and returns the rows left with a filled cell (XLSX-08).
+   * Applies `merges` to the first `count` rows of `store` (at least one) in their order, in place (XLSX-08): a row
+   * whose cells a merge empties is pointed at the runs left (setRuns), none when no filled cell is left.
    *
    * A merge empties the filled cells of its range but the top-left one. Its rows are found among the held rows by
    * binary search. A row it empties cells of gets, once, next-filled pointers over the row's own columns (see
    * filledColumns), so a merge skips the cells already empty and each cell is emptied once; no range is materialized.
-   * The rows changed get new runs at the end, so the runs that repeatRow shares are never changed.
+   * The rows changed get new runs at the end of the store, so the runs that repeatRow shares are never changed.
    *
    * CPU bound: a visit is each held row in a merge's rows and each run (or part of one left by an earlier merge) it
    * changes, and a merge is at least one. Once #visitBound visits are reached, for the held rows and runs (counted
    * here, before the merges), the merges left are not applied, with no warning: a merge is formatting, not data.
    */
-  #applyMerges(rows: readonly Row[], merges: Int32List): Row[] {
-    let held = rows.length + MAX_COLUMNS
-    for (const { runs } of rows) held += runs.length
+  #applyMerges(store: RunStore, count: number, merges: Int32List): void {
+    let held = count + MAX_COLUMNS
+    for (let i = 0; i < count; i++) held += store.runTo(i) - store.runFrom(i)
     const maxVisits = this.#visitBound(held)
-    const filled: (Int32Array | undefined)[] = new Array(rows.length)
+    const filled: (Int32Array | undefined)[] = new Array(count)
     let visits = 0
     for (let k = 0; k < merges.length && visits < maxVisits; k += 4) {
       const top = merges.at(k)
@@ -444,61 +427,55 @@ export class SheetBuilder {
       const bottom = merges.at(k + 2)
       const right = merges.at(k + 3)
       let visited = 0
-      for (let i = search(rows.length, (j) => (rows[j] as Row).row < top); i < rows.length; i++) {
-        const { row, runs } = rows[i] as Row
+      for (let i = search(count, (j) => store.rowNumber(j) < top); i < count; i++) {
+        const row = store.rowNumber(i)
         if (row > bottom) break
         visited++
-        // The cells the merge empties in this row (all of its columns but the top-left cell), as indexes from the
-        // row's first column.
-        const base = (runs[0] as Run).column
-        const tail = runs[runs.length - 1] as Run
+        // The runs of the row, and the cells the merge empties in it (all of its columns but the top-left cell), as
+        // indexes from the row's first column.
+        const runFrom = store.runFrom(i)
+        const runTo = store.runTo(i)
+        const base = store.column(runFrom)
         const from = Math.max(row === top ? left + 1 : left, base) - base
-        const to = Math.min(right, tail.column + tail.count - 1) - base
+        const to = Math.min(right, store.column(runTo - 1) + store.count(runTo - 1) - 1) - base
         if (from > to) continue
         let next = filled[i]
         if (next === undefined) {
           // A row gets its pointers when a merge first empties a cell of it: skip it while no run meets those cells.
-          const met = search(runs.length, (j) => {
-            const run = runs[j] as Run
-            return run.column + run.count - 1 < base + from
-          })
-          if (met === runs.length || (runs[met] as Run).column > base + to) continue
-          next = filledColumns(runs)
+          const met =
+            runFrom +
+            search(runTo - runFrom, (j) => store.column(runFrom + j) + store.count(runFrom + j) - 1 < base + from)
+          if (met === runTo || store.column(met) > base + to) continue
+          next = filledColumns(store, runFrom, runTo)
           filled[i] = next
         }
         for (let c = find(next, from), last = -2; c <= to; last = c, c = find(next, c + 1)) {
           // A run changes: counted at the first of its cells emptied here.
-          if (c !== last + 1 || startsRun(runs, base + c)) visited++
+          if (c !== last + 1 || startsRun(store, runFrom, runTo, base + c)) visited++
           next[c] = c + 1
         }
       }
       visits += Math.max(visited, 1)
     }
-    const kept: Row[] = []
-    for (let i = 0; i < rows.length; i++) {
-      const held = rows[i] as Row
+    for (let i = 0; i < count; i++) {
       const next = filled[i]
-      if (next === undefined) kept.push(held)
-      else {
-        const runs = filledRuns(held.runs, next)
-        if (runs.length > 0) kept.push({ row: held.row, hidden: held.hidden, runs })
-      }
+      if (next !== undefined) store.setRuns(i, filledRuns(store, store.runFrom(i), store.runTo(i), next))
     }
-    return kept
   }
 
   /**
-   * The heading, the table of `rows` over columns `first`…`last` and the drawing text held, after it unless the sheet
-   * was cut (it would follow rows that were lost); nothing when there is neither. The sheet is counted if a block
-   * stays.
+   * The heading, the table of the first `count` rows of `store` over columns `first`…`last` and the drawing text held,
+   * after it unless the sheet was cut (it would follow rows that were lost); nothing when there is neither. The rows
+   * without a run are left out; there is none but those when `first` > `last`. The sheet is counted if a block stays.
    */
-  #addBlocks(rows: readonly Row[], first: number, last: number, drawings: readonly Drawing[]): void {
-    if (rows.length === 0 && drawings.length === 0) return
+  #addBlocks(store: RunStore, count: number, first: number, last: number, drawings: readonly Drawing[]): void {
+    const hasRows = first <= last
+    if (!hasRows && drawings.length === 0) return
     const out = this.#out
     const m = out.mark()
     this.#addHeading()
     const afterHeading = out.mark()
-    let added: AddResult = rows.length > 0 ? out.addTable(this.#table(rows, first, last)) : 'empty'
+    let added: AddResult = hasRows ? out.addTable(this.#table(store, count, first, last)) : 'empty'
     if (this.#cut === undefined)
       for (const { kind, text } of drawings) {
         if (added === 'stopped') break
@@ -514,28 +491,36 @@ export class SheetBuilder {
   }
 
   /**
-   * The table of `rows` (not empty) over columns `first`…`last`, without the hidden columns when they are left out (the
-   * held runs then hold none, so the columns of a run are consecutive in the table). With include.hidden on it lists
-   * the hidden rows and columns it has, the lists empty when there is none (XLSX-25).
+   * The table of the first `count` rows of `store` that have a run (at least one) over columns `first`…`last`, without
+   * the hidden columns when they are left out (the held runs then hold none, so the columns of a run are consecutive in
+   * the table). With include.hidden on it lists the hidden rows and columns it has, the lists empty when there is none
+   * (XLSX-25).
    */
-  #table(rows: readonly Row[], first: number, last: number): TableInput {
+  #table(store: RunStore, count: number, first: number, last: number): TableInput {
     const width = this.#width(first, last)
     const cells: Cell[][] = []
     const display: string[][] = []
     const rowNumbers: number[] = []
     const hiddenRows: number[] = []
-    for (const { row, hidden: rowHidden, runs } of rows) {
+    for (let i = 0; i < count; i++) {
+      const runFrom = store.runFrom(i)
+      const runTo = store.runTo(i)
+      if (runFrom === runTo) continue
+      const row = store.rowNumber(i)
       const line = new Array<Cell>(width).fill(null)
       const texts = new Array<string>(width).fill('')
-      for (const run of runs)
-        for (let j = this.#width(first, run.column - 1), end = j + run.count; j < end; j++) {
-          line[j] = run.value
-          texts[j] = run.display
+      for (let k = runFrom; k < runTo; k++) {
+        const value = store.value(k)
+        const text = store.display(k)
+        for (let j = this.#width(first, store.column(k) - 1), end = j + store.count(k); j < end; j++) {
+          line[j] = value
+          texts[j] = text
         }
+      }
       cells.push(line)
       display.push(texts)
       rowNumbers.push(row)
-      if (rowHidden) hiddenRows.push(row)
+      if (store.rowHidden(i)) hiddenRows.push(row)
     }
     const columnNumbers: number[] = []
     for (let c = first; c <= last; c++) if (!this.#exclude || !this.#hidden(c)) columnNumbers.push(c)
@@ -550,8 +535,8 @@ export class SheetBuilder {
         sheetNumber: number,
         hidden,
         part: 'table',
-        firstRow: (rows[0] as Row).row,
-        lastRow: (rows[rows.length - 1] as Row).row,
+        firstRow: rowNumbers[0] as number,
+        lastRow: rowNumbers[rowNumbers.length - 1] as number,
         firstColumn: first,
         lastColumn: last,
       },
@@ -586,9 +571,8 @@ export class SheetBuilder {
    * (see the class): then the sheet is cut and false is returned. `hidden`: the row is hidden (include.hidden on).
    */
   #hold(row: number, column: number, n: number, value: Cell, display: string, hidden: boolean): boolean {
-    const rows = this.#rows
-    const current = rows.at(-1)
-    const fresh = current === undefined || row > current.row
+    const store = this.#store
+    const fresh = store.rows === 0 || row > store.rowNumber(store.rows - 1)
     if (fresh) {
       const limit = this.#rowLimit()
       if (limit !== undefined) return this.#cutAt(limit, false)
@@ -597,25 +581,17 @@ export class SheetBuilder {
     const first = Math.min(this.#first, column)
     const last = Math.max(this.#last, end)
     // The rows held before this one, at the new width (XLSX-20).
-    const before = fresh ? rows.length : rows.length - 1
+    const before = fresh ? store.rows : store.rows - 1
     if ((first < this.#first || last > this.#last) && before * this.#width(first, last) > this.#maxCells)
       return this.#cutAt('maxCells', !fresh)
     const chars = display.length * n
     const rowChars = (fresh ? 0 : this.#rowChars) + chars
     if (rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
 
-    const run: Run = { column, count: n, value, display }
     this.#runs++
-    if (fresh) {
-      rows.push({ row, hidden, runs: [run] })
-      this.#shared = false
-    } else {
-      if (this.#shared) {
-        current.runs = current.runs.slice()
-        this.#shared = false
-      }
-      current.runs.push(run)
-    }
+    // A row that shares the runs of the row it repeats gets its own copy of them first (see RunStore.addRun).
+    if (fresh) store.addRow(row, hidden)
+    store.addRun(column, n, value, display)
     this.#first = first
     this.#last = last
     this.#rowChars = rowChars
@@ -700,7 +676,7 @@ export class SheetBuilder {
 
   /** The limit at which a new row would cut the sheet (see the class), checked before its first filled cell. */
   #rowLimit(): OutputLimit | undefined {
-    const held = this.#rows.length
+    const held = this.#store.rows
     if (held > 0 && held * this.#width(this.#first, this.#last) > this.#maxCells) return 'maxCells'
     if (this.#heldChars > this.#maxChars) return 'maxOutputChars'
     return undefined
@@ -732,17 +708,17 @@ function search(n: number, before: (i: number) => boolean): number {
 }
 
 /**
- * The next-filled pointers of a row (see #applyMerges), its first column at index 0: a filled column points to itself,
- * an empty one to the column after it, and the index past the row's last column to itself. One entry per column of
- * the row: within the held area.
+ * The next-filled pointers of a row whose runs are `from`…`to` (exclusive) of `store` (see #applyMerges), its first
+ * column at index 0: a filled column points to itself, an empty one to the column after it, and the index past the
+ * row's last column to itself. One entry per column of the row: within the held area.
  */
-function filledColumns(runs: readonly Run[]): Int32Array {
-  const base = (runs[0] as Run).column
-  const tail = runs[runs.length - 1] as Run
-  const width = tail.column + tail.count - base
+function filledColumns(store: RunStore, from: number, to: number): Int32Array {
+  const base = store.column(from)
+  const width = store.column(to - 1) + store.count(to - 1) - base
   const next = new Int32Array(width + 1)
   for (let c = 0; c < width; c++) next[c] = c + 1
-  for (const { column, count } of runs) for (let c = column - base, end = c + count; c < end; c++) next[c] = c
+  for (let k = from; k < to; k++)
+    for (let c = store.column(k) - base, end = c + store.count(k); c < end; c++) next[c] = c
   next[width] = width
   return next
 }
@@ -761,21 +737,27 @@ function find(next: Int32Array, c: number): number {
   return c
 }
 
-/** Whether a run of `runs` starts at `column`. */
-function startsRun(runs: readonly Run[], column: number): boolean {
-  return runs[search(runs.length, (j) => (runs[j] as Run).column < column)]?.column === column
+/** Whether a run of `from`…`to` (exclusive) of `store` starts at `column`. */
+function startsRun(store: RunStore, from: number, to: number, column: number): boolean {
+  const k = from + search(to - from, (j) => store.column(from + j) < column)
+  return k < to && store.column(k) === column
 }
 
-/** The runs of a row left with the cells `next` marks filled: the parts of each run, or the run itself when it is whole. */
-function filledRuns(runs: readonly Run[], next: Int32Array): Run[] {
-  const base = (runs[0] as Run).column
+/**
+ * The runs of a row, `from`…`to` (exclusive) of `store`, left with the cells `next` marks filled: the parts of each run
+ * (the whole run when the merges emptied none of its cells), as new objects.
+ */
+function filledRuns(store: RunStore, from: number, to: number, next: Int32Array): Run[] {
+  const base = store.column(from)
   const parts: Run[] = []
-  for (const run of runs) {
-    const end = run.column - base + run.count
-    for (let c = find(next, run.column - base); c < end; ) {
+  for (let k = from; k < to; k++) {
+    const column = store.column(k)
+    const count = store.count(k)
+    const end = column - base + count
+    for (let c = find(next, column - base); c < end; ) {
       let d = c + 1
       while (d < end && next[d] === d) d++
-      parts.push(d - c === run.count ? run : { column: base + c, count: d - c, value: run.value, display: run.display })
+      parts.push({ column: base + c, count: d - c, value: store.value(k), display: store.display(k) })
       c = find(next, d)
     }
   }
