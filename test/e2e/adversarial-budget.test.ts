@@ -193,3 +193,14 @@ it('twenty thousand junk content type declarations change nothing', async () => 
   const r = asSuccess(await extract(contentTypesDocx(20_000)))
   expect([r.status, r.format, r.text]).toEqual(['ok', 'docx', 'metin'])
 })
+
+it('counts the rows of a DOCX table too', async () => {
+  const body = w.tbl([1, 2, 3, 4, 5].map((i) => w.tr(w.tc(w.para(`r${i}`)))).join(''), 1)
+  const r = asSuccess(await extract(buildDocx({ body }), { limits: { maxRows: 3 } }))
+  const table = r.blocks.find((b) => b.kind === 'table')
+  expect([r.status, table?.rows, r.warnings.map((x) => x.limit)]).toEqual([
+    'partial',
+    [['r1'], ['r2'], ['r3']],
+    ['maxRows'],
+  ])
+})

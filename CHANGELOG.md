@@ -12,6 +12,9 @@
 - `limits.maxHeldBytes` (64 MiB; 8 MiB in `EDGE_LIMITS`): a security limit on what the reader holds in memory besides
   the output while it reads: shared strings, cell formats, Word styles and numbering definitions, the data model of a
   SmartArt diagram and a single XML tag. Going over it fails with `LIMIT_EXCEEDED`.
+- `limits.maxRows` (2,000,000; 200,000 in `EDGE_LIMITS`): an output limit on the rows of all tables together. A table
+  row holds memory whatever its cells do, so `maxCells` alone let a 326 kB workbook of one-cell rows give a 380 MB
+  result.
 
 ### Changed
 
@@ -44,6 +47,8 @@
 - A damaged archive whose side part declares a size over a limit fails with `LIMIT_EXCEEDED` instead of skipping the
   part.
 - `PART_SKIPPED` messages hold no control characters and at most 1,024 characters.
+- A document whose tables have more than `maxRows` rows in total is cut at that row (`OUTPUT_TRUNCATED` with
+  `limit: 'maxRows'`).
 
 ## 2.4.1
 

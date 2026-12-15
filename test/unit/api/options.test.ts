@@ -38,6 +38,7 @@ it('pins limit constants', () => {
     maxCells: 5000000,
     maxXmlDepth: 512,
     maxHeldBytes: 67108864,
+    maxRows: 2000000,
   })
   expect(EDGE_LIMITS).toEqual({
     maxInputBytes: 16777216,
@@ -49,6 +50,7 @@ it('pins limit constants', () => {
     maxCells: 500000,
     maxXmlDepth: 512,
     maxHeldBytes: 8388608,
+    maxRows: 200000,
   })
   expect(Object.isFrozen(DEFAULT_LIMITS) && Object.isFrozen(EDGE_LIMITS)).toBe(true)
 })

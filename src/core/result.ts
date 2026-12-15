@@ -106,12 +106,13 @@ export interface BlockSink {
 }
 
 /** The limits that cut the output (spec §9): the output stops at them, or fails in error mode. */
-export type OutputLimit = 'maxOutputChars' | 'maxBlocks' | 'maxCells'
+export type OutputLimit = 'maxOutputChars' | 'maxBlocks' | 'maxCells' | 'maxRows'
 
 const UNIT: Readonly<Record<OutputLimit, string>> = {
   maxOutputChars: 'characters',
   maxBlocks: 'blocks',
   maxCells: 'table cells',
+  maxRows: 'table rows',
 }
 
 const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
@@ -167,7 +168,14 @@ interface MarkState {
   readonly blocks: number
   readonly chars: number
   readonly cells: number
+  readonly rows: number
   readonly hidden: Readonly<HiddenCounts>
+}
+
+/** What a table entry was charged besides its text and block: its area and its rows (see fill's eviction). */
+interface TableShare {
+  readonly cells: number
+  readonly rows: number
 }
 
 /** Mark ids `from + 1` to `to`, voided by a rollback to mark `from` while `to` was the last id taken. */
@@ -195,13 +203,15 @@ export class ResultBuilder implements BlockSink {
   #blocks = 0
   #chars = 0
   #cells = 0
+  /** The table rows in the output, all tables together (maxRows). */
+  #rows = 0
   readonly #hidden: HiddenCounts = { slides: 0, sheets: 0, rows: 0, columns: 0, shapes: 0, paragraphs: 0 }
   #units = 0
   #stopped = false
   /** The one OUTPUT_TRUNCATED warning, once the output is cut. */
   #truncated: Warning | undefined = undefined
-  /** The cells each table entry was charged (see fill's eviction). */
-  readonly #areas = new WeakMap<Block, number>()
+  /** The cells and rows each table entry was charged (see fill's eviction). */
+  readonly #shares = new WeakMap<Block, TableShare>()
   /** Whether a PART_SKIPPED or OUTPUT_TRUNCATED warning exists. */
   #lost = false
   readonly #warnings: Warning[] = []
@@ -255,10 +265,12 @@ export class ResultBuilder implements BlockSink {
    *
    * A table with columnNumbers (xlsx) is kept, and charged, at the columns its kept rows use (spec §7.1: the columns
    * are cut to the first and last filled one): the columns from the first to the last that hold a filled cell
-   * (cellHasText) or display text in those rows. A prefix of k rows fits when k × that width fits the cells left and
-   * its text at that width fits the characters left, so a row past the cut never widens the rows kept. The block keeps
-   * those columns of rows and columnNumbers, and its source names them (see cutSource). A table the reader already cut
-   * to its filled columns and that fits whole is added as it is. Tables without columnNumbers keep their full width.
+   * (cellHasText) or display text in those rows. A prefix of k rows fits when k × that width fits the cells left, its
+   * text at that width fits the characters left and k fits the rows left (maxRows counts the rows of all tables), so a
+   * row past the cut never widens the rows kept. The cut names the limit crossed: characters, then cells, then rows.
+   * The block keeps those columns of rows and columnNumbers, and its source names them (see cutSource). A table the
+   * reader already cut to its filled columns and that fits whole is added as it is. Tables without columnNumbers keep
+   * their full width.
    */
   addTable(t: TableInput): AddResult {
     this.#open()
@@ -323,9 +335,10 @@ export class ResultBuilder implements BlockSink {
         // no cells are charged yet, an earlier one otherwise), so it is never output. Any change to this cut (the width
         // it uses, the area charged per row) must keep that so; the tests 'never outputs the internal row of text past
         // maxCells' (pptx) and 'adds one internal row for text found only past the returned rows' (grid.test.ts) pin
-        // it.
+        // it. The maxRows cut after it only ever cuts at the same row or an earlier one, so it keeps that so too.
         if (textLength > room) limit = 'maxOutputChars'
         else if (this.#cells + (k + 1) * columns > this.#limits.maxCells) limit = 'maxCells'
+        else if (this.#rows + (k + 1) > this.#limits.maxRows) limit = 'maxRows'
         if (limit !== undefined) break
         fit = k + 1
         left = l
@@ -335,11 +348,11 @@ export class ResultBuilder implements BlockSink {
     const columns = right < left ? 0 : right - left + 1
     const narrowed = narrows && (left > 0 || right < width - 1) ? { left, right } : undefined
     if (limit === undefined) {
-      this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length)
+      this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length, rows.length)
       return 'added'
     }
     if (this.#failOnLimit) this.#fail(limit)
-    if (rows.slice(0, fit).some(rowHasText)) this.#push(tableBlock(t, rows, lines, fit, narrowed), columns * fit)
+    if (rows.slice(0, fit).some(rowHasText)) this.#push(tableBlock(t, rows, lines, fit, narrowed), columns * fit, fit)
     return this.#truncate(limit)
   }
 
@@ -392,7 +405,7 @@ export class ResultBuilder implements BlockSink {
         this.#evictLast()
         this.#truncate(limit)
       }
-      this.#charge(text.length, 0)
+      this.#charge(text.length, 0, 0)
       placed.push(textBlock(block, text))
     }
     return this.#stopped ? 'stopped' : placed.length > 0 ? 'added' : 'empty'
@@ -455,6 +468,7 @@ export class ResultBuilder implements BlockSink {
       blocks: this.#blocks,
       chars: this.#chars,
       cells: this.#cells,
+      rows: this.#rows,
       hidden: { ...this.#hidden },
     }
     return state as unknown as BuilderMark
@@ -495,6 +509,7 @@ export class ResultBuilder implements BlockSink {
     this.#blocks = state.blocks
     this.#chars = state.chars
     this.#cells = state.cells
+    this.#rows = state.rows
     Object.assign(this.#hidden, state.hidden)
   }
 
@@ -662,7 +677,7 @@ export class ResultBuilder implements BlockSink {
       if (this.#failOnLimit) this.#fail(limit)
       return this.#truncate(limit)
     }
-    this.#charge(text.length, 0)
+    this.#charge(text.length, 0, 0)
     return textBlock(block, text)
   }
 
@@ -673,9 +688,9 @@ export class ResultBuilder implements BlockSink {
     return undefined
   }
 
-  #push(block: TableBlock, area: number): void {
-    this.#charge(block.text.length, area)
-    this.#areas.set(block, area)
+  #push(block: TableBlock, area: number, rows: number): void {
+    this.#charge(block.text.length, area, rows)
+    this.#shares.set(block, { cells: area, rows })
     this.#entries.push(block)
   }
 
@@ -700,11 +715,18 @@ export class ResultBuilder implements BlockSink {
     this.#refund(last)
   }
 
-  /** Gives back the share of the last block of the output: its text and the separator before it, its block, its cells. */
+  /**
+   * Gives back the share of the last block of the output: its text and the separator before it, its block, its cells
+   * and rows.
+   */
   #refund(block: Block): void {
     this.#blocks--
     this.#chars -= block.text.length + this.#separator()
-    this.#cells -= this.#areas.get(block) ?? 0
+    const share = this.#shares.get(block)
+    if (share !== undefined) {
+      this.#cells -= share.cells
+      this.#rows -= share.rows
+    }
   }
 
   /** Characters the next block pays for the separator before it. */
@@ -712,10 +734,11 @@ export class ResultBuilder implements BlockSink {
     return this.#blocks > 0 ? SEPARATOR : 0
   }
 
-  #charge(textLength: number, area: number): void {
+  #charge(textLength: number, area: number, rows: number): void {
     this.#chars += this.#separator() + textLength
     this.#blocks++
     this.#cells += area
+    this.#rows += rows
   }
 
   #fail(limit: OutputLimit): never {

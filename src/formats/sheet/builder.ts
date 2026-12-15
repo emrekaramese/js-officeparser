@@ -73,8 +73,9 @@ interface Preparation {
  * they cover: their ranges are a fixed array of MAX_COLUMNS entries, never a set of cells.
  *
  * What is held is bounded by the output limits (spec §5.2, §9), so that memory stays proportional to the output:
- * - when the first filled cell of a new row comes, the rows held so far must fit maxCells at the width held so far, and
- *   their text (the display length of each held cell) must not pass maxOutputChars;
+ * - when the first filled cell of a new row comes, the rows held so far must fit maxCells at the width held so far,
+ *   their text (the display length of each held cell) must not pass maxOutputChars, and they must be fewer than
+ *   maxRows;
  * - a cell or run that widens the column range (either way, a row's first cell included) must keep the rows held
  *   before its row within maxCells at the new width (XLSX-20);
  * - the text of the row being read must not pass maxOutputChars.
@@ -92,9 +93,10 @@ interface Preparation {
 export class SheetBuilder {
   readonly #out: ResultBuilder
   readonly #sheet: SheetInfo
-  /** limits.maxCells and limits.maxOutputChars: the bounds on what is held (see the class). */
+  /** limits.maxCells, limits.maxOutputChars and limits.maxRows: the bounds on what is held (see the class). */
   readonly #maxCells: number
   readonly #maxChars: number
+  readonly #maxRows: number
   /** source.sheet of every block: the name as written, capped like a path element (it repeats in every block). */
   readonly #sheetName: string
   /** The path of the sheet's blocks other than its heading: the normalized name, or none when it is blank. */
@@ -162,6 +164,7 @@ export class SheetBuilder {
     this.#sheet = sheet
     this.#maxCells = out.limits.maxCells
     this.#maxChars = out.limits.maxOutputChars
+    this.#maxRows = out.limits.maxRows
     this.#sheetName = detach(capElement(sheet.name))
     const title = normalizeText(sheet.name)
     this.#path = title === '' ? [] : [capElement(title)]
@@ -765,6 +768,8 @@ export class SheetBuilder {
     const held = this.#store.rows
     if (held > 0 && held * this.#width(this.#first, this.#last) > this.#maxCells) return 'maxCells'
     if (this.#heldChars > this.#maxChars) return 'maxOutputChars'
+    // No row past maxRows is taken: the table could output none of it.
+    if (held >= this.#maxRows) return 'maxRows'
     return undefined
   }
 

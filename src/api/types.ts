@@ -318,7 +318,7 @@ export interface Warning {
   /** UNSUPPORTED_CONTENT only. */
   kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue'
   /** OUTPUT_TRUNCATED only. */
-  limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells'
+  limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells' | 'maxRows'
   count?: number
 }
 
@@ -355,6 +355,8 @@ export interface Limits {
    * tag. The cells of the sheet being read are bounded by maxCells and maxRows instead.
    */
   maxHeldBytes: number
+  /** Default 2 000 000: the rows of all the tables in the output together. */
+  maxRows: number
 }
 
 // ── Internal types (not exported from the package entry points) ──

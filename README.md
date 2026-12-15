@@ -506,8 +506,9 @@ if (result.status !== 'error' && result.hidden.found) {
 ## Limits and untrusted input
 
 Every extraction runs under limits: six security limits (input size, ZIP entries, decompressed bytes per part and in
-total, XML depth, memory held while reading) and three output limits (characters, blocks, table cells). Any of them can
-be changed: pass the ones to change in `options.limits`, and the rest keep their defaults. `Infinity` turns a limit off.
+total, XML depth, memory held while reading) and four output limits (characters, blocks, table cells, table rows). Any
+of them can be changed: pass the ones to change in `options.limits`, and the rest keep their defaults. `Infinity` turns
+a limit off.
 
 | Limit                                                                                                                                                                                      | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ---------------- | ------------- |
@@ -520,6 +521,7 @@ be changed: pass the ones to change in `options.limits`, and the rest keep their
 | `maxOutputChars`: characters of `text`                                                                                                                                                     | output   | 20 000 000       | 2 000 000     |
 | `maxBlocks`: blocks                                                                                                                                                                        | output   | 1 000 000        | 100 000       |
 | `maxCells`: table cells in the output (rows × columns)                                                                                                                                     | output   | 5 000 000        | 500 000       |
+| `maxRows`: table rows in the output, all tables together                                                                                                                                   | output   | 2 000 000        | 200 000       |
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
   `maxTotalBytes` also bounds the work done, with one exception: a PPTX file whose slide list has more than 1,024

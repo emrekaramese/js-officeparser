@@ -378,6 +378,17 @@ it('a cell that crosses the widening and the row-text bounds at once cuts at max
   expect([tableOf(r)?.rowNumbers, r.warnings.map((w) => w.limit)]).toEqual([[1], ['maxCells']])
 })
 
+it('holds no more rows than maxRows and reports the cut', () => {
+  const { out, sb } = setup({ limits: { maxRows: 3 } })
+  expect([1, 2, 3, 4, 5].map((r) => put(sb, r, 1, r))).toEqual([true, true, true, false, false])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rows, r.status, r.warnings.map((x) => x.limit)]).toEqual([
+    [[1], [2], [3]],
+    'partial',
+    ['maxRows'],
+  ])
+})
 describe('a row held past the cut never widens the rows kept (spec §7.1)', () => {
   it('one sheet: rows 1–5 keep column 1 when row 6, held, reaches column 20', () => {
     const { out, sb } = setup({ limits: { maxCells: 100 } })

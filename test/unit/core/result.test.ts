@@ -852,3 +852,48 @@ it('addTable takes the lines of the rows when the reader gives them', () => {
     ],
   })
 })
+
+describe('maxRows', () => {
+  const src = { format: 'docx', part: 'body' } as const
+  const rows = (n: number, from: number) => Array.from({ length: n }, (_, i) => [`r${from + i}`])
+  it('cuts the tables at a row, counting the rows of all of them, and names itself in the warning', () => {
+    const b = new ResultBuilder('docx', resolveOptions({ limits: { maxRows: 3 } }))
+    expect(b.addTable({ rows: rows(2, 1), path: [], source: src })).toBe('added')
+    expect(b.addTable({ rows: rows(4, 3), path: [], source: src })).toBe('stopped')
+    const r = b.finish({})
+    expect(r.blocks.map((x) => x.text)).toEqual(['r1\nr2', 'r3'])
+    expect([r.status, r.warnings]).toEqual([
+      'partial',
+      [
+        {
+          code: 'OUTPUT_TRUNCATED',
+          message: 'The output was truncated at maxRows (3 table rows); the rest of the document was not read',
+          limit: 'maxRows',
+        },
+      ],
+    ])
+  })
+  it('with onOutputLimit error, maxRows fails with LIMIT_EXCEEDED', () => {
+    const b = new ResultBuilder('docx', resolveOptions({ limits: { maxRows: 3 }, onOutputLimit: 'error' }))
+    expect(() => b.addTable({ rows: rows(4, 1), path: [], source: src })).toThrow(
+      expect.objectContaining({
+        code: 'LIMIT_EXCEEDED',
+        limit: 'maxRows',
+        message: 'The extracted output is larger than maxRows (3 table rows)',
+      }),
+    )
+  })
+  it('a rollback gives the rows of the tables it removes back', () => {
+    const b = new ResultBuilder('docx', resolveOptions({ limits: { maxRows: 3 } }))
+    b.addTable({ rows: rows(2, 1), path: [], source: src })
+    const m = b.mark()
+    b.addTable({ rows: rows(1, 3), path: [], source: src })
+    b.rollback(m)
+    expect(b.addTable({ rows: rows(1, 9), path: [], source: src })).toBe('added')
+    expect(b.finish({}).status).toBe('ok')
+  })
+  it('maxRows: Infinity is unlimited', () => {
+    const b = new ResultBuilder('docx', resolveOptions({ limits: { maxRows: Infinity } }))
+    expect(b.addTable({ rows: rows(1000, 1), path: [], source: src })).toBe('added')
+  })
+})
