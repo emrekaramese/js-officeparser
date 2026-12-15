@@ -376,3 +376,15 @@ it('a symbol font name of 100,000 characters is lowered once for its run, not on
     lower.mockRestore()
   }
 })
+it('a High ANSI symbol font name of 100,000 characters is lowered once for its run too (DOCX-8)', async () => {
+  const font = `Wingdings${'x'.repeat(100_000)}`
+  const lower = vi.spyOn(String.prototype, 'toLowerCase')
+  try {
+    const texts = `<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="${font}"/></w:rPr>${'<w:t>\uF04AJ</w:t>'.repeat(1000)}</w:r>`
+    // U+F04A takes the w:hAnsi font, a Wingdings font without a table: U+FFFD; J takes Arial and stays.
+    expect(asSuccess(await run({ body: w.p(texts) })).text).toBe('�J'.repeat(1000))
+    expect(lower.mock.contexts.filter((s) => String(s).length === font.length)).toHaveLength(1)
+  } finally {
+    lower.mockRestore()
+  }
+})

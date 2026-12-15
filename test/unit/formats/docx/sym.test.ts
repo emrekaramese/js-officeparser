@@ -1,4 +1,4 @@
-import { isSymbolFont, symbolChar, symbolText } from '../../../../src/formats/docx/sym.ts'
+import { isSymbolFont, symbolChar, symbolsIn, symbolText } from '../../../../src/formats/docx/sym.ts'
 
 it.each([
   ['Symbol', 'F061', 'α'],
@@ -147,4 +147,17 @@ it('symbolText maps U+0021–U+00FF and U+F020–U+F0FF through a symbol font an
     isSymbolFont('Arial'),
     isSymbolFont(undefined),
   ]).toEqual([true, true, true, false, false])
+})
+
+it('symbolsIn takes the font of each character by its range: ascii up to U+007F, hAnsi above (ECMA-376 §17.3.2.26)', () => {
+  // ascii Symbol, hAnsi a text font: the letters are Greek, é and ¥ stay.
+  expect(symbolsIn('symbol', undefined, 'aé¥ b')).toBe('αé¥ β')
+  // The other way round: the letters stay; ¥ (0xA5) and U+F061 are Symbol's ∞ and α.
+  expect(symbolsIn(undefined, 'symbol', 'a¥\uF061')).toBe('a∞α')
+  // The last code of one range and the first of the other.
+  expect(symbolsIn('symbol', 'wingdings', '~\u0080')).toBe('∼⓪')
+  // One font for both ranges is symbolText.
+  expect(symbolsIn('symbol', 'symbol', 'aé¥\uF061')).toBe('α�∞α')
+  expect(symbolText('Symbol', 'aé¥\uF061')).toBe('α�∞α')
+  expect(symbolsIn(undefined, undefined, 'aé\uF061')).toBe('aé\uF061')
 })

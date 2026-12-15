@@ -197,19 +197,25 @@ function symbolOf(name: string | undefined, code: number, pua: boolean): string 
  */
 export function symbolText(font: string | undefined, text: string): string {
   const name = symbolFont(font)
-  return name === undefined ? text : symbolsIn(name, text)
+  return name === undefined ? text : symbolsIn(name, name, text)
 }
 
 /**
- * `text` in the symbol font whose lower-case name is `name` (a result of symbolFont), as symbolText gives it: read
- * once, with fixed work per UTF-16 code unit, whatever the length of the name.
+ * `text` in a run whose symbol font is `ascii` for the characters U+0000–U+007F and `hAnsi` for those above, each a
+ * lower-case name from symbolFont, or undefined where that range has no symbol font. The font of a character comes from
+ * its range (ECMA-376 Part 1 §17.3.2.26; Word's table, [MS-OI29500] 2.1.88: Basic Latin takes `w:ascii`, Latin-1
+ * Supplement, U+0080–U+009F and the Private Use Area take `w:hAnsi`). A character U+0021–U+00FF or U+F020–U+F0FF
+ * whose range has a symbol font is the symbol of its code, as in symbolText; every other character stays as it is.
+ *
+ * Read once, with fixed work per UTF-16 code unit, whatever the length of the names.
  */
-export function symbolsIn(name: string, text: string): string {
+export function symbolsIn(ascii: string | undefined, hAnsi: string | undefined, text: string): string {
   let out = ''
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i)
-    if (c >= 0x21 && c <= 0xff) out += symbolOf(name, c, false)
-    else if (c >= 0xf020 && c <= 0xf0ff) out += symbolOf(name, c - 0xf000, true)
+    if (c >= 0x21 && c <= 0x7f) out += ascii === undefined ? text[i] : symbolOf(ascii, c, false)
+    else if (c >= 0x80 && c <= 0xff) out += hAnsi === undefined ? text[i] : symbolOf(hAnsi, c, false)
+    else if (c >= 0xf020 && c <= 0xf0ff) out += hAnsi === undefined ? text[i] : symbolOf(hAnsi, c - 0xf000, true)
     else out += text[i]
   }
   return out

@@ -81,7 +81,20 @@ it('a run whose own font is a symbol font writes its characters through that fon
       run(both('Arial'), 'a') +
       run('w:cs="Symbol" w:eastAsia="Symbol"', 'a'),
   )
-  expect(await texts({ body })).toEqual(['açı α + β ve ☺✓aa'])
+  expect(await texts({ body })).toEqual(['açı α + β ve J✓aa'])
+})
+it('each character of a run takes the symbol font of its range: w:ascii up to U+007F, w:hAnsi above (DOCX-8)', async () => {
+  const one = (rFonts: string, text: string) =>
+    texts({ body: w.p(`<w:r><w:rPr><w:rFonts ${rFonts}/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`) })
+  // Symbol for ASCII, Times New Roman above: the letters are Greek, é stays é as Word shows it.
+  expect(await one('w:ascii="Symbol" w:hAnsi="Times New Roman"', 'aé b')).toEqual(['αé β'])
+  // The other way round: the letters stay, ¥ (0xA5) and U+F061 are Symbol's ∞ and α.
+  expect(await one('w:ascii="Times New Roman" w:hAnsi="Symbol"', 'a¥\uF061')).toEqual(['a∞α'])
+  // Symbol for both: every character goes through it, as before.
+  expect(await one('w:ascii="Symbol" w:hAnsi="Symbol"', 'aé¥\uF061')).toEqual(['α�∞α'])
+  // An absent attribute leaves its range the font of the style, which is not read: no symbol font there.
+  expect(await one('w:ascii="Symbol"', 'aé\uF061')).toEqual(['αé\uF061'])
+  expect(await one('w:hAnsi="Wingdings"', 'J\uF04A')).toEqual(['J☺'])
 })
 it('takes the visible text of hyperlinks (DOCX-15)', async () => {
   const r = await read({

@@ -126,6 +126,9 @@
   codes) now leaves U+FFFD in the text instead of nothing.
 - DOCX: text typed in a symbol font (a run whose own font is Symbol, Wingdings or Webdings) is written as the
   symbols it shows: `a` in Symbol is `α`, `J` in Wingdings is `☺`. It was written as the plain letters.
+- DOCX: each character of a run whose own font is a symbol font takes the font of its range: `w:ascii` for
+  U+0000–U+007F, `w:hAnsi` above. An `é` in a run whose `w:ascii` is Symbol and whose `w:hAnsi` is Times New Roman
+  stays `é`; it was U+FFFD. An absent attribute no longer takes the font of the other one.
 - DOCX: a table cell marked as the continuation of a vertical merge (`w:vMerge`) with no merge above it is read as a
   cell of its own. Its text was dropped without a warning.
 - Markup compatibility: an `mc:Choice` whose `Requires` names a namespace that is not an Office one is not read; the
