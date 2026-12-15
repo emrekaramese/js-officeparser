@@ -434,3 +434,29 @@ it('counts the line breaks a cell keeps in rows beyond its text towards maxOutpu
   const flat = await read({ body: w.tbl(w.tr(w.tc(w.tbl(w.tr(w.tc(p)), 1))), 1) }, { limits: { maxOutputChars: 10 } })
   expect([flat.status, flat.text, flat.warnings]).toEqual(['ok', 'a bcd', []])
 })
+// Review Focus 1
+it('writes the rows by tableText; a nested table keeps " | ", and rows are the same in every format', async () => {
+  const nested = w.tbl(w.tr(tc('a') + tc('b')) + w.tr(tc('c') + tc('d')), 2)
+  const body = w.tbl(
+    w.tr(w.tc(w.para('In:') + nested + w.para('')) + tc('x | y') + tc('1,5')) +
+      w.tr(w.tc(w.para('l1') + w.para('l2')) + tc('') + tc('say "hi"')),
+    3,
+  )
+  const by = async (tableText: 'tab' | 'pipe' | 'csv') => {
+    const block = (await read({ body }, { tableText })).blocks[0]
+    return block?.kind === 'table' ? [block.text, JSON.stringify(block.rows)] : []
+  }
+  const [tab, pipe, csv] = [await by('tab'), await by('pipe'), await by('csv')]
+  expect([tab[0], pipe[0], csv[0]]).toEqual([
+    'In: a | b c | d\tx | y\t1,5\nl1 l2\t\tsay "hi"',
+    'In: a \\| b c \\| d | x \\| y | 1,5\nl1 l2 |  | say "hi"',
+    'In: a | b c | d,x | y,"1,5"\nl1 l2,,"say ""hi"""',
+  ])
+  expect(tab[1]).toBe(
+    JSON.stringify([
+      ['In:\na | b\nc | d', 'x | y', '1,5'],
+      ['l1\nl2', '', 'say "hi"'],
+    ]),
+  )
+  expect([pipe[1], csv[1]]).toEqual([tab[1], tab[1]])
+})

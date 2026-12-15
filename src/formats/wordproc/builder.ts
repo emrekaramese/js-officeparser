@@ -8,7 +8,7 @@ import {
   tableText,
 } from '../../core/result'
 import { detach } from '../../core/strings'
-import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../text/normalize'
+import { cellLine, NESTED_SEPARATOR, normalizeText, TextBuffer, type TextKind } from '../../text/normalize'
 import { knownColumns, spanAt, TableGrid } from './grid'
 
 // The shared output rules of the word-processing readers (roadmap §3.1; spec §7.1, §7.2, §8.3, §8.6). DOCX writes its
@@ -156,9 +156,10 @@ interface GridTable {
 }
 
 /**
- * A table inside a cell or a text box: no grid is kept; each row becomes its line as it ends. Its text is the text its
- * table block would have: the lines of its rows (positions without text are '', see tableLine), '\n' between rows,
- * without the empty lines at its ends. A row with no position adds no line, as TableGrid stores none.
+ * A table inside a cell or a text box: no grid is kept; each row becomes its line as it ends. Its text is the lines of
+ * its rows, '\n' between rows, without the empty lines at its ends: the cells' lines (cellLine) joined with
+ * NESTED_SEPARATOR whatever the table text format, nothing escaped, positions without text '' and none at the end of a
+ * row (as tableLine). A row with no position adds no line, as TableGrid stores none.
  */
 interface FlatTable {
   readonly type: 'flat'
@@ -214,7 +215,7 @@ interface Heading {
  * - Body blocks get the heading stack as path, the block itself left out; the other stories get []. Only a body
  *   heading at the story level changes the stack: one of level N keeps the levels below N, then goes on top. A heading
  *   whose normalized text is empty adds no block and leaves the stack alone. In the other stories a heading stays a
- *   heading. A heading's text is one line (XP-21, see tableLine): its line breaks become a space, in its block and so
+ *   heading. A heading's text is one line (XP-21, see cellLine): its line breaks become a space, in its block and so
  *   in the path.
  * - Paragraphs go to the innermost open story level, cell or text box (a flow). A paragraph with `joinNext` is held,
  *   and the next paragraph of its flow is appended to it with no separator; the joined paragraph has the kind of the
@@ -361,7 +362,8 @@ export class WordprocBuilder {
 
   /**
    * `columns`: the grid's column count when known (DOCX tblGrid, DOC itcMac, ODF table-column, RTF cellx). A span is
-   * capped to it. A table inside a cell is flattened into the cell text (rows '\n', cells ' | ').
+   * capped to it. A table inside a cell is flattened into the cell text (rows '\n', cells NESTED_SEPARATOR, whatever the
+   * table text format).
    */
   beginTable(columns?: number): void {
     const flow = this.#flow('beginTable')
@@ -467,7 +469,8 @@ export class WordprocBuilder {
     const result = this.#out.addTable({ rows, path, source: { format: 'docx', part } })
     if (result === 'stopped') throw new StopReading()
     // All of `rows` were added: their table text is the block's.
-    if (result === 'added') repeats?.texts.push(tableText(rows.map((row) => rowLine(row))))
+    if (result === 'added')
+      repeats?.texts.push(tableText(rows.map((row) => rowLine(row, undefined, this.#out.tableText))))
   }
 
   beginTextBox(): void {
@@ -647,8 +650,9 @@ export class WordprocBuilder {
   /**
    * Writes a position of the open row of a flattened table: the text of a cell over `columns` positions (spanAt), or
    * none (`cell` null: covered or skipped). Positions without text are written only when one with text follows them
-   * in the row (tableLine drops trailing empty cells), and so are the rows without text between two with text. The
-   * cell's text, a buffer of kind 'line', is taken in as its line without being read again (TextBuffer.absorbLine).
+   * in the row (as tableLine drops trailing empty cells), and so are the rows without text between two with text. The
+   * cell's text, a buffer of kind 'line', is taken in as its line without being read again (TextBuffer.absorbLine);
+   * NESTED_SEPARATOR goes between two positions, whatever the table text format.
    */
   #position(table: FlatTable, cell: TextBuffer | null, columns: number): void {
     const span = spanAt(columns, table.columns, table.cursor)
@@ -660,7 +664,7 @@ export class WordprocBuilder {
     }
     const out = table.text
     if (!table.written && table.lines > 0) appendRepeated(out, '\n', table.blank + 1)
-    appendRepeated(out, ' | ', table.written ? table.gap + 1 : table.gap)
+    appendRepeated(out, NESTED_SEPARATOR, table.written ? table.gap + 1 : table.gap)
     out.absorbLine(cell)
     table.written = true
     table.gap = span - 1
@@ -673,7 +677,7 @@ export class WordprocBuilder {
     const level = body && kind.kind === 'heading' ? kind.level : undefined
     // A heading is one line (XP-21): its line breaks become a space, in its text and so in the path. A body heading's
     // text goes into the stack, a header or footer block's into the story's text: as the block has it.
-    const text = kind.kind === 'heading' ? tableLine([raw]) : repeats !== undefined ? normalizeText(raw) : raw
+    const text = kind.kind === 'heading' ? cellLine(raw) : repeats !== undefined ? normalizeText(raw) : raw
     if (text === '') return
     const stack = this.#headings
     // The heading's own path is what it keeps of the stack.

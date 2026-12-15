@@ -1,6 +1,6 @@
 import { StopReading } from '../../../../src/core/result.ts'
 import { type DmlParagraph, TextBodyReader } from '../../../../src/formats/drawingml/text-body.ts'
-import { normalizeText, type TextKind, tableLine } from '../../../../src/text/normalize.ts'
+import { cellLine, normalizeText, type TextKind } from '../../../../src/text/normalize.ts'
 import { parseXml, type XmlHandler } from '../../../../src/xml/parse.ts'
 import { ctx, enc } from '../../../helpers/common.ts'
 
@@ -150,7 +150,7 @@ describe('holds a paragraph only as far as an output of maxChars characters coul
       { maxChars: 10, kind: 'cell' },
     )
     expect(breaks?.text).toBe(`x${'\n'.repeat(50)}y`)
-    expect(tableLine([breaks?.text ?? ''])).toBe('x y')
+    expect(cellLine(breaks?.text ?? '')).toBe('x y')
     expect(long?.text).toBe(`${'c '.repeat(5)}c`)
   })
 })

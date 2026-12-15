@@ -615,7 +615,7 @@ export class SheetBuilder {
         }
       }
       p.cells.push(line)
-      p.lines.push(rowLine(line, texts))
+      p.lines.push(rowLine(line, texts, this.#out.tableText))
       p.rowNumbers.push(row)
       if (store.rowHidden(i)) p.hiddenRows.push(row)
       if (!this.#keepDisplays && (i + 1 === count || store.runFrom(i + 1) !== runFrom))

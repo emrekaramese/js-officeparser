@@ -1082,3 +1082,108 @@ it('counts the line breaks a table keeps in rows beyond its text towards maxOutp
   expect(evicted.fill(slot, [p('x'.repeat(9))])).toBe('stopped')
   expect(evicted.finish({}).text).toBe('x'.repeat(9))
 })
+
+it('writes a table row by the tableText option and counts the characters it writes', () => {
+  const written = (['tab', 'pipe', 'csv'] as const).map((tableText) => {
+    const out = new ResultBuilder('docx', resolveOptions({ tableText }))
+    expect(out.tableText).toBe(tableText)
+    out.addTable({
+      rows: [
+        ['a', null, 'b | c'],
+        [null, 'd, "e"', null],
+        ['x', null, null],
+      ],
+      path: [],
+      source: { format: 'docx', part: 'body' },
+    })
+    const r = out.finish({})
+    return [r.text, r.stats.chars, r.blocks[0]?.kind === 'table' && r.blocks[0].rows]
+  })
+  const rows = [
+    ['a', null, 'b | c'],
+    [null, 'd, "e"', null],
+    ['x', null, null],
+  ]
+  expect(written).toEqual([
+    ['a\t\tb | c\n\td, "e"\nx', 18, rows],
+    ['a |  | b \\| c\n | d, "e"\nx', 25, rows],
+    ['a,,b | c\n,"d, ""e"""\nx', 22, rows],
+  ])
+})
+it('cuts a table where its text no longer fits, counting the separator of the format', () => {
+  const cut = (tableText: 'tab' | 'pipe' | 'csv', maxOutputChars: number) => {
+    const out = new ResultBuilder('docx', resolveOptions({ tableText, limits: { maxOutputChars } }))
+    const added = out.addTable({
+      rows: [
+        ['ab', 'cd'],
+        ['ef', 'gh'],
+      ],
+      path: [],
+      source: { format: 'docx', part: 'body' },
+    })
+    return [added, out.finish({}).text]
+  }
+  // 'ab\tcd\nef\tgh' and 'ab,cd\nef,gh' are 11 characters, 'ab | cd\nef | gh' is 15.
+  expect([cut('tab', 4), cut('tab', 5), cut('tab', 10), cut('tab', 11)]).toEqual([
+    ['stopped', ''],
+    ['stopped', 'ab\tcd'],
+    ['stopped', 'ab\tcd'],
+    ['added', 'ab\tcd\nef\tgh'],
+  ])
+  expect([cut('csv', 10), cut('csv', 11)]).toEqual([
+    ['stopped', 'ab,cd'],
+    ['added', 'ab,cd\nef,gh'],
+  ])
+  expect([cut('pipe', 6), cut('pipe', 7), cut('pipe', 14), cut('pipe', 15)]).toEqual([
+    ['stopped', ''],
+    ['stopped', 'ab | cd'],
+    ['stopped', 'ab | cd'],
+    ['added', 'ab | cd\nef | gh'],
+  ])
+})
+it('drops the leading empty columns of a cut xlsx table with the separator of the format', () => {
+  const texts = (['tab', 'pipe', 'csv'] as const).map((tableText) => {
+    const out = new ResultBuilder('xlsx', resolveOptions({ tableText, limits: { maxCells: 4 } }))
+    out.addTable({
+      rows: [
+        [null, 'a', 'b'],
+        [null, 'c', null],
+        ['z', null, null],
+      ],
+      display: [
+        ['', 'a', 'b'],
+        ['', 'c', ''],
+        ['z', '', ''],
+      ],
+      path: [],
+      source: {
+        format: 'xlsx',
+        sheet: 'S',
+        sheetNumber: 1,
+        hidden: false,
+        part: 'table',
+        firstRow: 1,
+        lastRow: 3,
+        firstColumn: 1,
+        lastColumn: 3,
+      },
+      rowNumbers: [1, 2, 3],
+      columnNumbers: [1, 2, 3],
+      rawStrings: true,
+    })
+    const block = out.finish({}).blocks[0]
+    return block?.kind === 'table' && [block.text, block.rows, block.columnNumbers]
+  })
+  const kept = [
+    [
+      ['a', 'b'],
+      ['c', null],
+    ],
+    [2, 3],
+  ]
+  expect(texts).toEqual([
+    ['a\tb\nc', ...kept],
+    ['a | b\nc', ...kept],
+    ['a,b\nc', ...kept],
+  ])
+})

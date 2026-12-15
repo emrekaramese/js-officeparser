@@ -91,6 +91,9 @@ export type ConvertibleFormat = 'doc' | 'xls' | 'ppt' | 'xlsb' | 'odt' | 'ods' |
  */
 export type Input = Uint8Array | ArrayBuffer | Blob | ReadableStream<Uint8Array>
 
+/** How the cells of a table row are joined in `text`. More formats may be added in minor releases. */
+export type TableTextFormat = 'tab' | 'pipe' | 'csv'
+
 export interface ExtractOptions {
   signal?: AbortSignal
   include?: {
@@ -112,6 +115,15 @@ export interface ExtractOptions {
   limits?: Partial<Limits>
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
+  /**
+   * How a table row becomes a line of `text`. Default 'pipe'.
+   * - 'tab': the cells joined with a tab character. A cell's text never holds one, so nothing is escaped.
+   * - 'pipe': the cells joined with ' | '; a '|' inside a cell is written '\|'.
+   * - 'csv': the cells joined with ','; a cell that holds ',' or '"' is quoted, and each '"' in it doubled.
+   * Empty cells at the end of a row are left out in every format. `rows` do not depend on this option. A table inside
+   * a cell or a text box (DOCX) is flattened into that text, always with ' | ' between its cells.
+   */
+  tableText?: TableTextFormat
   /**
    * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP; js-officeparser/libreoffice
    * provides one): it turns them into an OOXML file this entry point reads. The entry point reads a file natively when it
@@ -406,4 +418,5 @@ export interface ResolvedOptions {
   convert: Converter | undefined
   convertFirst: boolean
   inflateRaw: InflateRaw | undefined
+  tableText: TableTextFormat
 }

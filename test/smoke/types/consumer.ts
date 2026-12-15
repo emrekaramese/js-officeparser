@@ -37,6 +37,7 @@ export async function readEveryInput(): Promise<string[]> {
     include: { notes: false, hidden: true },
     limits: { ...EDGE_LIMITS, maxOutputChars: DEFAULT_LIMITS.maxOutputChars },
     onOutputLimit: 'error',
+    tableText: 'csv',
   }
   const lines: string[] = [
     describe(await extract(bytes)),

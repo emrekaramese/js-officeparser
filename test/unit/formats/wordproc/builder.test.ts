@@ -1126,23 +1126,26 @@ it('a row with no position adds no line to a flattened table, as in a table bloc
   expect([rowsOf(r, 0), rowsOf(r, 1)]).toEqual([[['a'], ['b']], [['a\nb']]])
 })
 it('compares a header table by the text of its block: it repeats a header paragraph with that text', () => {
-  const r = build((wb) => {
-    wb.beginStory('header')
-    wb.beginTable(2)
-    wb.beginRow()
-    cell(wb, '')
-    cell(wb, ' ')
-    wb.endRow()
-    wb.beginRow()
-    cell(wb, 'a')
-    cell(wb, 'b', 'c')
-    wb.endRow()
-    wb.endTable()
-    wb.endStory()
-    wb.beginStory('header')
-    wb.paragraph('a | b c', P)
-    wb.endStory()
-  })
+  const r = build(
+    (wb) => {
+      wb.beginStory('header')
+      wb.beginTable(2)
+      wb.beginRow()
+      cell(wb, '')
+      cell(wb, ' ')
+      wb.endRow()
+      wb.beginRow()
+      cell(wb, 'a')
+      cell(wb, 'b', 'c')
+      wb.endRow()
+      wb.endTable()
+      wb.endStory()
+      wb.beginStory('header')
+      wb.paragraph('a | b c', P)
+      wb.endStory()
+    },
+    { tableText: 'pipe' },
+  )
   expect(r.blocks.map((b) => [b.kind, b.text])).toEqual([['table', 'a | b c']])
 })
 it('costs a paragraph a text box holds at the story level its length plus the block separator', () => {
@@ -1518,7 +1521,8 @@ it('gives nested tables three deep the text it gave before: rows are lines in `r
     wb.endStory()
   })
   expect(rowsOf(r)).toEqual([['dış\na1 a2 b1 | b2 | b3 b4 a3 a4 kutu1 kutu2 | A2\n| A3\nson']])
-  expect(r.text).toBe('dış a1 a2 b1 | b2 | b3 b4 a3 a4 kutu1 kutu2 | A2 | A3 son')
+  // The outer table's line escapes the '|' of the cell's flattened table (tableText 'pipe').
+  expect(r.text).toBe('dış a1 a2 b1 \\| b2 \\| b3 b4 a3 a4 kutu1 kutu2 \\| A2 \\| A3 son')
 })
 it('a nested table cut at its room does not close the cell around it to the text box waiting there (no silent cut)', () => {
   const r = build(
@@ -1570,9 +1574,10 @@ it('a nested table past the output limit fails in error mode as it did, wherever
     }
     return out.finish({}).text
   }
-  for (const max of [0, 5, 13, 22])
+  // The cell's flattened table is 23 characters; the outer table's line escapes its '|' (tableText 'pipe'): 24.
+  for (const max of [0, 5, 13, 22, 23])
     expect(run(max)).toMatchObject({ name: 'DocError', code: 'LIMIT_EXCEEDED', limit: 'maxOutputChars' })
-  expect(run(23)).toBe('icerdeki tablo | ikinci')
+  expect(run(24)).toBe('icerdeki tablo \\| ikinci')
 })
 it('a nested cell that holds only line breaks, blanks or deleted characters is an empty position', () => {
   const r = build((wb) => {

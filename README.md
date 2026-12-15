@@ -188,6 +188,7 @@ All options are optional.
 
 - [What is read from each file](docs/formats.md): what each reader extracts, the entry points, known limitations.
 - [The result](docs/result.md): what you can pass in, every field, hidden content, text per slide and per sheet.
+- [Tables in the text](docs/tables.md): how the `tableText` option writes a table row as a line.
 - [Limits and untrusted input](docs/limits.md): the limits, timeouts, the worker-thread recipe.
 - [Errors](docs/errors.md): the error codes and what rejects.
 - [Converters](docs/convert.md): reading files without a native reader through `options.convert`.

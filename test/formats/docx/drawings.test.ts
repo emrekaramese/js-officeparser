@@ -571,3 +571,16 @@ it('a locked canvas is hidden with its run, joins the text of its cell, and is n
     '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>sonuç</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
   expect(await texts({ body: w.p(`${begin}<w:r>${canvas}</w:r>${end}`) })).toEqual(['sonuç'])
 })
+// Review Focus 1
+it('a table in a text box is one paragraph with " | " between its cells, whatever tableText is', async () => {
+  const table = w.tbl(w.tr(w.tc(w.para('a')) + w.tc(w.para('b'))) + w.tr(w.tc(w.para('c')) + w.tc(w.para('d'))), 2)
+  const body = w.p(`${w.r('Anchor ')}<w:r>${vml(table)}</w:r>`)
+  for (const tableText of ['tab', 'pipe', 'csv'] as const)
+    expect(
+      (await read({ body }, { tableText })).blocks.map((b) => [b.kind, b.text]),
+      tableText,
+    ).toEqual([
+      ['paragraph', 'Anchor'],
+      ['paragraph', 'a | b\nc | d'],
+    ])
+})

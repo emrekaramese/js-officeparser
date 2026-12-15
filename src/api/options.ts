@@ -1,5 +1,5 @@
 import { DEFAULT_LIMITS } from './limits'
-import type { Converter, InflateRaw, Input, Limits, ResolvedOptions } from './types'
+import type { Converter, InflateRaw, Input, Limits, ResolvedOptions, TableTextFormat } from './types'
 
 type Include = ResolvedOptions['include']
 
@@ -10,6 +10,9 @@ const DEFAULT_INCLUDE: Readonly<Include> = Object.freeze({
   comments: false,
   hidden: false,
 })
+
+/** The table text format when the tableText option is absent (see ExtractOptions.tableText). */
+export const DEFAULT_TABLE_TEXT: TableTextFormat = 'pipe'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,6 +47,7 @@ export function resolveOptions(options: unknown): ResolvedOptions {
     convert: undefined,
     convertFirst: false,
     inflateRaw: undefined,
+    tableText: DEFAULT_TABLE_TEXT,
   }
   if (options === undefined) return resolved
   const given = expectRecord(options, 'Options')
@@ -75,6 +79,11 @@ export function resolveOptions(options: unknown): ResolvedOptions {
         break
       case 'inflateRaw':
         resolved.inflateRaw = expectFunction(value, 'inflateRaw') as InflateRaw
+        break
+      case 'tableText':
+        if (value !== 'tab' && value !== 'pipe' && value !== 'csv')
+          throw new TypeError(`Option "tableText" must be 'tab', 'pipe' or 'csv', got ${describe(value)}`)
+        resolved.tableText = value
         break
       default:
         throw new TypeError(`Unknown option "${key}"`)

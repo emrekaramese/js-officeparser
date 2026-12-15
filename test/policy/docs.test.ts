@@ -109,6 +109,26 @@ it('gives the result of the example workbook as extract returns it, and what inc
   ])
 })
 
+it('docs/tables.md shows the same table in each table text format as extract writes it', async () => {
+  const workbook = buildXlsx({
+    sheets: [
+      {
+        name: 'Sales',
+        rows: [
+          ['Region', 'Note', 'Revenue'],
+          ['North', 'a | b', 1250.5],
+          ['South', 'x, y', 980],
+        ],
+      },
+    ],
+  })
+  const tables = page('tables')
+  for (const tableText of ['tab', 'pipe', 'csv'] as const) {
+    const shown = codeBlock(tables.slice(tables.indexOf(`### ${tableText}\n`)), 'text')
+    expect(shown, tableText).toBe(`${asSuccess(await extract(workbook, { tableText })).text}\n`)
+  }
+})
+
 it('gives the synopsis of --help, with a row for each of its options', async () => {
   let help = ''
   const fail = async (): Promise<never> => {

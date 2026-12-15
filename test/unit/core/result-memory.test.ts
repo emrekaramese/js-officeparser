@@ -1,7 +1,7 @@
 // Node only (test/helpers/heap.ts exposes the garbage collector): the output holds memory proportional to its length.
 import { resolveOptions } from '../../../src/api/options.ts'
 import { ResultBuilder } from '../../../src/core/result.ts'
-import { normalizeText, tableLine } from '../../../src/text/normalize.ts'
+import { cellLine, normalizeText, tableLine } from '../../../src/text/normalize.ts'
 import { MiB, peakBytes, retainedBytes } from '../../helpers/heap.ts'
 
 const src = { format: 'pptx' as const, slide: 1, hidden: false, part: 'slide' as const }
@@ -59,7 +59,11 @@ it('normalizeText and tableLine return flat strings, not ropes many times their 
   expect(retained((i) => rope(i * 3).replace(/\t/g, ' '), 16)).toBeGreaterThanOrEqual(64 * MiB)
   for (let shape = 0; shape < 3; shape++)
     expect(retained((i) => normalizeText(rope(i * 3 + shape)), 16)).toBeLessThan(32 * MiB)
-  expect(retained((i) => tableLine([`${i}${'cell\n'.repeat(MiB / 5)}`]), 16)).toBeLessThan(32 * MiB)
+  expect(retained((i) => cellLine(`${i}${'cell\n'.repeat(MiB / 5)}`), 16)).toBeLessThan(32 * MiB)
+  // A cell of many '|' or '"' is escaped into a flat string too: replaceAll would make a rope of a node per match.
+  expect(retained((i) => tableLine([`${i}${'cell|'.repeat(MiB / 5)}`, 'x'], 'pipe'), 16)).toBeLessThan(32 * MiB)
+  expect(retained((i) => tableLine([`${i}${'cell|'.repeat(MiB / 5)}`], 'pipe'), 16)).toBeLessThan(32 * MiB)
+  expect(retained((i) => tableLine([`${i}${'cell"'.repeat(MiB / 5)}`], 'csv'), 16)).toBeLessThan(32 * MiB)
 })
 
 it('the builder holds memory proportional to its output: texts, capped paths and cut tables', () => {
@@ -91,7 +95,7 @@ it('normalizeText and tableLine use about the size of their input and output whi
   let text = ''
   expect(peakBytes(() => (text = normalizeText(tabs)))).toBeLessThan(24 * MiB)
   expect(text === `${'a b '.repeat(MiB - 1)}a b`).toBe(true)
-  expect(peakBytes(() => (text = tableLine([lines, 'x'])))).toBeLessThan(24 * MiB)
+  expect(peakBytes(() => (text = tableLine([lines, 'x'], 'pipe')))).toBeLessThan(24 * MiB)
   expect(text === `${'a b '.repeat(MiB - 1)}a b | x`).toBe(true)
 })
 

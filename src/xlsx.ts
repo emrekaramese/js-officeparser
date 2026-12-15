@@ -29,6 +29,7 @@ export type {
   ParagraphBlock,
   Source,
   TableBlock,
+  TableTextFormat,
   Warning,
 } from './api/types'
 

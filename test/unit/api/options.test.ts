@@ -1,6 +1,13 @@
 import { runInNewContext } from 'node:vm'
 import { DEFAULT_LIMITS, EDGE_LIMITS, OUTPUT_LIMIT_KEYS, SECURITY_LIMIT_KEYS } from '../../../src/api/limits.ts'
-import { assertInput, isArrayBuffer, isUint8Array, resolveOptions, typeName } from '../../../src/api/options.ts'
+import {
+  assertInput,
+  DEFAULT_TABLE_TEXT,
+  isArrayBuffer,
+  isUint8Array,
+  resolveOptions,
+  typeName,
+} from '../../../src/api/options.ts'
 
 it('applies defaults', () => {
   const o = resolveOptions(undefined)
@@ -8,6 +15,22 @@ it('applies defaults', () => {
   expect(o.limits).toEqual(DEFAULT_LIMITS)
   expect(o.onOutputLimit).toBe('truncate')
   expect(o.convertFirst).toBe(false)
+})
+it('tableText is tab, pipe or csv; absent, it is DEFAULT_TABLE_TEXT', () => {
+  expect(resolveOptions(undefined).tableText).toBe(DEFAULT_TABLE_TEXT)
+  expect(resolveOptions({ tableText: undefined }).tableText).toBe(DEFAULT_TABLE_TEXT)
+  for (const value of ['tab', 'pipe', 'csv'] as const)
+    expect(resolveOptions({ tableText: value }).tableText).toBe(value)
+  for (const [value, got] of [
+    ['tsv', 'string'],
+    ['TAB', 'string'],
+    ['', 'string'],
+    [1, 'number'],
+    [null, 'null'],
+  ] as const)
+    expect(() => resolveOptions({ tableText: value })).toThrow(
+      new TypeError(`Option "tableText" must be 'tab', 'pipe' or 'csv', got ${got}`),
+    )
 })
 it('merges partial limits; Infinity means off', () => {
   const o = resolveOptions({ limits: { maxBlocks: Infinity, maxCells: 10 } })
@@ -106,6 +129,7 @@ it('keeps the given values', () => {
     convert,
     convertFirst: true,
     inflateRaw,
+    tableText: DEFAULT_TABLE_TEXT,
   })
   expect(o.signal).toBe(signal)
 })

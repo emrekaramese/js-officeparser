@@ -1,7 +1,10 @@
 import fc from 'fast-check'
 import {
+  CELL_SEPARATORS,
+  cellLine,
   extraBreaks,
   hasText,
+  NESTED_SEPARATOR,
   normalizeCellText,
   normalizeText,
   TextBuffer,
@@ -50,7 +53,7 @@ describe('D05: NEL, LS and PS are line breaks', () => {
     expect(normalizeText(`a ${c} b`)).toBe('a\nb')
     expect(normalizeText(`a${c}${c}b`)).toBe('a\n\nb')
     expect(normalizeText(`${c}a${c}`)).toBe('a')
-    expect(tableLine([`a${c}b`, 'c'])).toBe('a b | c')
+    expect(tableLine([`a${c}b`, 'c'], 'tab')).toBe('a b\tc')
     const buf = new TextBuffer(100, 'block')
     buf.append(`a${c}`)
     buf.append('b')
@@ -67,12 +70,52 @@ it('normalizeText is idempotent', () => {
 })
 
 it('tableLine drops trailing empties and flattens newlines', () =>
-  expect(tableLine(['a', '', 'b\nc', '', ''])).toBe('a |  | b c'))
+  expect(tableLine(['a', '', 'b\nc', '', ''], 'tab')).toBe('a\t\tb c'))
 
 it('tableLine normalizes each cell and turns a run of newlines into one space', () => {
-  expect(tableLine([` a${NBSP} b `, 'x\n\n y', ` ${ZWSP} `])).toBe('a b | x y')
-  expect(tableLine(['', ' '])).toBe('')
-  expect(tableLine([])).toBe('')
+  expect(tableLine([` a${NBSP} b `, 'x\n\n y', ` ${ZWSP} `], 'tab')).toBe('a b\tx y')
+  expect(tableLine(['', ' '], 'tab')).toBe('')
+  expect(tableLine([], 'tab')).toBe('')
+})
+
+it('names the separator of each table text format, and the fixed one of a flattened table', () => {
+  expect(CELL_SEPARATORS).toEqual({ tab: '\t', pipe: ' | ', csv: ',' })
+  expect(NESTED_SEPARATOR).toBe(' | ')
+})
+it('cellLine gives the one-line text of a cell: normalized, line breaks as one space, never a tab', () => {
+  expect([cellLine(' x\ty \r\n z '), cellLine('a\tb'), cellLine('\n')]).toEqual(['x y z', 'a b', ''])
+})
+it('tableLine joins the cells by the format, drops trailing empty cells and escapes what the format needs', () => {
+  const cells = ['a', '', 'b | c', 'd, "e"', '', '']
+  expect(tableLine(cells, 'tab')).toBe('a\t\tb | c\td, "e"')
+  expect(tableLine(cells, 'pipe')).toBe('a |  | b \\| c | d, "e"')
+  expect(tableLine(cells, 'csv')).toBe('a,,b | c,"d, ""e"""')
+})
+it('tableLine keeps leading empty cells and gives an empty line for a row of empty cells, in every format', () => {
+  const lines = (['tab', 'pipe', 'csv'] as const).map((f) => [
+    tableLine(['', '', 'x'], f),
+    tableLine(['', ' '], f),
+    tableLine([], f),
+  ])
+  expect(lines).toEqual([
+    ['\t\tx', '', ''],
+    [' |  | x', '', ''],
+    [',,x', '', ''],
+  ])
+})
+// Review Focus 1
+it('a cell that holds the separator of its format stays one cell: tab never, pipe escaped, csv quoted', () => {
+  const cells = ['a\\', 'b|c', '\\|', '"', ',', 'x\ty']
+  const plain = ['a\\', 'b|c', '\\|', '"', ',', 'x y']
+  expect(tableLine(cells, 'tab')).toBe('a\\\tb|c\t\\|\t"\t,\tx y')
+  expect(tableLine(cells, 'pipe')).toBe('a\\ | b\\|c | \\\\| | " | , | x y')
+  expect(tableLine(cells, 'csv')).toBe('a\\,b|c,\\|,"""",",",x y')
+  expect(tableLine(cells, 'tab').split('\t')).toEqual(plain)
+  expect(
+    tableLine(cells, 'pipe')
+      .split(' | ')
+      .map((cell) => cell.replaceAll('\\|', '|')),
+  ).toEqual(plain)
 })
 
 describe('the one-pass implementation equals the former regular-expression one', () => {
@@ -101,7 +144,7 @@ describe('the one-pass implementation equals the former regular-expression one',
     let n = texts.length
     while (n > 0 && texts[n - 1] === '') n--
     texts.length = n
-    return texts.join(' | ')
+    return texts.join('\t')
   }
 
   /** Code units the rules treat specially, letters, and characters next to the special ones. */
@@ -150,7 +193,7 @@ describe('the one-pass implementation equals the former regular-expression one',
   it('tableLine, on random rows of such cells', () => {
     fc.assert(
       fc.property(fc.array(text, { maxLength: 6 }), (cells) => {
-        expect(tableLine(cells)).toBe(oracleLine(cells))
+        expect(tableLine(cells, 'tab')).toBe(oracleLine(cells))
       }),
       { numRuns: 5_000 },
     )
@@ -172,7 +215,7 @@ describe('the one-pass implementation equals the former regular-expression one',
       const c = char(code)
       const raw = `${c}a${c}${c}b ${c}\n${c}c${c}\r\n ${c}d${c}`
       expect(normalizeText(raw), `U+${code.toString(16)}`).toBe(oracle(raw))
-      expect(tableLine([raw, c]), `U+${code.toString(16)}`).toBe(oracleLine([raw, c]))
+      expect(tableLine([raw, c], 'tab'), `U+${code.toString(16)}`).toBe(oracleLine([raw, c]))
     }
   })
 })
@@ -243,13 +286,13 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
         const text = pieces.join('')
         const { held, full } = hold(pieces, limit, 'cell')
         if (full) {
-          expect(tableLine([text]).length).toBeGreaterThan(limit)
-          expect(tableLine([before + held + after]).length).toBeGreaterThan(limit)
-          expect(tableLine([before + text + after]).length).toBeGreaterThan(limit)
+          expect(cellLine(text).length).toBeGreaterThan(limit)
+          expect(cellLine(before + held + after).length).toBeGreaterThan(limit)
+          expect(cellLine(before + text + after).length).toBeGreaterThan(limit)
         } else {
           // Line breaks are kept: `rows` shows them all.
           expect(normalizeText(before + held + after)).toBe(normalizeText(before + text + after))
-          expect(tableLine([before + held + after])).toBe(tableLine([before + text + after]))
+          expect(cellLine(before + held + after)).toBe(cellLine(before + text + after))
         }
         expect(held.length).toBeLessThanOrEqual(text.length + 1)
       }),
@@ -312,13 +355,13 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
         const text = pieces.join('')
         const buffer = new TextBuffer(limit, 'line')
         for (const p of pieces) buffer.append(p)
-        const given = tableLine([text])
+        const given = cellLine(text)
         if (buffer.full) expect(given.length).toBeGreaterThan(limit)
         else {
           // Its length is that of its line, and no line break is left between two characters of what it holds.
           expect(buffer.length).toBe(given.length)
           const held = buffer.take()
-          expect(tableLine([held])).toBe(given)
+          expect(cellLine(held)).toBe(given)
           expect(normalizeText(held)).toBe(given)
         }
       }),
@@ -345,7 +388,7 @@ describe('TextBuffer holds a text as far as an output could show it', () => {
               return buffer
             }
             taken.absorbLine(fill())
-            scanned.append(tableLine([fill().take()]))
+            scanned.append(cellLine(fill().take()))
           }
           // Full the same way; else the same text, to the character.
           expect(taken.full).toBe(scanned.full)
@@ -422,7 +465,7 @@ it('extraBreaks counts the line breaks of a cell value that its line in the tabl
     fc.property(fc.array(piece, { maxLength: 30 }), (pieces) => {
       const raw = pieces.join('')
       const value = normalizeCellText(raw)
-      expect(extraBreaks(value)).toBe(value.length - tableLine([raw]).length)
+      expect(extraBreaks(value)).toBe(value.length - cellLine(raw).length)
     }),
     { numRuns: 20_000 },
   )

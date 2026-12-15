@@ -1,6 +1,7 @@
-import { resolveOptions } from '../../src/api/options.ts'
+import { DEFAULT_TABLE_TEXT, resolveOptions } from '../../src/api/options.ts'
 import type { ExtractFailure, ExtractOptions, ExtractResult, ExtractSuccess } from '../../src/api/types.ts'
 import { type Ctx, createCtx } from '../../src/core/context.ts'
+import { tableLine } from '../../src/text/normalize.ts'
 import { zip } from './zip.ts'
 
 /** UTF-8 bytes of `s`. */
@@ -27,6 +28,17 @@ export function concat(...parts: Uint8Array[]): Uint8Array {
     at += p.length
   }
   return out
+}
+
+/**
+ * `text`, written with ' | ' between the cells of each table row, as the default table text format writes it. For
+ * expectations whose cells hold none of '|', ',' and '"'.
+ */
+export function tt(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => tableLine(line.split(' | '), DEFAULT_TABLE_TEXT))
+    .join('\n')
 }
 
 /** A fresh extraction context for `opts` (defaults when omitted). */

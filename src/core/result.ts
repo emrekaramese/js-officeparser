@@ -17,12 +17,13 @@ import type {
   SkippedKind,
   Source,
   TableBlock,
+  TableTextFormat,
   Warning,
   WarningKind,
 } from '../api/types'
 import { EXTRACTOR_VERSION } from '../api/version'
 import { partKey } from '../opc/part-name'
-import { extraBreaks, hasText, normalizeCellText, normalizeText, tableLine } from '../text/normalize'
+import { CELL_SEPARATORS, extraBreaks, hasText, normalizeCellText, normalizeText, tableLine } from '../text/normalize'
 import { clip } from '../xml/tokenizer'
 import { detach, hash, tidy } from './strings'
 
@@ -139,9 +140,6 @@ const SKIPPED: Readonly<Record<SkippedKind, string>> = {
 /** Length of the '\n\n' that joins two blocks in `text`. */
 const SEPARATOR = 2
 
-/** Length of the ' | ' that joins two cells in a table line (tableLine). */
-const CELL_SEPARATOR = 3
-
 /** Longest `path` element; a longer one keeps its first 199 characters and gets '…'. */
 const MAX_PATH_ELEMENT = 200
 
@@ -206,6 +204,8 @@ interface VoidedMarks {
 /** Builds the successful result of one extraction and enforces the output budget (spec §9). */
 export class ResultBuilder implements BlockSink {
   readonly includeHidden: boolean
+  /** How a table row becomes a line of the text (opts.tableText): see rowLine. */
+  readonly tableText: TableTextFormat
   /** The extraction's abort signal (opts.signal). */
   readonly signal: AbortSignal | undefined
   readonly #format: OfficeFormat
@@ -271,6 +271,7 @@ export class ResultBuilder implements BlockSink {
     this.#limits = opts.limits
     this.#failOnLimit = opts.onOutputLimit === 'error'
     this.includeHidden = opts.include.hidden
+    this.tableText = opts.tableText
     this.signal = opts.signal
   }
 
@@ -321,7 +322,9 @@ export class ResultBuilder implements BlockSink {
     const width = rows.reduce((w, row) => Math.max(w, row.length), 0)
     // Given lines were built from the display texts, so these are read only when the lines are not given.
     const shown = t.lines === undefined ? t.display : undefined
-    const lines = t.lines ?? rows.map((row, i) => rowLine(row, shown?.[i]))
+    const lines = t.lines ?? rows.map((row, i) => rowLine(row, shown?.[i], this.tableText))
+    /** The length of the separator between two cells of a line. */
+    const separator = CELL_SEPARATORS[this.tableText].length
 
     // The longest row prefix that fits. The text of a prefix runs from its first to its last non-empty line.
     let fit = 0
@@ -366,9 +369,9 @@ export class ResultBuilder implements BlockSink {
               break
             }
         }
-        // The `l` leftmost columns hold no text in these rows: dropping them takes their ' | ' from each line with text
-        // (see narrowLines).
-        const textLength = first < 0 ? 0 : lineChars - CELL_SEPARATOR * l * textLines + (last - first)
+        // The `l` leftmost columns hold no text in these rows: dropping them takes their separator from each line with
+        // text (see narrowLines).
+        const textLength = first < 0 ? 0 : lineChars - separator * l * textLines + (last - first)
         // The whole row: the columns a narrowed table leaves out hold no cell (SheetBuilder holds filled cells only).
         const kept = breaks + rowBreaks(rows[k] as Cell[])
         const columns = r < l ? 0 : r - l + 1
@@ -392,7 +395,7 @@ export class ResultBuilder implements BlockSink {
       }
     }
     const columns = right < left ? 0 : right - left + 1
-    const narrowed = narrows && (left > 0 || right < width - 1) ? { left, right } : undefined
+    const narrowed = narrows && (left > 0 || right < width - 1) ? { left, right, drop: separator * left } : undefined
     if (limit === undefined) {
       this.#push(tableBlock(t, rows, lines, rows.length, narrowed), columns * rows.length, rows.length, breaks)
       return 'added'
@@ -981,12 +984,13 @@ function eachBlock(entries: readonly (Block | Slot)[], from: number, fn: (block:
 const displayOf = (cell: Cell): string => (cell === null ? '' : String(cell))
 
 /**
- * The text line of a table row (spec §8.1): tableLine of its display texts when given, else of its cells (null as
- * ''). tableLine normalizes each cell, so a cell and its normalized text give the same line. The one rule of a table
- * row's line: addTable and the readers that need a table block's text (WordprocBuilder's repeats) use it.
+ * The text line of a table row (spec §8.1) in table text format `format`: tableLine of its display texts when given,
+ * else of its cells (null as ''). tableLine normalizes each cell, so a cell and its normalized text give the same line.
+ * The one rule of a table row's line: addTable, SheetBuilder (TableInput.lines) and the readers that need a table
+ * block's text (WordprocBuilder's repeats) use it, each with ResultBuilder.tableText.
  */
-export function rowLine(row: readonly Cell[], display?: readonly string[]): string {
-  return tableLine(display ?? row.map(displayOf))
+export function rowLine(row: readonly Cell[], display: readonly string[] | undefined, format: TableTextFormat): string {
+  return tableLine(display ?? row.map(displayOf), format)
 }
 
 /**
@@ -1025,10 +1029,14 @@ function textBlock(block: TextBlock, text: string): TextBlock {
   }
 }
 
-/** The columns a block keeps of a column-numbered table: indexes `left`…`right` (see addTable). */
+/**
+ * The columns a block keeps of a column-numbered table: indexes `left`…`right` (see addTable); `drop`, the characters
+ * the `left` columns dropped take from the start of each line with text (their separators).
+ */
 interface Columns {
   readonly left: number
   readonly right: number
+  readonly drop: number
 }
 
 /**
@@ -1047,9 +1055,9 @@ function tableBlock(
   let keptLines = lines
   let columnNumbers = t.columnNumbers
   if (narrowed !== undefined) {
-    const { left, right } = narrowed
+    const { left, right, drop } = narrowed
     kept = kept.map((row) => row.slice(left, right + 1))
-    keptLines = narrowLines(lines, count, left)
+    keptLines = narrowLines(lines, count, drop)
     columnNumbers = columnNumbers?.slice(left, right + 1)
   }
   const rowNumbers = t.rowNumbers !== undefined && cut ? t.rowNumbers.slice(0, count) : t.rowNumbers
@@ -1082,11 +1090,11 @@ function usesColumn(row: readonly Cell[], display: readonly string[] | undefined
 }
 
 /**
- * The first `count` of `lines` without their `left` leftmost columns, which hold no text in those rows (see addTable):
- * tableLine starts a line with text with one ' | ' for each, and an empty line stays empty.
+ * The first `count` of `lines` without their leftmost columns, which hold no text in those rows (see addTable): tableLine
+ * writes an empty cell as '' in every table text format, so a line with text starts with one separator for each, `drop`
+ * characters in all, and an empty line stays empty.
  */
-function narrowLines(lines: readonly string[], count: number, left: number): string[] {
-  const drop = CELL_SEPARATOR * left
+function narrowLines(lines: readonly string[], count: number, drop: number): string[] {
   const narrowed: string[] = []
   for (let i = 0; i < count; i++) {
     const line = lines[i] as string

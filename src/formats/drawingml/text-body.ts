@@ -6,7 +6,7 @@ import { OmmlLinearizer } from '../omml'
 /** One DrawingML paragraph (`a:p`) as read: its text, level and bullet. */
 export interface DmlParagraph {
   /**
-   * Its raw text as a TextBuffer holds it (normalized later by the result builder): normalizeText and tableLine give
+   * Its raw text as a TextBuffer holds it (normalized later by the result builder): normalizeText and cellLine give
    * the same result for it as for the text as written, alone or joined with other text, unless no output can show it.
    */
   text: string

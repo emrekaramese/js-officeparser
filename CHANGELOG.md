@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `tableText` option: `'tab'`, `'pipe'` or `'csv'` sets how the cells of a table row are joined in `text`.
+
 ### Fixed
 
 - An extraction no longer leaves its OOXML package alive until the next one. The package gave its relationships a

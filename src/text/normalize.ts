@@ -1,3 +1,4 @@
+import type { TableTextFormat } from '../api/types'
 import { detach, StringJoiner } from '../core/strings'
 
 const TAB = 0x09
@@ -90,8 +91,8 @@ export function normalizeCellText(raw: string): string {
 }
 
 /**
- * The line breaks of a cell's value in `rows` that its line in the table text (tableLine) does not show: all of them, a
- * CRLF counting as one, but one in each run between two kept characters, which tableLine makes the one space the text
+ * The line breaks of a cell's value in `rows` that its line in the table text (cellLine) does not show: all of them, a
+ * CRLF counting as one, but one in each run between two kept characters, which cellLine makes the one space the text
  * has. For a value normalizeCellText gives, that is its length less that of its line: the line breaks before its first
  * kept character, and k - 1 for each run of k line breaks after it. A raw value (TableInput.rawStrings) has those after
  * its last kept character too, which `rows` keeps. ResultBuilder.addTable counts them towards maxOutputChars with the
@@ -105,7 +106,7 @@ export function extraBreaks(cell: string): number {
   for (let i = 0; i < cell.length; i++) {
     const c = cell.charCodeAt(i)
     if (isKept(c)) {
-      // tableLine makes a run between two kept characters the one space the text counts.
+      // cellLine makes a run between two kept characters the one space the text counts.
       if (started && run) breaks--
       started = true
       run = false
@@ -127,17 +128,78 @@ export function hasText(raw: string): boolean {
   return false
 }
 
+/** The separator between two cells of a table line in each table text format (ExtractOptions.tableText). */
+export const CELL_SEPARATORS: Readonly<Record<TableTextFormat, string>> = Object.freeze({
+  tab: '\t',
+  pipe: ' | ',
+  csv: ',',
+})
+
 /**
- * The text line of one table row (spec §8.1): each cell is normalized and its line breaks become a space (`rows`
- * keep them), trailing empty cells are dropped, and the rest are joined with `' | '`. A row of empty cells gives ''.
- * Flat and owned like normalizeText's result (`join` returns a lone element as it is, so each element is flat).
+ * The separator between two cells of a table flattened into text (a table in a DOCX cell or text box), whatever the
+ * table text format: that text is a cell's value in `rows`, which does not depend on the format, and a tab would be a
+ * blank there, one space once normalized.
  */
-export function tableLine(cells: readonly string[]): string {
-  const texts = cells.map((cell) => normalize(cell, true))
+export const NESTED_SEPARATOR = ' | '
+
+/** The one-line text of a table cell: normalized, its line breaks (with the spaces around them) one space. */
+export function cellLine(cell: string): string {
+  return normalize(cell, true)
+}
+
+/**
+ * The text line of one table row (spec §8.1) in table text format `format`: each cell becomes its line (cellLine;
+ * `rows` keep its line breaks), trailing empty cells are dropped, and the rest are written as the format needs and
+ * joined with CELL_SEPARATORS[format]. 'tab' writes a cell as it is: its line holds no tab. 'pipe' writes each '|' of a
+ * cell as '\|'. 'csv' puts a cell that holds ',' or '"' in double quotes, each '"' in it doubled. An empty cell is ''
+ * in every format, and a row of empty cells gives ''. Flat and owned like normalizeText's result (`join` returns a lone
+ * element as it is, so each element is flat: an escaped cell is joined by a StringJoiner from at least two pieces).
+ */
+export function tableLine(cells: readonly string[], format: TableTextFormat): string {
+  const texts = cells.map(cellLine)
   let n = texts.length
   while (n > 0 && texts[n - 1] === '') n--
   texts.length = n
-  return texts.join(' | ')
+  if (format === 'pipe') for (let i = 0; i < n; i++) texts[i] = escapePipes(texts[i] as string)
+  else if (format === 'csv') for (let i = 0; i < n; i++) texts[i] = quoteCsv(texts[i] as string)
+  return texts.join(CELL_SEPARATORS[format])
+}
+
+/**
+ * `text` with each '|' written '\|'; `text` itself when it has none. Joined with a StringJoiner, not replaceAll, whose
+ * result is a rope of a node per match in V8: a cell of many '|' would hold several times its length.
+ */
+function escapePipes(text: string): string {
+  let at = text.indexOf('|')
+  if (at < 0) return text
+  const out = new StringJoiner()
+  let from = 0
+  for (; at >= 0; at = text.indexOf('|', from)) {
+    out.append(text.slice(from, at))
+    out.append('\\|')
+    from = at + 1
+  }
+  out.append(text.slice(from))
+  return out.take()
+}
+
+/**
+ * `text` as a CSV field: in double quotes, each '"' doubled, when it holds ',' or '"'; else `text` itself. Joined like
+ * escapePipes.
+ */
+function quoteCsv(text: string): string {
+  if (!text.includes(',') && !text.includes('"')) return text
+  const out = new StringJoiner()
+  out.append('"')
+  let from = 0
+  for (let at = text.indexOf('"'); at >= 0; at = text.indexOf('"', from)) {
+    out.append(text.slice(from, at + 1))
+    out.append('"')
+    from = at + 1
+  }
+  out.append(text.slice(from))
+  out.append('"')
+  return out.take()
 }
 
 /**
@@ -205,7 +267,7 @@ const SOFT_HYPHEN = String.fromCharCode(0xad)
 /**
  * What a TextBuffer holds, which sets how its line breaks count towards the output: 'block', the text of a block,
  * where normalizeText keeps each line break between two characters; 'cell', the text of a table cell, whose line in
- * the table text makes those line breaks one space (tableLine) while its value in `rows` keeps them all (the output
+ * the table text makes those line breaks one space (cellLine) while its value in `rows` keeps them all (the output
  * limit counts those its line does not show where the table is added: extraBreaks); 'line', the text of a cell that is
  * only ever shown as its line (a cell of a table flattened into text), which holds each run of line breaks between two
  * characters as the one space it becomes.
@@ -219,14 +281,14 @@ export type TextKind = 'block' | 'cell' | 'line'
  * bound a reader knows while it holds the cell: the text of a cell can end up in a table flattened into one line, so
  * counting its line breaks here would cut text an output can show. ResultBuilder.addTable counts the line breaks its
  * line does not show (extraBreaks) towards the output limit when the table is added; what is held of them while the
- * cell is read is bounded by the input. normalizeText and tableLine give the same result for the text it holds as for
+ * cell is read is bounded by the input. normalizeText and cellLine give the same result for the text it holds as for
  * the text appended, also when it is joined with other text before or after it, so texts joined from paragraphs (a
  * title, a cell) are held the same way, unless no output could show the result:
  *
  * - Characters normalizeText keeps (isKept) are held as they are.
  * - The other characters between two kept ones are held as normalizeText writes them: their line breaks (a CRLF
  *   counting as one) as '\n', else one space when there is a blank among them, else nothing. A 'line' holds those
- *   line breaks as the one space tableLine makes of them.
+ *   line breaks as the one space cellLine makes of them.
  * - Those before the first kept character and after the last are held as as many line breaks, else one space, else
  *   (deleted characters only) one soft hyphen; a LF stays first and a CR last, so that joined after a CR or before a
  *   LF they make one line break with it exactly when they did.
@@ -347,7 +409,7 @@ export class TextBuffer {
   }
 
   /**
-   * Appends the line of the cell text `b` holds, a buffer of kind 'line', as `append(tableLine([b.take()]))` would,
+   * Appends the line of the cell text `b` holds, a buffer of kind 'line', as `append(cellLine(b.take()))` would,
    * without reading it again: its text from its first kept character to its last, and nothing of what it holds before
    * and after them (a line is trimmed). A `b` without a kept character adds nothing. Full as in absorb. `b` is not to
    * be used again.
@@ -427,7 +489,7 @@ export class TextBuffer {
         this.#leadSpace = breaks > 0 ? !this.#firstLf : this.#blank
         this.#leadBreaks = breaks
       } else if (breaks > 0) {
-        // In a line they are the one space tableLine makes of them.
+        // In a line they are the one space cellLine makes of them.
         this.#out.append(this.#kind === 'line' ? ' ' : '\n'.repeat(breaks))
         this.#length += this.#kind === 'block' ? breaks : 1
       } else if (this.#blank) {

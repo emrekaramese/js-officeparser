@@ -36,6 +36,7 @@ export type {
   ParagraphBlock,
   Source,
   TableBlock,
+  TableTextFormat,
   Warning,
 } from './api/types'
 export { EXTRACTOR_VERSION } from './api/version'

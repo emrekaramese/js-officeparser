@@ -75,7 +75,7 @@ A successful result holds `status`, `format`, `text`, `blocks`, `stats`, `hidden
   },
   "metadata": { "title": "Q3 review", "author": "Jane Doe", "application": "Microsoft Office PowerPoint", "slides": 2 },
   "warnings": [],
-  "version": 3
+  "version": 4
 }
 ```
 
@@ -143,7 +143,7 @@ and a text box, and whose second sheet is hidden</summary>
   },
   "metadata": { "title": "Q3 sales", "author": "Jane Doe" },
   "warnings": [],
-  "version": 3
+  "version": 4
 }
 ```
 
@@ -185,8 +185,7 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     `hidden`; a table's `source` also has `firstRow`, `lastRow`, `firstColumn` and `lastColumn`, the Excel numbers of
     the first and last row and column in the output.
   - A `table` block also has `rows`, a rectangular grid of cells. A merged cell keeps its value in its top-left
-    cell, and the cells it covers are `null`. In `text`, each row is one line, the cells are joined with `' | '` and
-    empty cells at the end of a row are left out.
+    cell, and the cells it covers are `null`. In `text`, each row is one line; see [Tables in the text](tables.md).
   - An XLSX table holds a whole sheet. Rows without a filled cell are left out, and the columns run from the first to
     the last column the rows fill. `rowNumbers[i]` is the Excel row number of `rows[i]` and `columnNumbers[j]` the
     Excel column number of `rows[i][j]` (column A is 1): `rowNumbers` skips the rows that are left out, and

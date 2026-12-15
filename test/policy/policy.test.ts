@@ -254,6 +254,6 @@ it('the LibreOffice converter imports a few Node built-ins, its own modules and 
   ).toEqual([])
 })
 
-it('exports EXTRACTOR_VERSION = 3', async () => {
-  expect((await import('../../src/index.ts')).EXTRACTOR_VERSION).toBe(3)
+it('exports EXTRACTOR_VERSION = 4', async () => {
+  expect((await import('../../src/index.ts')).EXTRACTOR_VERSION).toBe(4)
 })
