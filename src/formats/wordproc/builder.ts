@@ -8,7 +8,7 @@ import {
   tableText,
 } from '../../core/result'
 import { detach } from '../../core/strings'
-import { normalizeText, TextBuffer, type TextKind } from '../../text/normalize'
+import { normalizeText, TextBuffer, type TextKind, tableLine } from '../../text/normalize'
 import { knownColumns, spanAt, TableGrid } from './grid'
 
 // The shared output rules of the word-processing readers (roadmap §3.1; spec §7.1, §7.2, §8.3, §8.6). DOCX writes its
@@ -214,7 +214,8 @@ interface Heading {
  * - Body blocks get the heading stack as path, the block itself left out; the other stories get []. Only a body
  *   heading at the story level changes the stack: one of level N keeps the levels below N, then goes on top. A heading
  *   whose normalized text is empty adds no block and leaves the stack alone. In the other stories a heading stays a
- *   heading.
+ *   heading. A heading's text is one line (XP-21, see tableLine): its line breaks become a space, in its block and so
+ *   in the path.
  * - Paragraphs go to the innermost open story level, cell or text box (a flow). A paragraph with `joinNext` is held,
  *   and the next paragraph of its flow is appended to it with no separator; the joined paragraph has the kind of the
  *   first of them with text (any character normalizeText keeps). One deleted or hidden whole, its mark too, so leaves
@@ -670,8 +671,9 @@ export class WordprocBuilder {
     const { part, repeats } = this.#story as Story
     const body = part === 'body'
     const level = body && kind.kind === 'heading' ? kind.level : undefined
-    // A body heading's text goes into the stack, a header or footer block's into the story's text: as the block has it.
-    const text = level !== undefined || repeats !== undefined ? normalizeText(raw) : raw
+    // A heading is one line (XP-21): its line breaks become a space, in its text and so in the path. A body heading's text
+    // goes into the stack, a header or footer block's into the story's text: as the block has it.
+    const text = kind.kind === 'heading' ? tableLine([raw]) : repeats !== undefined ? normalizeText(raw) : raw
     if (text === '') return
     const stack = this.#headings
     // The heading's own path is what it keeps of the stack.

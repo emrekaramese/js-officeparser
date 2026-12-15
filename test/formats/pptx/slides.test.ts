@@ -78,8 +78,8 @@ it('path comes from the first emitted non-empty title', async () => {
   expect([hidden.blocks[0]?.path, hidden.hidden.shapes]).toEqual([[], 1])
   const br = await read({ slides: [{ shapes: shape.title('Satış\n2026') + shape.textBox(['x']) }] })
   expect(br.blocks.map((b) => [b.text, b.path])).toEqual([
-    ['Satış\n2026', []],
-    ['x', ['Satış\n2026']],
+    ['Satış 2026', []],
+    ['x', ['Satış 2026']],
   ])
 })
 it.each([

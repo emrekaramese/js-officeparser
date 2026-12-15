@@ -10,7 +10,7 @@ import {
   type TextBlock,
 } from '../../core/result'
 import type { OpcPackage } from '../../opc/package'
-import { normalizeText, TextBuffer } from '../../text/normalize'
+import { normalizeText, TextBuffer, tableLine } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { unwrapUnknown } from '../../xml/unwrap'
@@ -120,7 +120,7 @@ type PartKind = 'slide' | 'notes'
 
 /** How the paragraphs of a shape become blocks or slide state. */
 type TextRole =
-  | 'title' // one heading at the end of the shape, its paragraphs joined with ' '
+  | 'title' // one heading at the end of the shape, its paragraphs joined with ' ', one line (see #endShape)
   | 'paragraphs' // a paragraph per a:p: a subtitle, the body of a notes slide
   | 'body' // a list item per a:p, a paragraph with a:buNone
   | 'textBox' // a list item per a:p with a:buChar or a:buAutoNum, else a paragraph
@@ -487,8 +487,10 @@ class SlideReader implements XmlHandler {
     this.#shape = undefined
     const text = shape.joined?.take() ?? ''
     if (shape.role === 'title') {
-      const result = this.#emit({ kind: 'heading', level: 1, text, path: [], source: this.#source() })
-      if (result === 'added' && this.#state.title === undefined) this.#state.title = normalizeText(text)
+      // One line (XP-21): its paragraphs are joined with ' ', and each line break becomes a space too.
+      const title = tableLine([text])
+      const result = this.#emit({ kind: 'heading', level: 1, text: title, path: [], source: this.#source() })
+      if (result === 'added' && this.#state.title === undefined) this.#state.title = title
     } else if (shape.role === 'footer') {
       const footer = normalizeText(text)
       if (footer !== '') this.#state.footers.see(footer, this.#hidden, this.#state.hidden)

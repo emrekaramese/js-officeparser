@@ -137,6 +137,8 @@
 - Text inside elements of namespaces the reader does not know, and that the file does not mark ignorable, is read in
   PowerPoint slides and notes, SmartArt diagrams and sheet drawings, as in Word documents; it was left out without a
   warning, and a hidden shape inside such an element was not counted.
+- A heading is one line: a line break inside a PowerPoint title or a Word heading becomes a space, in the block's text
+  and in the `path` of the blocks under it.
 
 ## 2.4.1
 

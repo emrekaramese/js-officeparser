@@ -244,3 +244,14 @@ describe('choices the rules leave open', () => {
     expect(await kinds({ rels, parts, body: w.para('x', pStyle('B')) })).toEqual(['h1:x'])
   })
 })
+it('a heading is one line: a line break in it becomes a space, in its text and in the path', async () => {
+  const r = await read({
+    body:
+      w.p('<w:r><w:t>Bölüm 1</w:t><w:br/><w:t>Genel Hükümler</w:t></w:r>', '<w:outlineLvl w:val="0"/>') +
+      w.p('<w:r><w:t>satır</w:t><w:br/><w:t>sonu</w:t></w:r>'),
+  })
+  expect(r.blocks.map((b) => [b.kind, b.text, b.path])).toEqual([
+    ['heading', 'Bölüm 1 Genel Hükümler', []],
+    ['paragraph', 'satır\nsonu', ['Bölüm 1 Genel Hükümler']],
+  ])
+})
