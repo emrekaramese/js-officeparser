@@ -4,7 +4,7 @@ import { DEFAULT_LIMITS } from '../../../src/api/limits.ts'
 import type { Converter, ExtractOptions } from '../../../src/api/types.ts'
 import { StopReading, type TextBlock } from '../../../src/core/result.ts'
 import { type DocumentReader, type EntryName, opcReader, type Readers, runExtract } from '../../../src/core/run.ts'
-import { asFailure, asSuccess, minimalXlsb, minimalXlsx } from '../../helpers/common.ts'
+import { asFailure, asSuccess, minimalDocx, minimalXlsb, minimalXlsx } from '../../helpers/common.ts'
 
 const PARA = (text: string): TextBlock =>
   ({
@@ -37,93 +37,193 @@ beforeEach(() => {
   order.length = 0
 })
 
-describe('D5: converter first, null falls back to the native reader', () => {
-  it('reads natively without a converter: metadata first, no conversion field', async () => {
-    const r = asSuccess(await run(ROOT))
+const corrupt: DocumentReader = {
+  ...native,
+  async content() {
+    throw new DocError('CORRUPT', 'bozuk', { part: 'xl/workbook.bin' })
+  },
+}
+const BROKEN: Readers = { xlsx, xlsb: corrupt }
+const transfers: Converter = async (file) => {
+  const buffer = file.bytes.buffer as ArrayBuffer
+  structuredClone(buffer, { transfer: [buffer] })
+  return null
+}
+const NO_FILE: ReadonlyArray<readonly [string, Converter, string]> = [
+  ['returns null', async () => null, 'The converter returned no file.'],
+  [
+    'throws',
+    async () => {
+      throw new Error('soffice')
+    },
+    'The converter failed: soffice',
+  ],
+  [
+    'returns neither a file nor null',
+    (async () => 42) as unknown as Converter,
+    'The converter returned neither a file nor null.',
+  ],
+  [
+    'returns a file of another format',
+    async () => minimalDocx(),
+    "The converter returned a file that is not XLSX (detected format: 'docx').",
+  ],
+]
+
+describe('converter rule v2', () => {
+  it('row 2: reads natively and never calls the converter', async () => {
+    const convert = vi.fn<Converter>(async () => minimalXlsx())
+    const r = asSuccess(await run(ROOT, { convert }))
+    expect(convert).not.toHaveBeenCalled()
     expect(order).toEqual(['metadata', 'content'])
-    expect(r).toMatchObject({
-      status: 'ok',
-      format: 'xlsx',
-      inputFormat: 'xlsb',
-      text: 'yerel okuma',
-      metadata: { title: 'yerel' },
-    })
+    expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'yerel okuma', warnings: [] })
     expect('conversion' in r).toBe(false)
   })
-
-  it('calls the converter first, once, with native: true, and reads natively when it returns null', async () => {
-    const convert = vi.fn<Converter>(async () => {
-      order.push('convert')
-      return null
-    })
-    const r = await run(ROOT, { convert })
-    expect(order).toEqual(['convert', 'metadata', 'content'])
+  it('row 2a: a CORRUPT native failure goes to the converter once, with native: false; the result is partial and says why', async () => {
+    const convert = vi.fn<Converter>(async () => minimalXlsx())
+    const r = await run(BROKEN, { convert })
     expect(convert).toHaveBeenCalledOnce()
     expect(convert.mock.calls[0]?.[0]).toMatchObject({
       from: 'xlsb',
       to: 'xlsx',
-      native: true,
+      native: false,
       maxBytes: DEFAULT_LIMITS.maxInputBytes,
     })
-    expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'yerel okuma' })
-    expect('conversion' in r).toBe(false)
-  })
-
-  it('reads the converted file with the conversion field and never calls the native reader', async () => {
-    const r = await run(ROOT, { convert: async () => minimalXlsx() })
     expect(r).toMatchObject({
-      status: 'ok',
+      status: 'partial',
       format: 'xlsx',
       inputFormat: 'xlsb',
       text: 'dönüştürülmüş xl/workbook.xml',
       conversion: { from: 'xlsb', to: 'xlsx' },
+      warnings: [
+        {
+          code: 'PART_SKIPPED',
+          part: 'xl/workbook.bin',
+          message:
+            'The file could not be read natively (bozuk); it was read through options.convert instead, so content may be missing',
+        },
+      ],
+    })
+  })
+  it.each(NO_FILE)(
+    'row 2a: a converter that %s leaves the native failure as the result, with a warning',
+    async (_how, convert, reason) => {
+      const r = asFailure(await run(BROKEN, { convert }))
+      expect(r).toMatchObject({
+        status: 'error',
+        format: 'xlsb',
+        inputFormat: 'xlsb',
+        error: { code: 'CORRUPT', message: 'bozuk', part: 'xl/workbook.bin' },
+        warnings: [{ code: 'CONVERSION_SKIPPED', message: reason }],
+      })
+      expect('conversion' in r).toBe(false)
+    },
+  )
+  it('row 2b: a native failure that is not CORRUPT never reaches the converter', async () => {
+    const convert = vi.fn<Converter>(async () => minimalXlsx())
+    for (const code of ['LIMIT_EXCEEDED', 'ENCRYPTED'] as const) {
+      const failing: DocumentReader = {
+        ...native,
+        async content() {
+          throw new DocError(code, 'x', { part: 'p' })
+        },
+      }
+      expect(asFailure(await run({ xlsx, xlsb: failing }, { convert })).error.code).toBe(code)
+    }
+    expect(asFailure(await run(BROKEN)).error.code).toBe('CORRUPT')
+    expect(convert).not.toHaveBeenCalled()
+  })
+  it('row 3: convertFirst calls the converter first, with native: true, and reads its file', async () => {
+    const convert = vi.fn<Converter>(async () => minimalXlsx())
+    const r = await run(ROOT, { convert, convertFirst: true })
+    expect(convert.mock.calls[0]?.[0]).toMatchObject({ native: true })
+    expect(r).toMatchObject({
+      status: 'ok',
+      text: 'dönüştürülmüş xl/workbook.xml',
+      conversion: { from: 'xlsb', to: 'xlsx' },
+      warnings: [],
     })
     expect(order).toEqual([])
   })
-
   it.each([
+    ...NO_FILE,
+    ['transfers its input and returns null', transfers, 'The converter returned no file.'],
     [
-      'throws',
-      async () => {
-        throw new Error('soffice')
-      },
+      'clears file.bytes and returns null',
+      (async (file: { bytes?: unknown }) => {
+        file.bytes = undefined
+        return null
+      }) as unknown as Converter,
+      'The converter returned no file.',
     ],
-    ['returns neither a file nor null', async () => 42],
-  ])('a converter that %s fails with CONVERSION_FAILED, never reaching the native reader', async (_, convert) => {
-    const r = await run(ROOT, { convert: convert as unknown as Converter })
+  ] as const)(
+    'row 3: a converter that %s leaves the file to the native reader, with a warning',
+    async (_how, convert, reason) => {
+      const r = asSuccess(await run(ROOT, { convert, convertFirst: true }))
+      expect(r).toMatchObject({
+        status: 'ok',
+        format: 'xlsx',
+        inputFormat: 'xlsb',
+        text: 'yerel okuma',
+        warnings: [{ code: 'CONVERSION_SKIPPED', message: reason }],
+      })
+      expect('conversion' in r).toBe(false)
+      expect(order).toEqual(['metadata', 'content'])
+    },
+  )
+  it('row 3: when the native reader then fails, its failure keeps the warning', async () => {
+    const r = asFailure(await run(BROKEN, { convert: async () => null, convertFirst: true }))
     expect(r).toMatchObject({
       status: 'error',
       format: 'xlsb',
       inputFormat: 'xlsb',
-      error: { code: 'CONVERSION_FAILED' },
-      conversion: { from: 'xlsb', to: 'xlsx' },
+      error: { code: 'CORRUPT', message: 'bozuk', part: 'xl/workbook.bin' },
+      warnings: [{ code: 'CONVERSION_SKIPPED', message: 'The converter returned no file.' }],
     })
-    expect(order).toEqual([])
+    expect('conversion' in r).toBe(false)
   })
-
-  it('without a native reader the converter gets native: false and null gives message d', async () => {
-    const convert = vi.fn<Converter>(async () => null)
-    const r = await run(SUB, { convert }, 'js-officeparser/xlsx')
-    expect(convert.mock.calls[0]?.[0]).toMatchObject({ native: false })
-    expect(r).toMatchObject({
-      status: 'error',
+  it('row 4: without a native reader the converter decides, as before; a null leaves a warning', async () => {
+    const declines = vi.fn<Converter>(async () => null)
+    const none = asFailure(await run(SUB, { convert: declines }, 'js-officeparser/xlsx'))
+    expect(declines.mock.calls[0]?.[0]).toMatchObject({ native: false })
+    expect(none).toMatchObject({
       format: 'xlsb',
       inputFormat: 'xlsb',
       error: { code: 'UNSUPPORTED_FORMAT', message: 'The converter could not convert the XLSB file.' },
+      warnings: [{ code: 'CONVERSION_SKIPPED', message: 'The converter returned no file.' }],
+    })
+    const failed = asFailure(
+      await run(
+        SUB,
+        {
+          convert: async () => {
+            throw new Error('soffice')
+          },
+        },
+        'js-officeparser/xlsx',
+      ),
+    )
+    expect(failed).toMatchObject({
+      error: { code: 'CONVERSION_FAILED' },
+      conversion: { from: 'xlsb', to: 'xlsx' },
+      warnings: [],
+    })
+    expect(await run(SUB, { convert: async () => minimalXlsx() }, 'js-officeparser/xlsx')).toMatchObject({
+      status: 'ok',
+      text: 'dönüştürülmüş xl/workbook.xml',
+      conversion: { from: 'xlsb', to: 'xlsx' },
     })
   })
-
-  it('an entry point that cannot read the target never calls the converter, even with a native reader (§5.2 b)', async () => {
+  it('N-14: an entry point that reads the file natively reads it whatever target it lacks', async () => {
     const convert = vi.fn<Converter>(async () => minimalXlsx())
-    const r = asFailure(await run({ xlsb: native }, { convert }))
-    expect([convert.mock.calls.length, order, r.error.code]).toEqual([0, [], 'UNSUPPORTED_FORMAT'])
-    // the tail is native(F), which a later task changes
-    expect(r.error.message.startsWith('XLSB files are converted to XLSX, which this entry point cannot read.')).toBe(
-      true,
-    )
+    for (const convertFirst of [false, true])
+      expect(await run({ xlsb: native }, { convert, convertFirst })).toMatchObject({
+        status: 'ok',
+        text: 'yerel okuma',
+      })
+    expect(convert).not.toHaveBeenCalled()
   })
-
-  it('StopReading from the native reader is a normal end; other errors pass through with format xlsb', async () => {
+  it('StopReading from the native reader is a normal end', async () => {
     const stops: DocumentReader = {
       ...native,
       async content(_i, out) {
@@ -131,70 +231,27 @@ describe('D5: converter first, null falls back to the native reader', () => {
         throw new StopReading()
       },
     }
-    expect(await run({ xlsx, xlsb: stops })).toMatchObject({ status: 'ok', text: 'ilk' })
-    const fails: DocumentReader = {
-      ...native,
-      async content() {
-        throw new DocError('CORRUPT', 'bozuk', { part: 'xl/workbook.bin' })
-      },
-    }
-    expect(await run({ xlsx, xlsb: fails })).toMatchObject({
-      status: 'error',
-      format: 'xlsb',
-      inputFormat: 'xlsb',
-      error: { code: 'CORRUPT', part: 'xl/workbook.bin' },
+    expect(await run({ xlsx, xlsb: stops }, { convert: async () => null })).toMatchObject({
+      status: 'ok',
+      text: 'ilk',
+      warnings: [],
     })
   })
-
-  it('without a converter and an unreadable target, the native reader still reads the file (step 3)', async () => {
-    const r = await run({ xlsb: native })
-    expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'yerel okuma' })
-    expect(order).toEqual(['metadata', 'content'])
-  })
-
-  it('an abort during a converter that returns null rejects with the reason before the native reader runs', async () => {
-    const c = new AbortController()
-    const reason = new Error('timeout')
-    const convert: Converter = async () => {
-      c.abort(reason)
-      return null
+  it('an abort during the converter rejects with the reason in every row', async () => {
+    for (const [readers, convertFirst] of [
+      [BROKEN, false],
+      [ROOT, true],
+      [SUB, false],
+    ] as const) {
+      const c = new AbortController()
+      const reason = new Error('timeout')
+      const convert: Converter = async () => {
+        c.abort(reason)
+        return null
+      }
+      await expect(
+        runExtract(minimalXlsb(), { convert, convertFirst, signal: c.signal }, readers, 'js-officeparser'),
+      ).rejects.toBe(reason)
     }
-    await expect(runExtract(minimalXlsb(), { convert, signal: c.signal }, ROOT, 'js-officeparser')).rejects.toBe(reason)
-    expect(order).toEqual([])
-  })
-
-  it('a converter that transfers its input and returns null fails with CONVERSION_FAILED, not a corrupt read', async () => {
-    const convert: Converter = async (file) => {
-      const buffer = file.bytes.buffer as ArrayBuffer
-      structuredClone(buffer, { transfer: [buffer] })
-      return null
-    }
-    const r = await run(ROOT, { convert })
-    expect(r).toMatchObject({
-      status: 'error',
-      format: 'xlsb',
-      inputFormat: 'xlsb',
-      error: { code: 'CONVERSION_FAILED', message: 'The converter transferred the buffer of its input.' },
-      conversion: { from: 'xlsb', to: 'xlsx' },
-    })
-    expect(order).toEqual([])
-  })
-
-  it('a converter that transfers its input and returns null on a format without a native reader is a plain null', async () => {
-    const transfer: Converter = async (file) => {
-      const buffer = file.bytes.buffer as ArrayBuffer
-      structuredClone(buffer, { transfer: [buffer] })
-      return null
-    }
-    const plain: Converter = async () => null
-    const readers: Readers = { xlsx }
-    const withTransfer = await run(readers, { convert: transfer })
-    const withNull = await run(readers, { convert: plain })
-    expect(withTransfer).toMatchObject({
-      status: 'error',
-      error: { code: 'UNSUPPORTED_FORMAT', message: 'The converter could not convert the XLSB file.' },
-    })
-    expect(withTransfer).not.toHaveProperty('conversion')
-    expect(withTransfer).toEqual(withNull)
   })
 })

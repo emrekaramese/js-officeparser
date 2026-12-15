@@ -54,7 +54,11 @@ export type DetectedFormat =
   | 'zip'
   | 'unknown'
 
-/** Converts an unsupported format to docx/xlsx/pptx. Returns null when it cannot convert. */
+/**
+ * Converts a legacy or OpenDocument file to docx/xlsx/pptx; returns null when it cannot. It is called for a file the
+ * entry point does not read natively, once for a file whose native reading failed as corrupt, and first of all with
+ * `convertFirst`.
+ */
 export type Converter = (file: {
   /** The original file (treat it as read-only). */
   bytes: Uint8Array
@@ -66,7 +70,10 @@ export type Converter = (file: {
   maxBytes: number
   /** The extract call's signal. When it aborts, extract rejects with signal.reason at once, even if the converter keeps running. */
   signal?: AbortSignal
-  /** True when this entry point reads the file natively, so returning null makes it read it without conversion. */
+  /**
+   * True only with `convertFirst`, for a file this entry point reads natively: null or an error then leaves the file to
+   * the native reader.
+   */
   native?: boolean
 }) => Promise<Uint8Array | null>
 
@@ -105,11 +112,16 @@ export interface ExtractOptions {
   onOutputLimit?: 'truncate' | 'error'
   /**
    * Converter hook for legacy and OpenDocument files (DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP; js-officeparser/libreoffice
-   * provides one): it turns them into an OOXML file this entry point reads. It is called first; when it returns null, the
-   * entry point reads the file natively if it can (`native`; the root entry point reads XLSB), else UNSUPPORTED_FORMAT.
-   * Without it, files the entry point does not read natively give UNSUPPORTED_FORMAT.
+   * provides one): it turns them into an OOXML file this entry point reads. The entry point reads a file natively when it
+   * can (the root entry point reads XLSB) and calls the hook only for a file it cannot read natively, or once after
+   * native reading failed as corrupt. Without it, files the entry point does not read natively give UNSUPPORTED_FORMAT.
    */
   convert?: Converter
+  /**
+   * Calls `convert` before the native reader for every file it converts. When the converter gives no file that can be
+   * read, a natively readable file is read natively and the result has a CONVERSION_SKIPPED warning. Default false.
+   */
+  convertFirst?: boolean
   /**
    * Raw DEFLATE decoder for runtimes without DecompressionStream('deflate-raw').
    * It must not produce more than maxBytes bytes; parts decoded this way are held whole in memory.
@@ -154,7 +166,7 @@ export interface ExtractSuccess extends ResultBase {
   stats: { blocks: number; chars: number; slides?: number; sheets?: number }
   /** Summary of the hidden content in the file. */
   hidden: HiddenSummary
-  /** Present when the convert hook was used. */
+  /** Present when the result was read from the file the converter returned. */
   conversion?: Conversion
 }
 
@@ -201,7 +213,10 @@ export interface ExtractFailure extends ResultBase {
   /** Always empty, so reading .text is safe without narrowing. */
   text: ''
   blocks: []
-  /** Present when the error came from the converted file. */
+  /**
+   * Present when the error is the converter's (CONVERSION_FAILED) or came from the file it returned; only for a file the
+   * entry point does not read natively.
+   */
   conversion?: Conversion
 }
 
@@ -305,7 +320,7 @@ export interface Metadata {
 
 export interface Warning {
   /** May grow in minor releases. */
-  code: 'PART_SKIPPED' | 'UNSUPPORTED_CONTENT' | 'OUTPUT_TRUNCATED' | 'FORMULA_RESULT_MISSING'
+  code: 'PART_SKIPPED' | 'UNSUPPORTED_CONTENT' | 'OUTPUT_TRUNCATED' | 'FORMULA_RESULT_MISSING' | 'CONVERSION_SKIPPED'
   /** English, for humans. */
   message: string
   /**
@@ -377,5 +392,6 @@ export interface ResolvedOptions {
   limits: Limits
   onOutputLimit: 'truncate' | 'error'
   convert: Converter | undefined
+  convertFirst: boolean
   inflateRaw: InflateRaw | undefined
 }

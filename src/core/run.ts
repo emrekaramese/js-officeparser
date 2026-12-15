@@ -7,6 +7,7 @@ import type {
   DetectedFormat,
   ExtractFailure,
   ExtractResult,
+  ExtractSuccess,
   InputFormat,
   Metadata,
   OfficeFormat,
@@ -150,6 +151,22 @@ export async function runExtractText(
   return result.text
 }
 
+/** The converter of a call and the reader of the file it returns (`to`, the natural target). */
+interface ConverterPath {
+  readonly convert: Converter
+  readonly target: DocumentReader
+  readonly to: OfficeFormat
+}
+
+/**
+ * Why a call of the converter gave no result: the CONVERSION_SKIPPED message, and the failed result of the rule without
+ * a native reader (undefined for a null).
+ */
+interface NoFile {
+  readonly reason: string
+  readonly failure: ExtractFailure | undefined
+}
+
 /** The state of one call that its failed result depends on. */
 class Run {
   readonly #ctx: Ctx
@@ -159,7 +176,10 @@ class Run {
   #format: DetectedFormat | undefined = undefined
   /** The input's own kind, from the first detection; the converted file's detection does not change it. */
   #inputFormat: InputFormat | undefined = undefined
-  /** Set once the converter returned a file or threw; every later result carries it (spec §6.1). */
+  /**
+   * Set once the converter returned something other than null, or threw; every later result carries it (spec §6.1),
+   * unless the native reader reads the file after all (#converterFirst clears it).
+   */
   #conversion: Conversion | undefined = undefined
 
   constructor(ctx: Ctx, readers: Readers, entry: EntryName) {
@@ -210,18 +230,23 @@ class Run {
     )
   }
 
-  /** Reads a file with `reader`: metadata first, then the content. */
+  /**
+   * Reads a file with `reader`: metadata first, then the content. `before`, when given, is called with the builder
+   * before the content is read, so that what it adds comes first.
+   */
   async #readWith(
     reader: DocumentReader,
     source: ByteSource,
     detection: Detection,
     format: OfficeFormat,
     ctx: Ctx,
-  ): Promise<ExtractResult> {
+    before?: (out: ResultBuilder) => void,
+  ): Promise<ExtractSuccess> {
     const input: ReadInput = { source, detection, ctx }
     // Metadata is read before the content: once the output stops (spec §9) no part is read.
     const metadata = await reader.metadata(input)
     const out = new ResultBuilder(format, ctx.opts)
+    if (before !== undefined) before(out)
     try {
       await reader.content(input, out)
     } catch (err) {
@@ -233,26 +258,23 @@ class Run {
   }
 
   /**
-   * Reads a convertible file (roadmap §5.1). With T the natural target and N the native reader of the file's own format:
-   * the converter goes first when there is one and the entry point reads T; its `null` hands the file to N; without a
-   * converter N reads it directly; otherwise the file is unsupported.
+   * Reads a convertible file by the converter rule v2 (roadmap v2 §6.1). With T the natural target, N the native reader
+   * of the file's own format and C the converter (given, and the entry point reads T): N reads the file, and C is
+   * called once only when that fails as corrupt; with `convertFirst`, C goes first and N reads the file when C gives
+   * none; without N, C converts the file; without either the file is unsupported.
    */
   async #convert(source: ByteSource, detection: Detection, from: ConvertibleFormat): Promise<ExtractResult> {
     const to = NATURAL_TARGET[from]
     // A file of an old version of its format is never read natively (set from Plan 6 on).
-    const nativeReader = detection.oldVersion === undefined ? this.#readers[from] : undefined
+    const native = detection.oldVersion === undefined ? this.#readers[from] : undefined
     // Read into a local: the hook is called as a plain function, never as a method of the options.
     const convert = this.#ctx.opts.convert
     const target = this.#readers[to]
-    if (convert !== undefined && target !== undefined) {
-      const result = await this.#viaConverter(convert, target, source, from, to, nativeReader !== undefined)
-      if (result !== undefined) return result
-      // The converter declined: without a native reader there is nothing left to try.
-      if (nativeReader === undefined)
-        return this.#fail(from, 'UNSUPPORTED_FORMAT', `The converter could not convert the ${upper(from)} file.`)
-    } else if (nativeReader === undefined || convert !== undefined) {
-      // The entry point cannot read the target (the converter is not called, even beside a native reader), or there is
-      // neither a converter nor a native reader.
+    const converter: ConverterPath | undefined =
+      convert !== undefined && target !== undefined ? { convert, target, to } : undefined
+    if (native === undefined) {
+      if (converter !== undefined) return this.#converterOnly(converter, source, from)
+      // The entry point cannot read the target, or there is neither a converter nor a native reader.
       if (target === undefined)
         return this.#fail(from, 'UNSUPPORTED_FORMAT', targetUnreadableMessage(from, this.#entry))
       // A subpath entry point whose format the root reads natively already says so (case a3).
@@ -268,25 +290,105 @@ class Run {
         `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.`,
       )
     }
-    // The native reader's result is the file's own, with no conversion field.
-    return this.#readWith(nativeReader as DocumentReader, source, detection, to, this.#ctx)
+    if (converter !== undefined && this.#ctx.opts.convertFirst)
+      return this.#converterFirst(native, converter, source, detection, from)
+    return this.#nativeFirst(native, converter, source, detection, from)
   }
 
   /**
-   * Hands the file to the converter, once, and reads what it returns with `target`. Undefined when the converter
-   * returned null.
+   * Rows 2, 2a and 2b: the native reader reads the file, and its result has no conversion field. Only when it fails as
+   * corrupt is the converter called, once: the file it returns makes a partial result that says so; without one the
+   * native failure stays the result, with a CONVERSION_SKIPPED warning.
+   */
+  async #nativeFirst(
+    native: DocumentReader,
+    converter: ConverterPath | undefined,
+    source: ByteSource,
+    detection: Detection,
+    from: ConvertibleFormat,
+  ): Promise<ExtractResult> {
+    try {
+      return await this.#readWith(native, source, detection, NATURAL_TARGET[from], this.#ctx)
+    } catch (err) {
+      this.#ctx.scheduler.check()
+      if (!(err instanceof DocError) || err.code !== 'CORRUPT' || converter === undefined) throw err
+      // Built before the converter runs: its format and inputFormat are the input's, and it has no conversion field.
+      const failure = this.failed(err)
+      const got = await this.#viaConverter(converter, source, from, false, false, (out) =>
+        out.nativeReadFailed(err.part, err.message),
+      )
+      if (!('reason' in got)) return got
+      failure.warnings.push({ code: 'CONVERSION_SKIPPED', message: got.reason })
+      return failure
+    }
+  }
+
+  /**
+   * Row 3 (`convertFirst`): the converter goes first, with a copy of the bytes. When it gives no file that can be read,
+   * the native reader reads the file and the result has a CONVERSION_SKIPPED warning; a failure of the native reader
+   * keeps that warning too.
+   */
+  async #converterFirst(
+    native: DocumentReader,
+    converter: ConverterPath,
+    source: ByteSource,
+    detection: Detection,
+    from: ConvertibleFormat,
+  ): Promise<ExtractResult> {
+    const got = await this.#viaConverter(converter, source, from, true, true)
+    if (!('reason' in got)) return got
+    // The result is the native reader's: the input's format, no conversion field.
+    this.#conversion = undefined
+    this.#format = from
+    const reason = got.reason
+    try {
+      return await this.#readWith(native, source, detection, converter.to, this.#ctx, (out) =>
+        out.warnConversionSkipped(reason),
+      )
+    } catch (err) {
+      this.#ctx.scheduler.check()
+      // A transport problem is not a document problem: runExtract gives the caller its own error back.
+      if (err instanceof InputReadError) throw err
+      const failure = this.failed(err)
+      failure.warnings.push({ code: 'CONVERSION_SKIPPED', message: reason })
+      return failure
+    }
+  }
+
+  /**
+   * Row 4: without a native reader the converter decides, as it always has. A null gives UNSUPPORTED_FORMAT with a
+   * CONVERSION_SKIPPED warning; every other failure stays as it was: the converter's CONVERSION_FAILED, or the error
+   * of the file it returned, with the conversion field and no warning.
+   */
+  async #converterOnly(converter: ConverterPath, source: ByteSource, from: ConvertibleFormat): Promise<ExtractResult> {
+    const got = await this.#viaConverter(converter, source, from, false, false)
+    if (!('reason' in got)) return got
+    if (got.failure !== undefined) return got.failure
+    const result = this.#fail(from, 'UNSUPPORTED_FORMAT', `The converter could not convert the ${upper(from)} file.`)
+    result.warnings.push({ code: 'CONVERSION_SKIPPED', message: got.reason })
+    return result
+  }
+
+  /**
+   * Hands the whole file to the converter, once, and reads what it returns with the target reader, in a fresh context
+   * (byte and held budgets of its own). `copy` gives the converter a copy of the bytes, so the native reader can still
+   * read them; `before` reaches #readWith. A call that gives no file that can be read is a NoFile: why, and the failed
+   * result it makes without a native reader.
    */
   async #viaConverter(
-    convert: Converter,
-    target: DocumentReader,
+    converter: ConverterPath,
     source: ByteSource,
     from: ConvertibleFormat,
-    to: OfficeFormat,
     native: boolean,
-  ): Promise<ExtractResult | undefined> {
+    copy: boolean,
+    before?: (out: ResultBuilder) => void,
+  ): Promise<ExtractSuccess | NoFile> {
     const { opts, limits, scheduler } = this.#ctx
+    const { convert, target, to } = converter
+    // `file.bytes` is never read again: the converter may clear or transfer it.
+    const bytes = await source.read(0, source.size)
     const file: Parameters<Converter>[0] = {
-      bytes: await source.read(0, source.size),
+      bytes: copy ? bytes.slice() : bytes,
       from,
       to,
       maxBytes: limits.maxInputBytes,
@@ -303,44 +405,45 @@ class Run {
       scheduler.check()
       this.#conversion = { from, to }
       const message = `The converter failed to convert the ${upper(from)} file.`
-      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, err))
+      return {
+        reason: `The converter failed: ${tidy(messageOf(err), 200)}`,
+        failure: this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, err)),
+      }
     }
     // An abort while the converter ran rejects, whatever it returned.
     scheduler.check()
+    if (output === null) return { reason: 'The converter returned no file.', failure: undefined }
     this.#conversion = { from, to }
-    if (output === null) {
-      // `file.bytes` views the caller's buffer, which the native reader reads next: a converter that transferred it
-      // leaves nothing to read. Without a native reader nothing reads it, so this is a plain null.
-      if (!native || !isDetached(file.bytes.buffer)) {
-        this.#conversion = undefined
-        return undefined
-      }
-      const message = 'The converter transferred the buffer of its input.'
-      const cause = new TypeError('The converter transferred the buffer of its input')
-      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
-    }
     if (!isUint8Array(output)) {
       const message = 'The converter returned neither a file nor null.'
       const cause = new TypeError(`The converter must return a Uint8Array or null, got ${typeName(output)}`)
-      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
+      return { reason: message, failure: this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause)) }
     }
     if (isDetached(output.buffer)) {
       const message = 'The converter returned a detached buffer.'
       const cause = new TypeError('The converter returned a Uint8Array whose buffer was transferred')
-      return this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause))
+      return { reason: message, failure: this.#result(from, withCause({ code: 'CONVERSION_FAILED', message }, cause)) }
     }
-    // The converted file is untrusted input: the same limits, detection and part policy, with a fresh byte budget.
-    const ctx = createCtx(opts)
-    const converted = await toSource(output, limits.maxInputBytes, opts.signal)
-    const detection = await detect(converted, ctx, true)
-    this.#format = detection.format
-    if (detection.format !== to)
-      return this.#fail(
-        from,
-        'CONVERSION_FAILED',
-        `The converter returned a file that is not ${upper(to)} (detected format: '${detection.format}').`,
-      )
-    return this.#readWith(target, converted, detection, to, ctx)
+    try {
+      // The converted file is untrusted input: the same limits, detection and part policy, with fresh budgets.
+      const ctx = createCtx(opts)
+      const converted = await toSource(output, limits.maxInputBytes, opts.signal)
+      const detection = await detect(converted, ctx, true)
+      this.#format = detection.format
+      if (detection.format !== to) {
+        const message = `The converter returned a file that is not ${upper(to)} (detected format: '${detection.format}').`
+        return { reason: message, failure: this.#fail(from, 'CONVERSION_FAILED', message) }
+      }
+      return await this.#readWith(target, converted, detection, to, ctx, before)
+    } catch (err) {
+      // An abort while the converted file was read rejects.
+      scheduler.check()
+      const failure = this.failed(err)
+      return {
+        reason: `The converted file could not be read (${failure.error.code}: ${tidy(failure.error.message, 200)}).`,
+        failure,
+      }
+    }
   }
 
   /** Why this entry point does not read a `format` file. */

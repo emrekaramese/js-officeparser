@@ -2,14 +2,15 @@
 // range; a ReadableStream is buffered up to maxInputBytes; a Uint8Array over shared memory reads like any other; a
 // transferred (detached) buffer is a wrong input. Each gives the result of the same bytes in a plain Uint8Array.
 import { inflateSync } from 'fflate'
-import type { ExtractResult } from '../../src/index.ts'
+import type { Converter, ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { storedDocx } from '../helpers/adversarial.ts'
-import { asFailure, minimalDocx, split, streamOf } from '../helpers/common.ts'
+import { asFailure, asSuccess, minimalDocx, split, streamOf } from '../helpers/common.ts'
 import { docxFiles, w } from '../helpers/docx.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
 import { largeDocument } from '../helpers/samples.ts'
+import { buildXlsb } from '../helpers/xlsb.ts'
 import { zip } from '../helpers/zip.ts'
 
 /** `n` bytes that do not compress, the same on every run (xorshift32). */
@@ -248,4 +249,51 @@ describe('a runtime without DecompressionStream', () => {
 it.each(['docx', 'xlsx', 'pptx', 'xlsb'] as const)('extracts a %s stream in odd chunks like its bytes', async (f) => {
   const bytes = largeDocument(f, 3000)
   expect(await extract(streamOf(split(bytes, [1, 7, 70_000, 3, 65_536])))).toEqual(await extract(bytes))
+})
+
+describe('converter rule v2 at the root entry point', () => {
+  const book = () => buildXlsb({ sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }] }] })
+  it("convertFirst: a converter that transfers its input leaves the caller's bytes intact", async () => {
+    const bytes = book()
+    const convert: Converter = async (file) => {
+      const buffer = file.bytes.buffer as ArrayBuffer
+      structuredClone(buffer, { transfer: [buffer] })
+      return null
+    }
+    const r = asSuccess(await extract(bytes, { convert, convertFirst: true }))
+    expect([r.text, r.warnings.map((x) => x.code), bytes.byteLength > 0]).toEqual([
+      'S\n\na',
+      ['CONVERSION_SKIPPED'],
+      true,
+    ])
+  })
+  it('a Blob is not read whole when the file is read natively, even with a converter given', async () => {
+    const bytes = buildXlsb({
+      sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }] }],
+      extra: { 'xl/media/big.bin': new Uint8Array(1 << 20) },
+      level: 0,
+    })
+    const blob = new Blob([bytes])
+    let read = 0
+    const counting = {
+      size: blob.size,
+      slice: (start: number, end: number) => {
+        read += end - start
+        return blob.slice(start, end)
+      },
+      arrayBuffer: () => blob.arrayBuffer(),
+    }
+    const convert = vi.fn<Converter>(async () => null)
+    const r = await extract(counting as unknown as Blob, { convert })
+    expect([r.status, convert.mock.calls.length]).toEqual(['ok', 0])
+    expect(read).toBeLessThan(bytes.length / 2)
+  })
+  it('thirty concurrent calls for a natively readable file never reach a converter that would refuse them', async () => {
+    const bytes = book()
+    const convert = vi.fn<Converter>(async () => {
+      throw new Error('The LibreOffice queue is full (maxQueue 16).')
+    })
+    const results = await Promise.all(Array.from({ length: 30 }, () => extract(bytes, { convert })))
+    expect([results.every((r) => r.status === 'ok'), convert.mock.calls.length]).toEqual([true, 0])
+  })
 })

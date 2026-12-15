@@ -42,6 +42,7 @@ export function resolveOptions(options: unknown): ResolvedOptions {
     limits: { ...DEFAULT_LIMITS },
     onOutputLimit: 'truncate',
     convert: undefined,
+    convertFirst: false,
     inflateRaw: undefined,
   }
   if (options === undefined) return resolved
@@ -66,6 +67,11 @@ export function resolveOptions(options: unknown): ResolvedOptions {
         break
       case 'convert':
         resolved.convert = expectFunction(value, 'convert') as Converter
+        break
+      case 'convertFirst':
+        if (typeof value !== 'boolean')
+          throw new TypeError(`Option "convertFirst" must be a boolean, got ${describe(value)}`)
+        resolved.convertFirst = value
         break
       case 'inflateRaw':
         resolved.inflateRaw = expectFunction(value, 'inflateRaw') as InflateRaw

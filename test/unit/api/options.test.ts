@@ -7,6 +7,7 @@ it('applies defaults', () => {
   expect(o.include).toEqual({ notes: true, footnotes: true, headersFooters: true, comments: false, hidden: false })
   expect(o.limits).toEqual(DEFAULT_LIMITS)
   expect(o.onOutputLimit).toBe('truncate')
+  expect(o.convertFirst).toBe(false)
 })
 it('merges partial limits; Infinity means off', () => {
   const o = resolveOptions({ limits: { maxBlocks: Infinity, maxCells: 10 } })
@@ -22,6 +23,7 @@ it.each([
   [{ include: { hidden: 'yes' } }, TypeError],
   [{ onOutputLimit: 'drop' }, TypeError],
   [{ convert: 'x' }, TypeError],
+  [{ convertFirst: 1 }, TypeError],
   [{ inflateRaw: 1 }, TypeError],
   [{ signal: {} }, TypeError],
   [{ signal: { aborted: false, addEventListener() {} } }, TypeError],
@@ -75,6 +77,7 @@ it('treats undefined values as absent at every level', () => {
     limits: { maxBlocks: undefined },
     onOutputLimit: undefined,
     convert: undefined,
+    convertFirst: undefined,
     inflateRaw: undefined,
     nope: undefined,
   })
@@ -92,6 +95,7 @@ it('keeps the given values', () => {
     limits: { maxXmlDepth: 0 },
     onOutputLimit: 'error',
     convert,
+    convertFirst: true,
     inflateRaw,
   })
   expect(o).toEqual({
@@ -100,6 +104,7 @@ it('keeps the given values', () => {
     limits: { ...DEFAULT_LIMITS, maxXmlDepth: 0 },
     onOutputLimit: 'error',
     convert,
+    convertFirst: true,
     inflateRaw,
   })
   expect(o.signal).toBe(signal)

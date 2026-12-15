@@ -452,6 +452,30 @@ export class ResultBuilder implements BlockSink {
     this.#warnings.push(warning)
   }
 
+  /**
+   * A CONVERSION_SKIPPED warning: the converter was called and gave no file that could be read; `reason` says why. It
+   * never makes the result partial.
+   */
+  warnConversionSkipped(reason: string): void {
+    this.#open()
+    this.#warnings.push({ code: 'CONVERSION_SKIPPED', message: reason })
+  }
+
+  /**
+   * A PART_SKIPPED warning that native reading failed (as corrupt, with `reason`, in `part` when known) and that the
+   * file was read through the converter; the result becomes partial.
+   */
+  nativeReadFailed(part: string | undefined, reason: string): void {
+    this.#open()
+    this.#lost = true
+    const warning: Warning = {
+      code: 'PART_SKIPPED',
+      message: `The file could not be read natively (${tidy(reason, 200)}); it was read through options.convert instead, so content may be missing`,
+    }
+    if (part !== undefined) warning.part = clip(part, MAX_PART)
+    this.#warnings.push(warning)
+  }
+
   countHidden(kind: HiddenKind, n = 1): void {
     this.#open()
     this.#hidden[kind] += n

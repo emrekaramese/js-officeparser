@@ -5,8 +5,9 @@ import { contentTypesDocx } from '../helpers/adversarial.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { buildDocx, w } from '../helpers/docx.ts'
 import { buildPptx, dataModelXml, REL, SMARTART_REL_ID, shape, smartArtDeck } from '../helpers/pptx.ts'
-import { buildXlsb } from '../helpers/xlsb.ts'
+import { buildXlsb, xlsbFiles } from '../helpers/xlsb.ts'
 import { buildXlsx, smartArtParts, xdr } from '../helpers/xlsx.ts'
+import { zip } from '../helpers/zip.ts'
 
 const KiB = 1024
 const LIMIT = 256 * KiB
@@ -202,5 +203,27 @@ it('counts the rows of a DOCX table too', async () => {
     'partial',
     [['r1'], ['r2'], ['r3']],
     ['maxRows'],
+  ])
+})
+
+it('the converted file is read with a fresh held budget', async () => {
+  const n = Math.floor((0.9 * LIMIT) / (HELD.sharedString + 2))
+  const spec = {
+    sst: Array.from({ length: n }, () => 'a'),
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'isst', v: 0 }] }] }],
+  } as const
+  const files = xlsbFiles(spec)
+  // The last byte of the string table is cut: every entry is charged before the part fails as corrupt.
+  files['xl/sharedStrings.bin'] = (files['xl/sharedStrings.bin'] as Uint8Array).subarray(0, -1)
+  const converted = buildXlsx({
+    sst: `<sst xmlns="${NS}">${'<si><t>a</t></si>'.repeat(n)}</sst>`,
+    sheets: [{ name: 'S', rows: [[{ t: 's', v: '0' }]] }],
+  })
+  const r = asSuccess(await extract(zip(files), { ...opts, convert: async () => converted }))
+  expect([r.status, r.text, r.conversion, r.warnings.map((x) => [x.code, x.part])]).toEqual([
+    'partial',
+    'S\n\na',
+    { from: 'xlsb', to: 'xlsx' },
+    [['PART_SKIPPED', 'xl/sharedStrings.bin']],
   ])
 })
