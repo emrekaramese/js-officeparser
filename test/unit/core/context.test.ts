@@ -9,6 +9,8 @@ it('createCtx carries the options and limits and starts a fresh byte budget', ()
   expect(ctx.bytes.totalBytes).toBe(0)
   expect(() => ctx.bytes.charge('a', 6, 6)).toThrow(expect.objectContaining({ limit: 'maxTotalBytes' }))
   expect(createCtx(opts).bytes.totalBytes).toBe(0) // each context counts on its own
+  expect(ctx.held.bytes).toBe(0)
+  expect(createCtx(opts).held).not.toBe(ctx.held)
 })
 
 it('createCtx wires the signal into the scheduler', () => {

@@ -1,3 +1,4 @@
+import { HELD, type HeldBudget } from '../../core/budget'
 import { detach, StringJoiner } from '../../core/strings'
 import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
@@ -263,13 +264,15 @@ export const TEXTLESS: ReadonlySet<string> = new Set(['rPh', 'phoneticPr', 'rPr'
  * `[Plan kararı]` An entry is stored normalized (normalizeText of the decoded text), as only inline text keeps its raw
  * form in `rows` (XLSX-15): its text is decoded as it comes (CellDecoder, so an escape split between runs is decoded)
  * into a TextBuffer of `maxChars`, so what an entry holds is bounded and cut only where no output can show it, and a
- * whitespace-only entry is stored as '', which costs a cell that refers to it nothing to test for text. A state
- * machine over the element depth, holding no stack.
+ * whitespace-only entry is stored as '', which costs a cell that refers to it nothing to test for text. Each entry is
+ * charged to `held` (HELD.sharedString, plus 2 bytes a character) before it is stored. A state machine over the
+ * element depth, holding no stack.
  */
 export class SharedStringsReader implements XmlHandler {
   readonly strings: string[] = []
   readonly #part: string
   readonly #text: TextBuffer
+  readonly #held: HeldBudget
   readonly #decoder = new CellDecoder(true)
   #depth = 0
   /** Whether an `x:si` child of the root (depth 2) is open. */
@@ -279,9 +282,10 @@ export class SharedStringsReader implements XmlHandler {
   /** The depth of the open `x:t` whose text is read; 0 when there is none. */
   #tDepth = 0
 
-  constructor(part: string, maxChars: number) {
+  constructor(part: string, maxChars: number, held: HeldBudget) {
     this.#part = part
     this.#text = new TextBuffer(maxChars, 'cell')
+    this.#held = held
   }
 
   start(name: XmlName): void {
@@ -306,7 +310,9 @@ export class SharedStringsReader implements XmlHandler {
     else if (depth === 2 && this.#inEntry) {
       this.#decoder.end(this.#text)
       // normalizeText returns a flat string that owns its memory.
-      this.strings.push(normalizeText(this.#text.take()))
+      const text = normalizeText(this.#text.take())
+      this.#held.charge(this.#part, HELD.sharedString + 2 * text.length)
+      this.strings.push(text)
       this.#inEntry = false
     }
   }

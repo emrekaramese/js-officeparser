@@ -505,20 +505,21 @@ if (result.status !== 'error' && result.hidden.found) {
 
 ## Limits and untrusted input
 
-Every extraction runs under limits: five security limits (input size, ZIP entries, decompressed bytes per part and in
-total, XML depth) and three output limits (characters, blocks, table cells). Any of them can be changed: pass the ones
-to change in `options.limits`, and the rest keep their defaults. `Infinity` turns a limit off.
+Every extraction runs under limits: six security limits (input size, ZIP entries, decompressed bytes per part and in
+total, XML depth, memory held while reading) and three output limits (characters, blocks, table cells). Any of them can
+be changed: pass the ones to change in `options.limits`, and the rest keep their defaults. `Infinity` turns a limit off.
 
-| Limit                                                                                                       | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
-| ----------------------------------------------------------------------------------------------------------- | -------- | ---------------- | ------------- |
-| `maxInputBytes`: the size of the input                                                                      | security | 100 MiB          | 16 MiB        |
-| `maxEntries`: entries in the ZIP archive, and in the Word documents embedded in a DOCX file                 | security | 10 000           | 10 000        |
-| `maxEntryBytes`: the decompressed size of one part                                                          | security | 128 MiB          | 16 MiB        |
-| `maxTotalBytes`: the decompressed size of all parts read; also bounds the work                              | security | 256 MiB          | 64 MiB        |
-| `maxXmlDepth`: XML nesting depth; in a DOCX file also style chains, numbering style links and field nesting | security | 512              | 512           |
-| `maxOutputChars`: characters of `text`                                                                      | output   | 20 000 000       | 2 000 000     |
-| `maxBlocks`: blocks                                                                                         | output   | 1 000 000        | 100 000       |
-| `maxCells`: table cells in the output (rows × columns)                                                      | output   | 5 000 000        | 500 000       |
+| Limit                                                                                                                                                                                      | Kind     | `DEFAULT_LIMITS` | `EDGE_LIMITS` |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ---------------- | ------------- |
+| `maxInputBytes`: the size of the input                                                                                                                                                     | security | 100 MiB          | 16 MiB        |
+| `maxEntries`: entries in the ZIP archive, and in the Word documents embedded in a DOCX file                                                                                                | security | 10 000           | 10 000        |
+| `maxEntryBytes`: the decompressed size of one part                                                                                                                                         | security | 128 MiB          | 16 MiB        |
+| `maxTotalBytes`: the decompressed size of all parts read; also bounds the work                                                                                                             | security | 256 MiB          | 64 MiB        |
+| `maxXmlDepth`: XML nesting depth; in a DOCX file also style chains, numbering style links and field nesting                                                                                | security | 512              | 512           |
+| `maxHeldBytes`: what the reader holds in memory besides the output while it reads, as it estimates it: shared strings, cell formats, Word styles and numbering, SmartArt data, one XML tag | security | 64 MiB           | 8 MiB         |
+| `maxOutputChars`: characters of `text`                                                                                                                                                     | output   | 20 000 000       | 2 000 000     |
+| `maxBlocks`: blocks                                                                                                                                                                        | output   | 1 000 000        | 100 000       |
+| `maxCells`: table cells in the output (rows × columns)                                                                                                                                     | output   | 5 000 000        | 500 000       |
 
 - **Security limits.** Going over one fails the extraction with `LIMIT_EXCEEDED`, and `error.limit` names the limit.
   `maxTotalBytes` also bounds the work done, with one exception: a PPTX file whose slide list has more than 1,024

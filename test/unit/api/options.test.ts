@@ -37,6 +37,7 @@ it('pins limit constants', () => {
     maxBlocks: 1000000,
     maxCells: 5000000,
     maxXmlDepth: 512,
+    maxHeldBytes: 67108864,
   })
   expect(EDGE_LIMITS).toEqual({
     maxInputBytes: 16777216,
@@ -47,8 +48,14 @@ it('pins limit constants', () => {
     maxBlocks: 100000,
     maxCells: 500000,
     maxXmlDepth: 512,
+    maxHeldBytes: 8388608,
   })
   expect(Object.isFrozen(DEFAULT_LIMITS) && Object.isFrozen(EDGE_LIMITS)).toBe(true)
+})
+it('the README recipe turns every limit off, maxHeldBytes included', () => {
+  const unlimited = Object.fromEntries(Object.keys(DEFAULT_LIMITS).map((key) => [key, Infinity]))
+  expect(Object.keys(unlimited)).toContain('maxHeldBytes')
+  expect(Object.values(resolveOptions({ limits: unlimited }).limits).every((v) => v === Infinity)).toBe(true)
 })
 it.each([[null], [42], ['path/to/file.pptx'], [new DataView(new ArrayBuffer(1))], [{}]])(
   'assertInput rejects %j',

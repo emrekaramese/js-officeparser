@@ -349,6 +349,12 @@ export interface Limits {
    * XLSB (BIFF12) AC blocks; the other BIFF12 begin/end blocks do not nest.
    */
   maxXmlDepth: number
+  /**
+   * Default 64 MiB: the memory, as the reader estimates it, that it may hold while it reads besides the output: shared
+   * strings, cell formats, Word styles and numbering definitions, the data model of a SmartArt diagram and a single XML
+   * tag. The cells of the sheet being read are bounded by maxCells and maxRows instead.
+   */
+  maxHeldBytes: number
 }
 
 // ── Internal types (not exported from the package entry points) ──

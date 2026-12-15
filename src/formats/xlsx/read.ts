@@ -60,12 +60,13 @@ export const readXlsx: FormatReader = async (pkg, mainPart, out) => {
 
 /**
  * The shared strings (XLSX-02) of the first internal `sharedStrings` relationship in `rels`, the workbook's; none
- * without one. The part is the main part: its errors pass (CORRUPT 'Part not found' when it is missing).
+ * without one. The part is the main part: its errors pass (CORRUPT 'Part not found' when it is missing, LIMIT_EXCEEDED
+ * when its entries go over maxHeldBytes), so what it charged is never given back.
  */
 async function readSharedStrings(pkg: OpcPackage, rels: Rels, maxChars: number): Promise<readonly string[]> {
   const rel = rels.first('sharedStrings')
   if (rel === undefined) return []
-  const reader = new SharedStringsReader(rel.target, maxChars)
+  const reader = new SharedStringsReader(rel.target, maxChars, pkg.ctx.held)
   await pkg.parse(rel.target, reader)
   return reader.strings
 }

@@ -1,3 +1,4 @@
+import { HELD } from '../../core/budget'
 import { StringJoiner } from '../../core/strings'
 import type { OpcPackage } from '../../opc/package'
 import { normalizeText } from '../../text/normalize'
@@ -14,17 +15,24 @@ const CR = 0x0d
  * and `_xHHHH_` is kept as written (decision 13). `cstTotal` and `cstUnique` are not read: nothing is allocated ahead.
  *
  * An entry is stored as Plan 3's SharedStringsReader stores it: its characters XML does not allow made U+FFFD (lf),
- * then normalized (normalizeText), so a whitespace-only entry is stored as ''. The SST block follows the rules of
- * RecordBlock (a second one is CORRUPT, decision 15); errors name `part`. Rejects with the errors of readBinPart too
- * (CORRUPT 'Part not found' when the part is missing; an entry larger than MAX_RECORD_BYTES is CORRUPT, decision 14).
+ * then normalized (normalizeText), so a whitespace-only entry is stored as ''. Each entry is charged to maxHeldBytes
+ * (HELD.sharedString, plus 2 bytes a character) before it is stored: LIMIT_EXCEEDED past it. The SST block follows the
+ * rules of RecordBlock (a second one is CORRUPT, decision 15); errors name `part`. Rejects with the errors of
+ * readBinPart too (CORRUPT 'Part not found' when the part is missing; an entry larger than MAX_RECORD_BYTES is CORRUPT,
+ * decision 14).
  */
 export async function readSst(pkg: OpcPackage, part: string): Promise<readonly string[]> {
   const strings: string[] = []
   const sst = new RecordBlock(BRT.BEGIN_SST, BRT.END_SST, part)
+  const held = pkg.ctx.held
   await readBinPart(pkg, part, (type, data) => {
     if (sst.step(type)) return true
-    // normalizeText returns a flat string that owns its memory.
-    if (type === BRT.SST_ITEM && sst.open) strings.push(normalizeText(lf(data.wideString(1).text)))
+    if (type === BRT.SST_ITEM && sst.open) {
+      // normalizeText returns a flat string that owns its memory.
+      const text = normalizeText(lf(data.wideString(1).text))
+      held.charge(part, HELD.sharedString + 2 * text.length)
+      strings.push(text)
+    }
     return true
   })
   sst.finish()

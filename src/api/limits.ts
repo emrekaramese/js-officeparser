@@ -11,6 +11,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxBlocks: 1_000_000,
   maxCells: 5_000_000,
   maxXmlDepth: 512,
+  maxHeldBytes: 64 * MiB,
 })
 
 /** Lower limits suggested for Workers and other edge runtimes. */
@@ -23,6 +24,7 @@ export const EDGE_LIMITS: Readonly<Limits> = Object.freeze({
   maxBlocks: 100_000,
   maxCells: 500_000,
   maxXmlDepth: 512,
+  maxHeldBytes: 8 * MiB,
 })
 
 /** Exceeding one of these always fails the extraction with LIMIT_EXCEEDED. */
@@ -32,6 +34,7 @@ export const SECURITY_LIMIT_KEYS = [
   'maxEntryBytes',
   'maxTotalBytes',
   'maxXmlDepth',
+  'maxHeldBytes',
 ] as const
 
 /** Exceeding one of these truncates the output, unless onOutputLimit is 'error'. */

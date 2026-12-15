@@ -9,6 +9,9 @@
 - The `UNSUPPORTED_RUNTIME` error code: a runtime without `DecompressionStream('deflate-raw')` and without `inflateRaw`
   now gets this code and a message that names the option, instead of `INTERNAL`.
 - `detectFormat` accepts `inflateRaw`.
+- `limits.maxHeldBytes` (64 MiB; 8 MiB in `EDGE_LIMITS`): a security limit on what the reader holds in memory besides
+  the output while it reads: shared strings, cell formats, Word styles and numbering definitions, the data model of a
+  SmartArt diagram and a single XML tag. Going over it fails with `LIMIT_EXCEEDED`.
 
 ### Changed
 
@@ -25,6 +28,10 @@
 ### Output changes
 
 `EXTRACTOR_VERSION` is 3.
+
+- A file whose shared strings, cell formats, styles, numbering definitions, SmartArt data model or a single XML tag
+  need more than `maxHeldBytes` now fails with `LIMIT_EXCEEDED`; such files were read before, with hundreds of
+  megabytes of memory. Raise `limits.maxHeldBytes` to read them.
 
 ## 2.4.1
 

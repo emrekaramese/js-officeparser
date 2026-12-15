@@ -1,3 +1,5 @@
+import { DEFAULT_LIMITS } from '../../../../src/api/limits.ts'
+import { HeldBudget } from '../../../../src/core/budget.ts'
 import { CellText, decodeCellText, SharedStringsReader } from '../../../../src/formats/xlsx/strings.ts'
 import { normalizeText } from '../../../../src/text/normalize.ts'
 import { parseXml, type XmlHandler } from '../../../../src/xml/parse.ts'
@@ -11,7 +13,7 @@ const parse = async (handler: XmlHandler, xml: string) => {
   await parseXml(one(), handler, ctx(), 'xl/sharedStrings.xml')
 }
 const sst = async (body: string, maxChars = Number.POSITIVE_INFINITY) => {
-  const reader = new SharedStringsReader('xl/sharedStrings.xml', maxChars)
+  const reader = new SharedStringsReader('xl/sharedStrings.xml', maxChars, new HeldBudget(DEFAULT_LIMITS))
   await parse(reader, `<sst ${X} count="4294967296" uniqueCount="99">${body}</sst>`)
   return reader.strings
 }
@@ -51,7 +53,9 @@ it('bounds an entry by maxChars', async () => {
 })
 
 it('a root other than sst is CORRUPT', async () => {
-  await expect(parse(new SharedStringsReader('xl/sharedStrings.xml', 100), `<worksheet ${X}/>`)).rejects.toMatchObject({
+  await expect(
+    parse(new SharedStringsReader('xl/sharedStrings.xml', 100, new HeldBudget(DEFAULT_LIMITS)), `<worksheet ${X}/>`),
+  ).rejects.toMatchObject({
     code: 'CORRUPT',
     message: 'Unexpected root element <x:worksheet>',
     part: 'xl/sharedStrings.xml',
@@ -197,7 +201,7 @@ describe('fix round 1: decoding in front of the TextBuffer, so it cuts only what
   })
 
   it('decodes escapes split between the text events of one long x:t', async () => {
-    const reader = new SharedStringsReader('xl/sharedStrings.xml', 6000)
+    const reader = new SharedStringsReader('xl/sharedStrings.xml', 6000, new HeldBudget(DEFAULT_LIMITS))
     /** The length of the text sent before each text event ends. */
     const ends: number[] = []
     const counting: XmlHandler = {
@@ -285,7 +289,7 @@ describe('fix round 1: decoding in front of the TextBuffer, so it cuts only what
       '<sst xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"><si><t>a</t></si><si><r><t>b</t></r></si></sst>',
     ],
   ])('reads %s', async (_, xml) => {
-    const reader = new SharedStringsReader('xl/sharedStrings.xml', 100)
+    const reader = new SharedStringsReader('xl/sharedStrings.xml', 100, new HeldBudget(DEFAULT_LIMITS))
     await parse(reader, xml)
     expect(reader.strings).toEqual(['a', 'b'])
   })

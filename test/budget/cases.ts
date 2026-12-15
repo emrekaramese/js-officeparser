@@ -1,12 +1,13 @@
-import { EDGE_LIMITS } from '../../src/api/limits.ts'
+import { DEFAULT_LIMITS, EDGE_LIMITS } from '../../src/api/limits.ts'
 import type { ExtractResult } from '../../src/api/types.ts'
+import { HELD } from '../../src/core/budget.ts'
 import * as adv from '../helpers/adversarial.ts'
 import { memoryOf, timingOf } from '../helpers/budget.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
 import { MiB } from '../helpers/heap.ts'
 
 /** The last task of Plan 15a that is done: the suites run the cases of the tasks up to it. */
-export const DONE = 7
+export const DONE = 10
 
 export type Preset = 'default' | 'edge'
 /** What a case ends as: a status (and the limit of its OUTPUT_TRUNCATED warning), or LIMIT_EXCEEDED. */
@@ -67,6 +68,14 @@ export const DEFAULT_CASES: readonly Case[] = [
     build: () => adv.sstXlsb(13_981_013),
     mib: 120,
     expect: over('maxHeldBytes', 'xl/sharedStrings.bin'),
+  },
+  // Shared strings up to nine tenths of the budget beside a dense sheet.
+  {
+    name: 'xlsx-mix',
+    task: 10,
+    build: () => adv.sstXlsx(Math.floor((0.9 * DEFAULT_LIMITS.maxHeldBytes) / (HELD.sharedString + 2)), 490_000),
+    mib: 105,
+    expect: { status: 'ok' },
   },
   {
     name: 'xlsx-xf',
@@ -132,6 +141,13 @@ export const EDGE_CASES: readonly Case[] = [
     build: () => adv.sstXlsx(900_000),
     mib: 16,
     expect: over('maxHeldBytes', 'xl/sharedStrings.xml'),
+  },
+  {
+    name: 'xlsx-mix-edge',
+    task: 10,
+    build: () => adv.sstXlsx(Math.floor((0.9 * EDGE_LIMITS.maxHeldBytes) / (HELD.sharedString + 2)), 100_000),
+    mib: 20,
+    expect: cut('maxCells'),
   },
   {
     name: 'pptx-smartart-edge',
