@@ -307,8 +307,7 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
   it('6,000 SmartArt frames whose data parts, named by 1,100 characters each, are missing, under EDGE_LIMITS', async () => {
     // Each name was shown whole up to 1,024 characters in its own warning and remembered by a key of as many, both
     // two-byte strings: 6,000 warnings (14 MiB kept, 6.8 MB of JSON) for a deck of 94 KB; 42 MiB held while reading.
-    const frames = 6000
-    const spec: PptxSpec = {
+    const deckOf = (frames: number): PptxSpec => ({
       slides: [
         {
           shapes: Array.from({ length: frames }, (_, k) => shape.smartArt({ dm: `rIdD${k}` })).join(''),
@@ -319,8 +318,14 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
           })),
         },
       ],
-    }
+    })
+    const spec = deckOf(6000)
     const bytes = buildPptx(spec)
+    const small = buildPptx(deckOf(2))
+    /** Reads a deck of two frames: what V8 keeps of the last extraction is then this small deck's. */
+    const settle = async (): Promise<void> => {
+      expect(asSuccess(await extract(small, { limits: EDGE_LIMITS })).status).toBe('partial')
+    }
     let held = 0
     let checks = 0
     const base = retainedBytes()
@@ -345,13 +350,16 @@ describe('spec §9: a deck that names thousands of missing parts gives a small r
         message: 'More parts could not be read and were skipped; only the first 1,000 are named',
       })
       expect(JSON.stringify(r).length).toBeLessThan(1.2e6)
+      await settle()
       return retainedBytes()
     }
     // What the result keeps is what letting it go frees: `read` returns, and its frame, which holds the result, is
-    // garbage. A difference with `base` also counted what V8 keeps of the extraction outside the result: optimized
-    // code may hold a function it called (a package's `has`, say), and through it the package with this deck's rels
-    // text, until that code is dropped (Node 22 in CI: 14 MiB, now and then).
+    // garbage. V8 may keep something of the last extraction outside the result: optimized code may hold a function
+    // it called (a package's `has`, say), and through it the package with the deck's rels text, until that code is
+    // dropped, which can happen between two measures (Node 22.12 in CI: 14 to 15 MiB, now and then). Both measures
+    // are therefore taken right after reading a deck of two frames, so that what V8 may keep is that deck's.
     const withResult = await read()
+    await settle()
     const kept = withResult - retainedBytes()
     expect(spec.slides.length).toBe(1) // the deck spec stays reachable to the end
     expect(bytes.length).toBeGreaterThan(0) // and so does the file
