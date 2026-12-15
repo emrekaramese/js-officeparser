@@ -19,7 +19,7 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  * BrtEndFmts: `ifmt`, `stFmtCode`), and the format id (`iFmt`) of each BrtXF inside the CellXFs block (BrtBeginCellXFs …
  * BrtEndCellXFs), in order. The XFs of CellStyleXFs and every other record give nothing.
  *
- * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: the built-in table wins over a code, of
+ * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: a code written for the id decides, a built-in id too, of
  * two codes for one id the last counts, and an `xf` past the CellXFs is General. As in StylesReader, a custom format
  * is classified as it is read and its code is not kept, and each XF's format is found once the part is read.
  *

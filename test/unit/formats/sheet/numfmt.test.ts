@@ -45,8 +45,36 @@ describe('classifyNumFmt', () => {
   ] as const)('built-in id %i is %s (XLSX-05, X5)', (id, kind, decimals) => {
     expect(classifyNumFmt(id, undefined)).toEqual({ kind, decimals })
   })
-  it('a built-in id is classified by the table even when a code is written for it', () => {
-    expect(classifyNumFmt(14, '0.00')).toEqual(fmt('date'))
+  it('the code written for an id decides its kind, whatever the id; the table is for an id without a code', () => {
+    expect([
+      classifyNumFmt(60, 'yyyy-mm-dd'),
+      classifyNumFmt(67, '0.000'),
+      classifyNumFmt(71, '#,##0'),
+      classifyNumFmt(75, '[h]:mm'),
+      classifyNumFmt(14, '0.00'),
+    ]).toEqual([fmt('date'), fmt('number'), fmt('number'), fmt('duration'), fmt('number')])
+    expect([classifyNumFmt(60, undefined), classifyNumFmt(67, undefined), classifyNumFmt(71, undefined)]).toEqual([
+      fmt('number'),
+      fmt('percent'),
+      fmt('date'),
+    ])
+  })
+  it('the codes Excel writes for its own built-in ids keep their kind', () => {
+    // Review Focus 3: a Turkish Excel writes the accounting formats 41–44 with their codes; 14 and 22 with theirs.
+    const written: Array<[number, string, NumFmt['kind']]> = [
+      [41, '_-* #,##0_-;\\-* #,##0_-;_-* "-"_-;_-@_-', 'number'],
+      [42, '_-* #,##0\\ "₺"_-;\\-* #,##0\\ "₺"_-;_-* "-"\\ "₺"_-;_-@_-', 'number'],
+      [43, '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-', 'number'],
+      [44, '_-* #,##0.00\\ "₺"_-;\\-* #,##0.00\\ "₺"_-;_-* "-"??\\ "₺"_-;_-@_-', 'number'],
+      [37, '#,##0 ;(#,##0)', 'number'],
+      [14, 'm/d/yyyy', 'date'],
+      [22, 'm/d/yyyy h:mm', 'date'],
+      [9, '0%', 'percent'],
+      [49, '@', 'number'],
+    ]
+    for (const [id, code, kind] of written) expect([id, classifyNumFmt(id, code).kind]).toEqual([id, kind])
+    // A CJK built-in id written without a code is still a date or a time by the table.
+    expect([classifyNumFmt(27, undefined), classifyNumFmt(32, undefined)]).toEqual([fmt('date'), fmt('time')])
   })
   it.each([
     ['yyyy-mm-dd', 'date', 0],

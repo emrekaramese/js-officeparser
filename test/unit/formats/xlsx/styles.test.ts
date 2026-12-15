@@ -77,14 +77,14 @@ describe('beyond the brief', () => {
     ])
   })
 
-  it('a built-in id keeps its kind whatever its code; of numFmts with the same id the last counts', async () => {
+  it('the code written for an id decides its kind, a built-in id too; of numFmts with the same id the last counts', async () => {
     expect(
       await styles(
         `<styleSheet ${X}><numFmts><numFmt numFmtId="14" formatCode="0.00"/><numFmt numFmtId="170" formatCode="yyyy"/>` +
           '<numFmt numFmtId="170" formatCode="0.00%"/></numFmts>' +
           '<cellXfs><xf numFmtId="14"/><xf numFmtId="170"/></cellXfs></styleSheet>',
       ),
-    ).toEqual([f('date'), f('percent', 2)])
+    ).toEqual([f('number'), f('percent', 2)])
   })
 
   it('reads numFmts written after cellXfs, ignores elements outside the two paths and keeps the order', async () => {

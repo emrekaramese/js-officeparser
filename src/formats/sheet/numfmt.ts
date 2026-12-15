@@ -62,12 +62,13 @@ function table(
 }
 
 /**
- * XLSX-04…06: the format of a cell by its format id and the format code written for it. An id in the built-in table
- * is classified by the table, whatever its code; any other id by its code (see scanCode), or as a number when it has
- * none. The returned formats are shared frozen constants.
+ * XLSX-04…06: the format of a cell by its format id and the format code written for it. A code written for the id
+ * decides (see scanCode), whatever the id: writers reuse the ids of the built-in table for formats of their own. An id
+ * without a code is classified by the built-in table, or as a number when the table does not have it. The returned
+ * formats are shared frozen constants.
  */
 export function classifyNumFmt(id: number, code: string | undefined): NumFmt {
-  return BUILT_IN.get(id) ?? (code === undefined ? NUMBER : scanCode(code))
+  return code === undefined ? (BUILT_IN.get(id) ?? NUMBER) : scanCode(code)
 }
 
 /**

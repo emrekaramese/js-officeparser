@@ -99,6 +99,9 @@
   left out without a warning.
 - In `rows`, a DOCX or PPTX table cell keeps the empty paragraphs at its start as line breaks (`'\nGross Income\n…'`),
   so that its lines stay aligned with those of the cells beside it. The text of the block is unchanged.
+- A number format code written for an id decides how an XLSX or XLSB cell is read, also for an id of the built-in
+  table (0–81): `yyyy-mm-dd` written for id 60 is a date, `0.000` written for id 67 a plain number. The built-in table
+  applies to ids written without a code.
 
 ## 2.4.1
 

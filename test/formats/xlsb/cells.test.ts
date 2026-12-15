@@ -164,6 +164,34 @@ it('reads dates of the 1904 system', async () => {
   await expectParity(spec)
 })
 
+it('a custom format under an id of the built-in range is read by its code, as in XLSX', async () => {
+  const spec: XlsbSpec = {
+    numFmts: [
+      [60, 'yyyy-mm-dd'],
+      [67, '0.000'],
+      [71, '#,##0'],
+    ],
+    xfs: [0, 60, 67, 71],
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          {
+            r: 1,
+            cells: [
+              { c: 1, t: 'real', v: 42803, s: 1 },
+              { c: 2, t: 'real', v: 45.0005, s: 2 },
+              { c: 3, t: 'real', v: 45000, s: 3 },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  expect(t(asSuccess(await readXlsbFile(buildXlsb(spec)))).rows).toEqual([['2017-03-09', 45.0005, 45000]])
+  await expectParity(spec)
+})
+
 it('drops cells whose double is not finite, RK forms too', async () => {
   const cell = (type: number, col: number, value: Uint8Array) => rec(type, brt.u32(col), brt.u32(0), value)
   const r = asSuccess(

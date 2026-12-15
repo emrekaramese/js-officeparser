@@ -109,6 +109,38 @@ it('writes dates, times, percents and other formats by the cell style (XLSX-04�
   ])
 })
 
+it('a custom format under an id of the built-in range is read by its code (SheetJS ids 60–62, 67–81)', async () => {
+  const { t } = await table({
+    styles: {
+      numFmts: [
+        [60, 'yyyy-mm-dd'],
+        [67, '0.000'],
+        [71, '#,##0'],
+        [44, '#,##0.00\\ [$₺-41F]'],
+      ],
+      xfs: [0, 60, 67, 71, 44, 14],
+    },
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          [
+            { s: 1, v: '42803' },
+            { s: 2, v: '45.0005' },
+            { s: 3, v: '45000' },
+            { s: 4, v: '1234.5' },
+            { s: 5, v: '42803' },
+          ],
+        ],
+      },
+    ],
+  })
+  expect([t?.rows, t?.text]).toEqual([
+    [['2017-03-09', 45.0005, 45000, 1234.5, '2017-03-09']],
+    '2017-03-09 | 45.0005 | 45000 | 1234.5 | 2017-03-09',
+  ])
+})
+
 it('uses the 1904 date system of the workbook; serial 60 is 1900-02-29 (XLSX-30)', async () => {
   const cells = [
     { v: '43830', s: 1 },

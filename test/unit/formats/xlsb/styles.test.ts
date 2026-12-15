@@ -36,7 +36,7 @@ it('maps cell XFs to number formats through built-in and custom ids', async () =
   expect([GENERAL_STYLES.fmtOf(0), GENERAL_STYLES.fmtOf(-1)]).toEqual([GENERAL, GENERAL])
 })
 
-it('classifies a format by its id as XLSX does: the built-in table wins over a code; of two codes the last counts', async () => {
+it('classifies a format by its id as XLSX does: a code written for the id decides, a built-in id too; of two codes the last counts', async () => {
   const styles = await stylesOf(
     rec(615, brt.u32(3)),
     fmt(14, '0.00'),
@@ -51,7 +51,7 @@ it('classifies a format by its id as XLSX does: the built-in table wins over a c
     rec(618),
   )
   expect(kinds(styles, 4)).toEqual([
-    { kind: 'date', decimals: 0 },
+    { kind: 'number', decimals: 0 },
     { kind: 'time', decimals: 0 },
     GENERAL,
     { kind: 'duration', decimals: 0 },
