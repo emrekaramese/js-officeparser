@@ -82,6 +82,9 @@
 - An XLSX or XLSB sheet whose rows or cells are written out of order no longer loses them silently: the cells that are
   left out give `status: 'partial'` and one `CONTENT_SKIPPED` warning of kind `'cell-order'` per sheet, with their
   number.
+- An XLSX or XLSB cell that names a shared string the workbook does not have (no shared strings part, or an index past
+  its end) is still left empty, and now gives `status: 'partial'` and one `CONTENT_SKIPPED` warning of kind
+  `'shared-string'` per sheet, with the number of such cells.
 
 ## 2.4.1
 

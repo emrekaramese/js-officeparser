@@ -144,7 +144,7 @@ it('a far cell: A1 and XFD1048576', async () => {
 })
 
 it('a shared string index past the table', async () => {
-  // B1 names entry 0xFFFFFFFF of a one-entry table: no cell, as XLSX's t="s" v="4294967295".
+  // B1 names entry 0xFFFFFFFF of a one-entry table: no cell, as XLSX's t="s" v="4294967295", with a warning.
   const spec: XlsbSpec = {
     sst: ['a'],
     sheets: [
@@ -164,7 +164,12 @@ it('a shared string index past the table', async () => {
     ],
   }
   const r = asSuccess(await extract(buildXlsb(spec)))
-  expect([r.status, r.warnings, r.text, firstTable(r).rows]).toEqual(['ok', [], 'S\n\na\n\nS2\n\nb', [['a']]])
+  expect([r.status, r.warnings.map((w) => [w.code, w.kind, w.part, w.count]), r.text, firstTable(r).rows]).toEqual([
+    'partial',
+    [['CONTENT_SKIPPED', 'shared-string', 'xl/worksheets/sheet1.bin', 1]],
+    'S\n\na\n\nS2\n\nb',
+    [['a']],
+  ])
   await expectParity(spec)
 })
 

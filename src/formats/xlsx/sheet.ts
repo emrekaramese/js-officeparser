@@ -148,7 +148,8 @@ export interface CellCtx {
  * (trimmed):
  * - none, or `n`: a number when the trimmed text is an XSD double of at most 64 characters that is finite, written by
  *   the format of the cell's style (numberCell); else the text as it is (`INF`, `NaN`) `[Plan kararı]`;
- * - `s`: the shared string at the trimmed index, when it is an integer and there is one; else no cell;
+ * - `s`: the shared string at the trimmed index, when it is an integer and there is one; else no cell, counted for the
+ *   sheet's CONTENT_SKIPPED warning of kind 'shared-string' (CEK-15; an empty entry is an empty cell, not counted);
  * - `b`: true for `1` or `true`, false for `0` or `false` (trimmed), written `TRUE` and `FALSE` (XLSX-29); else no
  *   cell;
  * - `e`: the trimmed text (`#N/A`);
@@ -160,9 +161,10 @@ export interface CellCtx {
  * XLSX-16: a cell with an `x:f` (a shared or array formula without text included) and no cached value is left empty,
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
  * (rich value: a picture in the cell, IMAGE(), a linked data type) gives an UNSUPPORTED_CONTENT warning of kind
- * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. Neither is
- * counted for a cell that sb.excludes leaves out. Both are counted per row and committed when the row ends, so that a
- * row cut in its middle (its cell refused, the row dropped whole) gives neither, nor do the cells after the cut. A row
+ * 'richvalue', and its cached value (`#VALUE!`) as any cell; `@cm` (dynamic-array metadata) is not read. A cell `s`
+ * that names no shared string is counted with sb.sharedStringMissing. None is counted for a cell that sb.excludes leaves
+ * out. All are counted per row and committed when the row ends, so that a row cut in its middle (its cell refused, the
+ * row dropped whole) gives none, nor do the cells after the cut. A row
  * the builder holds whole and leaves out later still gives them: the one row held past maxCells that the table drops
  * once the next row's first filled cell cuts the sheet, and the rows end() drops; the sheet is then partial, with
  * OUTPUT_TRUNCATED. The formulas are given to the builder as their rows end (it warns in end()), and the rich-value
@@ -211,6 +213,8 @@ export class WorksheetReader implements XmlHandler {
   #type: string | undefined = undefined
   #style: string | undefined = undefined
   #richValue = false
+  /** Whether the open cell is of type `s` and names a shared string the workbook does not have (see #resolve). */
+  #noString = false
   /** Whether the open cell has an `x:f`, and whether it has a cached value (an `x:v` or `x:is`). */
   #formula = false
   #cached = false
@@ -225,6 +229,8 @@ export class WorksheetReader implements XmlHandler {
    */
   #rowFormulas = 0
   #rowRichValues = 0
+  /** The cells of the row being read that name no shared string, not left out by sb.excludes (see #rowFormulas). */
+  #rowNoStrings = 0
   /** The rich-value cells of the rows committed so far: warnRichValues gives them. */
   #richValues = 0
   /** The sheet was cut: the later cells are skipped. */
@@ -288,7 +294,7 @@ export class WorksheetReader implements XmlHandler {
       this.#type = attrs.get('t')?.trim()
       this.#style = attrs.get('s')
       this.#richValue = attrs.get('vm') !== undefined
-      this.#formula = this.#cached = this.#inlineText = false
+      this.#formula = this.#cached = this.#inlineText = this.#noString = false
     } else if (depth === 3) {
       const section = x ? this.#section : ''
       this.#inRow = section === 'sheetData' && name.local === 'row'
@@ -368,13 +374,14 @@ export class WorksheetReader implements XmlHandler {
       }
       // The row is dropped whole: so are its warnings.
       this.#cut = true
-      this.#rowFormulas = this.#rowRichValues = 0
+      this.#rowFormulas = this.#rowRichValues = this.#rowNoStrings = 0
       return
     }
     const missing = this.#formula && !this.#cached
-    if ((missing || this.#richValue) && !sb.excludes(row, column)) {
+    if ((missing || this.#richValue || this.#noString) && !sb.excludes(row, column)) {
       if (missing) this.#rowFormulas++
       if (this.#richValue) this.#rowRichValues++
+      if (this.#noString) this.#rowNoStrings++
     }
   }
 
@@ -393,6 +400,7 @@ export class WorksheetReader implements XmlHandler {
   #endRow(): void {
     const part = this.#part
     for (; this.#rowFormulas > 0; this.#rowFormulas--) this.#sb.formulaResultMissing(part)
+    for (; this.#rowNoStrings > 0; this.#rowNoStrings--) this.#sb.sharedStringMissing(part)
     this.#richValues += this.#rowRichValues
     this.#rowRichValues = 0
   }
@@ -413,7 +421,9 @@ export class WorksheetReader implements XmlHandler {
       case 's': {
         const strings = this.#ctx.strings
         const index = unsignedInt(raw, strings.length)
-        return index !== undefined && index < strings.length && this.#textValue(strings[index] as string)
+        if (index !== undefined && index < strings.length) return this.#textValue(strings[index] as string)
+        this.#noString = true
+        return false
       }
       case 'b': {
         const s = raw.trim()

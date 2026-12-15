@@ -145,6 +145,9 @@ export class SheetBuilder {
   #formulaPart = ''
   /** The filled cells dropped for their order (see cells). */
   #dropped = 0
+  /** The cells that name a shared string the workbook does not have, and the part of the first. */
+  #noStrings = 0
+  #noStringPart = ''
   /** The drawing text given before end(), its length, and the limit that stopped holding it. */
   #drawings: Drawing[] = []
   #drawingChars = 0
@@ -332,6 +335,16 @@ export class SheetBuilder {
     if (this.#formulas++ === 0) this.#formulaPart = detach(part)
   }
 
+  /** CEK-15: one CONTENT_SKIPPED warning of kind 'shared-string' per sheet, with count, on `part`.
+   *
+   *  Counts one cell that names a shared string the workbook does not have; end() gives the warning, on the first part
+   *  given. Nothing in an excluded hidden sheet. The reader calls it only for a cell that excludes() does not leave
+   *  out. */
+  sharedStringMissing(part: string): void {
+    if (this.#excludedSheet) return
+    if (this.#noStrings++ === 0) this.#noStringPart = detach(part)
+  }
+
   /** A drawing text block after the table (XLSX-12), source part 'drawing'.
    *
    *  A paragraph, or a list item; `kind` heading is written as a paragraph. Blank text adds nothing. The first text of
@@ -400,7 +413,7 @@ export class SheetBuilder {
   /** Adds the sheet-name heading and the table (or nothing, XLSX-10), counts the sheet (stats.sheets) and its
    *  hidden rows and columns. Throws StopReading once the output stops.
    *
-   *  The hidden rows and columns are counted, and the formula and cell-order warnings given, first: a rollback of the
+   *  The hidden rows and columns are counted, and the formula and skipped-cell warnings given, first: a rollback of the
    *  sheet's blocks (XLSX-37) keeps them, and a sheet whose reading failed (no end()) counts none. The drawing text held
    *  follows the table, unless the sheet was cut.
    *
@@ -416,6 +429,7 @@ export class SheetBuilder {
     if (this.#columnsHidden > 0) out.countHidden('columns', this.#columnsHidden)
     if (this.#formulas > 0) out.warnFormulaResultMissing(this.#formulaPart, this.#formulas)
     if (this.#dropped > 0) out.warnSkipped(this.#sheet.part, 'cell-order', this.#dropped)
+    if (this.#noStrings > 0) out.warnSkipped(this.#noStringPart, 'shared-string', this.#noStrings)
     const p = this.#preparation ?? this.#prepareStart()
     // The builder keeps nothing of the table once it is added (it reads the sheet's drawing after this).
     this.#preparation = undefined

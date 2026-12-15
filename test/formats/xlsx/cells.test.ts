@@ -625,3 +625,31 @@ it('a row written in two row elements keeps the cells of both and gives no warni
     [],
   ])
 })
+it('a cell that names a shared string the workbook does not have is left empty with a CONTENT_SKIPPED warning (CEK-15)', async () => {
+  const s = (index: number | string) => ({ t: 's', v: String(index) })
+  // No shared strings part at all.
+  const none = await table({ sheets: [{ name: 'S', rows: [[s(0), s(1), s(2), 42]] }] })
+  expect([none.r.status, none.t?.rows, none.r.warnings]).toEqual([
+    'partial',
+    [[42]],
+    [
+      {
+        code: 'CONTENT_SKIPPED',
+        message: 'Cells that name a shared string the workbook does not have are left empty',
+        part: 'xl/worksheets/sheet1.xml',
+        kind: 'shared-string',
+        count: 3,
+      },
+    ],
+  ])
+  // Two entries, the second empty: index 1 is an empty cell, index 2 and 'x' name no string.
+  const short = await table({
+    sst: `<sst xmlns="${NS}"><si><t>yalnız bir</t></si><si><t></t></si></sst>`,
+    sheets: [{ name: 'S', rows: [[s(0), s(1), s(2), s('x'), 42], { hidden: '1', cells: [s(9)] }] }],
+  })
+  expect([short.t?.rows, short.r.warnings.map((w) => [w.kind, w.count]), short.r.hidden.rows]).toEqual([
+    [['yalnız bir', null, null, null, 42]],
+    [['shared-string', 2]],
+    0,
+  ])
+})

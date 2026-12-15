@@ -573,3 +573,31 @@ it('rows written out of order are left out with the same warning as XLSX (XP-18)
   ])
   await expectParity(spec)
 })
+
+it('a shared string index past the table is left empty with the same warning as XLSX (XLSB-7)', async () => {
+  const spec: XlsbSpec = {
+    sst: ['yalnız bir'],
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          {
+            r: 1,
+            cells: [
+              { c: 1, t: 'isst', v: 0 },
+              { c: 2, t: 'isst', v: 7 },
+              { c: 3, t: 'rk', v: 42 },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+  expect([r.status, t(r).rows, r.warnings.map((w) => [w.code, w.kind, w.part, w.count])]).toEqual([
+    'partial',
+    [['yalnız bir', null, 42]],
+    [['CONTENT_SKIPPED', 'shared-string', 'xl/worksheets/sheet1.bin', 1]],
+  ])
+  await expectParity(spec)
+})

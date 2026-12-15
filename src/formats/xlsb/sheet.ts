@@ -72,7 +72,8 @@ export async function readSheet(
  * - RK (2, 13): decodeRk of the RkNumber; a double (5, 16) and a formula's number (9): the double. Written by the
  *   format of the cell's style (numberCell), unless it is not finite (an RK too: decodeRk may give Infinity or NaN),
  *   which gives no cell: a double has no text to keep, as XLSX keeps the text `INF`;
- * - shared string (7, 18): the entry at the index; no cell when there is none;
+ * - shared string (7, 18): the entry at the index; no cell when there is none, counted for the sheet's CONTENT_SKIPPED
+ *   warning of kind 'shared-string' as XLSX counts it (CEK-15, XLSB-7);
  * - string (6, 17) and a formula's string (8): the XLWideString, with lf (an empty one is no cell, as XLSX's `<v></v>`);
  *   rich string (62): the XLWideString of its RichStr after the flag byte, with lf: its runs and phonetic text are not
  *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than maxOutputChars + 1 is held
@@ -107,6 +108,7 @@ export async function readSheet(
  * its end is checked once a walk that did not stop ends (finish).
  */
 class SheetRecords {
+  readonly #part: string
   readonly #sb: SheetBuilder
   readonly #c: SheetContext
   readonly #excludedHidden: boolean
@@ -132,6 +134,10 @@ class SheetRecords {
    * dropped when the sheet is cut in it.
    */
   #rowRichValues = 0
+  /** The cells of the row being read that name no shared string, not left out by sb.excludes (see #rowRichValues). */
+  #rowNoStrings = 0
+  /** The cell record just read is a shared string whose index is past the table (see #resolve). */
+  #noString = false
   /** The rich-value cells of the rows committed so far. */
   #richValues = 0
   /** The value of the cell just read and its text form (see #resolve). */
@@ -141,6 +147,7 @@ class SheetRecords {
   #long: TextBuffer | undefined = undefined
 
   constructor(part: string, sb: SheetBuilder, c: SheetContext, excludedHidden: boolean) {
+    this.#part = part
     this.#sb = sb
     this.#c = c
     this.#excludedHidden = excludedHidden
@@ -185,9 +192,13 @@ class SheetRecords {
     const row = this.#row
     if (this.#cut || row === 0 || col >= MAX_COLUMNS) return true
     const sb = this.#sb
+    this.#noString = false
     if (this.#resolve(type, data, short ? 4 : 8) && !sb.cells(row, col + 1, 1, this.#value, this.#display))
       return this.#refused()
-    if (richValue && !sb.excludes(row, col + 1)) this.#rowRichValues++
+    if ((richValue || this.#noString) && !sb.excludes(row, col + 1)) {
+      if (richValue) this.#rowRichValues++
+      if (this.#noString) this.#rowNoStrings++
+    }
     return true
   }
 
@@ -208,15 +219,19 @@ class SheetRecords {
       return this.#stop()
     }
     this.#cut = true
-    // The row is dropped whole: so are its rich-value cells.
-    this.#rowRichValues = 0
+    // The row is dropped whole: so are its rich-value cells and its cells that name no shared string.
+    this.#rowRichValues = this.#rowNoStrings = 0
     return true
   }
 
-  /** Commits the rich-value cells counted in the row just read, whose cells the builder took (see #rowRichValues). */
+  /**
+   * Commits the rich-value cells and the cells that name no shared string counted in the row just read, whose cells
+   * the builder took (see #rowRichValues).
+   */
   #endRow(): void {
     this.#richValues += this.#rowRichValues
     this.#rowRichValues = 0
+    for (; this.#rowNoStrings > 0; this.#rowNoStrings--) this.#sb.sharedStringMissing(this.#part)
   }
 
   /**
@@ -263,7 +278,9 @@ class SheetRecords {
       case BRT.CELL_ISST:
       case BRT.SHORT_ISST: {
         const text = this.#c.sst[data.u32(at)]
-        return text !== undefined && this.#text(text)
+        if (text !== undefined) return this.#text(text)
+        this.#noString = true
+        return false
       }
       case BRT.CELL_ST:
       case BRT.SHORT_ST:

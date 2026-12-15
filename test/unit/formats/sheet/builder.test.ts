@@ -1483,3 +1483,28 @@ it('the text of repeated rows stays whole when a merge changes one of them in th
     expect(tableOf(out.finish({}))?.text).toBe('a | b\na | b\na\na | b\na | b')
   }
 })
+
+it('sharedStringMissing gives one CONTENT_SKIPPED per sheet on the first part given; none in an excluded hidden sheet', () => {
+  const { out, sb } = setup()
+  put(sb, 1, 1, 'a')
+  sb.sharedStringMissing('xl/worksheets/sheet2.xml')
+  sb.sharedStringMissing('xl/worksheets/other.xml')
+  sb.end()
+  const r = out.finish({})
+  expect([r.status, r.warnings]).toEqual([
+    'partial',
+    [
+      {
+        code: 'CONTENT_SKIPPED',
+        message: 'Cells that name a shared string the workbook does not have are left empty',
+        part: 'xl/worksheets/sheet2.xml',
+        kind: 'shared-string',
+        count: 2,
+      },
+    ],
+  ])
+  const hidden = setup({}, { name: 'Gizli', number: 1, hidden: true })
+  hidden.sb.sharedStringMissing('p')
+  hidden.sb.end()
+  expect(hidden.out.finish({}).warnings).toEqual([])
+})
