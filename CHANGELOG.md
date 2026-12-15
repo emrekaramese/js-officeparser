@@ -21,6 +21,7 @@
   document), one per part with the number of pictures.
 - `UNSUPPORTED_ENCODING` warnings: a part declares a text encoding the runtime cannot decode, or holds bytes that are
   not valid in its encoding; `count` is the number of U+FFFD written for them.
+- `inputFormat` names Excel and PowerPoint add-ins: `'xlam'` and `'ppam'`.
 
 ### Changed
 
@@ -56,6 +57,8 @@
   printed.
 - XLSB: a record header whose last allowed byte has its high bit set is read as the format says, instead of failing
   the part as corrupt.
+- An XLSB workbook whose main part is declared with the content type `application/vnd.ms-excel.main` is recognised
+  at any path.
 
 ### Output changes
 
@@ -109,6 +112,10 @@
 - An XLSB number format written inside alternate-content blocks (two ACFMT, as the format allows) is read: cells of
   such a date format are dates, where they were serial numbers.
 - XLSB: records inside a future-record block (BrtFRTBegin … BrtFRTEnd) are no longer read as cells or row headers.
+- The format and the main part of an OOXML file come from the package's officeDocument relationship when it names a
+  part with a main content type; the order of `[Content_Types].xml` and the standard paths decide only without it.
+  `detectFormat` reads `_rels/.rels` too. A package that holds the main parts of two formats is read as an office
+  program opens it.
 
 ## 2.4.1
 

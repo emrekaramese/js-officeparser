@@ -74,8 +74,9 @@ export function extractText(input: Input, options?: ExtractOptions): Promise<str
 
 /**
  * Recognises the format of a file from its content (spec §8.5); the file name plays no part. In a ZIP archive it
- * reads the central directory, `[Content_Types].xml` and, when needed, the ODF `mimetype` entry (spec §6), under
- * the ZIP and XML security limits. It does not check whether the file is password-protected.
+ * reads the central directory, `[Content_Types].xml`, the package relationships (`_rels/.rels`) and, when needed,
+ * the ODF `mimetype` entry, under the ZIP and XML security limits. It does not check whether the file is
+ * password-protected.
  *
  * It rejects only
  * - with a TypeError for a wrong input or option (a RangeError for a negative or NaN limit);

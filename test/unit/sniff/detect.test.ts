@@ -244,7 +244,55 @@ describe('detect', () => {
     expect([viaOverride.format, viaOverride.mainPart]).toEqual(['pptx', 'ppt/a.xml'])
   })
 
-  it('ignores an officeDocument relationship to a part not declared as that main part', async () => {
+  it('the officeDocument relationship decides the format and the main part, whatever the order of the Overrides (CEK-7)', async () => {
+    const types = (first: string, second: string) =>
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${first}${second}</Types>`
+    const word = `<Override PartName="/word/document.xml" ContentType="${WORD}"/>`
+    const book = `<Override PartName="/xl/workbook.xml" ContentType="${XLSX_TYPE}"/>`
+    const files = { 'word/document.xml': '<w/>', 'xl/workbook.xml': '<x/>' }
+    for (const ct of [types(word, book), types(book, word)])
+      for (const strict of [true, false]) {
+        const toBook = zip({
+          '[Content_Types].xml': ct,
+          '_rels/.rels': officeDocumentRels('xl/workbook.xml'),
+          ...files,
+        })
+        expect(await detectBytes(toBook, strict)).toMatchObject({ format: 'xlsx', mainPart: 'xl/workbook.xml' })
+        const toWord = zip({
+          '[Content_Types].xml': ct,
+          '_rels/.rels': officeDocumentRels('word/document.xml'),
+          ...files,
+        })
+        expect(await detectBytes(toWord, strict)).toMatchObject({ format: 'docx', mainPart: 'word/document.xml' })
+      }
+    // Without the relationship the first Override decides, as before.
+    expect(await detectBytes(zip({ '[Content_Types].xml': types(word, book), ...files }))).toMatchObject({
+      format: 'docx',
+    })
+  })
+  it('an XLSB declared by the bin Default stays an XLSB when a part sits at an earlier standard path', async () => {
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/><Default Extension="xml" ContentType="application/xml"/></Types>'
+    const files = { '[Content_Types].xml': ct, 'xl/workbook.bin': new Uint8Array(0), 'word/document.xml': '<w/>' }
+    const trapped = zip({ ...files, '_rels/.rels': officeDocumentRels('xl/workbook.bin') })
+    for (const strict of [true, false])
+      expect(await detectBytes(trapped, strict)).toMatchObject({ format: 'xlsb', mainPart: 'xl/workbook.bin' })
+    expect(await detectFormat(trapped)).toBe('xlsb')
+    // Without the relationship the standard paths decide, in their order.
+    expect(await detectBytes(zip(files))).toMatchObject({ format: 'docx' })
+  })
+  it('reads _rels/.rels before the standard path: a limit it breaks fails extract, naming the standard-path format; detectFormat falls back', async () => {
+    const bytes = zip({ '_rels/.rels': deepXml('Relationships'), 'ppt/presentation.xml': PRES_EMPTY })
+    await expect(detectBytes(bytes)).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      limit: 'maxXmlDepth',
+      part: '_rels/.rels',
+      format: 'pptx',
+    })
+    expect(await detectBytes(bytes, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/presentation.xml' })
+  })
+
+  it('ignores an officeDocument relationship to a part without a main content type', async () => {
     const d = await detectBytes(
       zip({
         '[Content_Types].xml': ctFor('ppt/presentation.xml', PPTX_MAIN),
@@ -310,6 +358,9 @@ describe('detect', () => {
     ['application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml', 'pptm', 'pptx'],
     ['application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml', 'ppsm', 'pptx'],
     ['application/vnd.ms-powerpoint.template.macroEnabled.main+xml', 'potm', 'pptx'],
+    ['application/vnd.ms-excel.main', 'xlsb', 'xlsb'],
+    ['application/vnd.ms-excel.addin.macroEnabled.main+xml', 'xlam', 'xlsx'],
+    ['application/vnd.ms-powerpoint.addin.macroEnabled.main+xml', 'ppam', 'pptx'],
   ])('names %s as input format %s of the %s family', async (type, inputFormat, format) => {
     const d = await detectBytes(zip({ '[Content_Types].xml': ctFor('main.xml', type), 'main.xml': '<x/>' }))
     expect([d.format, d.mainPart, d.inputFormat]).toEqual([format, 'main.xml', inputFormat])
@@ -375,11 +426,6 @@ describe('detect', () => {
     expect([xlsb.format, xlsb.mainPart]).toEqual(['xlsb', 'xl/workbook.bin'])
   })
 
-  it('does not read _rels/.rels for the standard path', async () => {
-    const d = await detectBytes(zip({ '_rels/.rels': deepXml('Relationships'), 'ppt/presentation.xml': PRES_EMPTY }))
-    expect([d.format, d.mainPart]).toEqual(['pptx', 'ppt/presentation.xml'])
-  })
-
   it('rethrows package relationship errors that are not skippable, naming the declared format', async () => {
     const tooDeep = buildPptx({ slides: [], extra: { '_rels/.rels': deepXml('Relationships') } })
     await expect(detectBytes(tooDeep)).rejects.toMatchObject({
@@ -409,13 +455,13 @@ describe('detect', () => {
     })
   })
 
-  it('reads the package relationships only for extract, so detectFormat reads only what spec §6 lists', async () => {
+  it('detectFormat reads the package relationships too; a relationships part it cannot read counts as missing', async () => {
     const tooDeep = buildPptx({ slides: [], extra: { '_rels/.rels': deepXml('Relationships') } })
     expect(await detectFormat(tooDeep)).toBe('pptx')
     const tooBig = buildPptx({ slides: [], extra: { '_rels/.rels': `${PKG_RELS}${' '.repeat(5000)}` } })
     expect(await detectFormat(tooBig, { limits: { maxEntryBytes: 4096 } })).toBe('pptx')
     expect(await detectFormat(brokenRelsHeader())).toBe('pptx')
-    // Without the relationships, the main part is the one [Content_Types].xml declares.
+    // Without readable relationships, the main part is the one [Content_Types].xml declares.
     expect(await detectBytes(tooDeep, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/presentation.xml' })
     const ct =
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -428,7 +474,7 @@ describe('detect', () => {
       'ppt/b.xml': PRES_EMPTY,
       '_rels/.rels': officeDocumentRels('/ppt/b.xml'),
     })
-    expect(await detectBytes(twoMains, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/a.xml' })
+    expect(await detectBytes(twoMains, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/b.xml' })
     expect(await detectBytes(twoMains, true)).toMatchObject({ format: 'pptx', mainPart: 'ppt/b.xml' })
   })
 

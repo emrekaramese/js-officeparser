@@ -548,6 +548,20 @@ it("reads a workbook declared with Excel's content types", async () => {
   expect(r).toMatchObject({ status: 'ok', format: 'xlsx', inputFormat: 'xlsb', text: 'S\n\na' })
 })
 
+it('a workbook as Excel declares it is still read when the package holds an undeclared word/document.xml', async () => {
+  const bytes = buildXlsb({
+    contentTypes: 'excel',
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'kitap' }] }] }],
+    extra: {
+      'word/document.xml':
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>TUZAK</w:t></w:r></w:p></w:body></w:document>',
+    },
+  })
+  expect(await detectFormat(bytes)).toBe('xlsb')
+  const r = asSuccess(await extract(bytes))
+  expect([r.format, r.inputFormat, r.text]).toEqual(['xlsx', 'xlsb', 'S\n\nkitap'])
+})
+
 it('numbers sheets in tab order, other sheet kinds counted, and reads empty workbooks as empty', async () => {
   const cellOf = (v: string) => [{ r: 1, cells: [{ c: 1, t: 'st' as const, v }] }]
   const spec: XlsbSpec = {
