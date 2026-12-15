@@ -23,7 +23,7 @@ import {
   type StyleSheet,
   type ToggleState,
 } from './styles'
-import { symbolChar } from './sym'
+import { isSymbolFont, symbolChar, symbolText } from './sym'
 
 /** What a StoryReader needs to know about the story part it reads. */
 export interface StoryEnv {
@@ -133,6 +133,13 @@ interface OpenRun extends RunFormat {
   readonly depth: number
   /** Whether it is in a hidden run's content (see StoryReader.#outerHidden): then it is hidden whatever it says. */
   readonly outer: boolean
+  /**
+   * The symbol font (isSymbolFont) its own first `w:rFonts` names, by its `w:ascii`, else its `w:hAnsi`; undefined
+   * when that names none, or there is no `w:rFonts` (DOCX-8).
+   */
+  symbols: string | undefined
+  /** Whether its own first `w:rFonts` has been read. */
+  fontRead: boolean
 }
 
 /** An open `w:p`: its depth, its text, and the properties of its own `w:pPr` read so far. */
@@ -450,7 +457,8 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   (whatever its `xml:space`), and from the run content that stands for a character: `w:tab` and `w:ptab` give a
  *   tab, `w:br` (of any type) and `w:cr` a line break, `w:noBreakHyphen` a hyphen, `w:sym` its character
  *   (symbolChar); `w:softHyphen`, `w:lastRenderedPageBreak` and the white space between elements give nothing.
- *   Nothing outside a paragraph gives text.
+ *   The text of a w:t in a run whose own w:rFonts (its w:ascii, else its w:hAnsi) names a symbol font is written
+ *   through that font (symbolText). Nothing outside a paragraph gives text.
  * - Tables (DOCX-06, DOCX-07, spec §7.1): a `w:tbl` where blocks go (the story, a cell) or in a paragraph is a table:
  *   sink.beginTable at its first row read, with the number of `w:gridCol` children of its own first `w:tblGrid`
  *   (undefined when none), and sink.endTable at its end when it began. A `w:tr` of it is a row: not read, content
@@ -817,6 +825,8 @@ export class StoryReader implements XmlHandler {
         vanish: undefined,
         specVanish: undefined,
         rStyle: undefined,
+        symbols: undefined,
+        fontRead: false,
       })
       return
     }
@@ -909,7 +919,7 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (this.#instrDepth !== 0 && this.#depth === this.#instrDepth) this.#fields.instruction(text)
-    else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(text)
+    else if (this.#tDepth !== 0 && this.#depth === this.#tDepth) this.#write(this.#symbols(text))
     else if (this.#math !== undefined && this.#skipDepth === 0) this.#math.text(text)
   }
 
@@ -1546,9 +1556,27 @@ export class StoryReader implements XmlHandler {
     this.#ownFirst = {}
   }
 
-  /** A child of the innermost open run's own `w:rPr`. */
+  /** A child of the innermost open run's own `w:rPr`: its first `w:rFonts` names its symbol font, if any (DOCX-8). */
   #runProperty(name: XmlName, attrs: XmlAttrs): void {
-    if (name.ns === NS.w) readFormat(this.#runs.at(-1) as OpenRun, name.local, attrs)
+    if (name.ns !== NS.w) return
+    const run = this.#runs.at(-1) as OpenRun
+    if (name.local === 'rFonts') {
+      if (run.fontRead) return
+      run.fontRead = true
+      const font = attrs.get('ascii', NS.w) ?? attrs.get('hAnsi', NS.w)
+      if (isSymbolFont(font)) run.symbols = font
+    } else readFormat(run, name.local, attrs)
+  }
+
+  /**
+   * The text of a `w:t` as its run shows it (DOCX-8): through the symbol font of the innermost open run when that run is
+   * in the innermost open paragraph (symbolText); else as it is.
+   */
+  #symbols(text: string): string {
+    const run = this.#runs.at(-1)
+    const paragraph = this.#paragraphs.at(-1)
+    if (run?.symbols === undefined || paragraph === undefined || run.depth <= paragraph.depth) return text
+    return symbolText(run.symbols, text)
   }
 
   /** A child of the innermost open control's own `w:sdtPr`. */

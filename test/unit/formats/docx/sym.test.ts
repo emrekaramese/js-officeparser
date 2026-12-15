@@ -1,4 +1,4 @@
-import { symbolChar } from '../../../../src/formats/docx/sym.ts'
+import { isSymbolFont, symbolChar, symbolText } from '../../../../src/formats/docx/sym.ts'
 
 it.each([
   ['Symbol', 'F061', 'α'],
@@ -128,4 +128,23 @@ describe('choices the rules leave open', () => {
       symbolChar('Arial', 'F'.repeat(40)),
     ]).toEqual(['', 'A', ''])
   })
+})
+
+it('symbolText maps U+0021–U+00FF and U+F020–U+F0FF through a symbol font and leaves everything else', () => {
+  expect(symbolText('Symbol', 'abg')).toBe('αβγ')
+  expect(symbolText('symbol', 'a\tb Ω')).toBe('α\tβ Ω')
+  expect(symbolText('Wingdings', 'J\uF04A\uF021')).toBe('☺☺✏')
+  expect(symbolText('Webdings', 'a b')).toBe('� �')
+  expect([symbolText('Arial', 'abc'), symbolText(undefined, 'abc'), symbolText('Symbol', '')]).toEqual([
+    'abc',
+    'abc',
+    '',
+  ])
+  expect([
+    isSymbolFont('SYMBOL'),
+    isSymbolFont('Wingdings 3'),
+    isSymbolFont('webdings'),
+    isSymbolFont('Arial'),
+    isSymbolFont(undefined),
+  ]).toEqual([true, true, true, false, false])
 })

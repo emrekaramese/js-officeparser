@@ -68,6 +68,21 @@ it('reads w:sym characters of Wingdings and Wingdings 2, and leaves U+FFFD for a
   )
   expect(await texts({ body })).toEqual(['Tamam ☺ bkz. →☑��'])
 })
+it('a run whose own font is a symbol font writes its characters through that font (DOCX-8)', async () => {
+  const run = (rFonts: string, text: string) =>
+    `<w:r><w:rPr><w:rFonts ${rFonts}/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`
+  const both = (font: string) => `w:ascii="${font}" w:hAnsi="${font}"`
+  const body = w.p(
+    w.r('açı ') +
+      run(both('Symbol'), 'a + b') +
+      w.r(' ve ') +
+      run('w:hAnsi="Wingdings"', 'J') +
+      run(both('Wingdings'), '') +
+      run(both('Arial'), 'a') +
+      run('w:cs="Symbol" w:eastAsia="Symbol"', 'a'),
+  )
+  expect(await texts({ body })).toEqual(['açı α + β ve ☺✓aa'])
+})
 it('takes the visible text of hyperlinks (DOCX-15)', async () => {
   const r = await read({
     body: w.p(

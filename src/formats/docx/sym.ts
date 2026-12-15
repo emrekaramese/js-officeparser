@@ -131,6 +131,11 @@ function isSymbolName(name: string | undefined): boolean {
   return name !== undefined && (name === 'symbol' || name.startsWith('wingdings') || name.startsWith('webdings'))
 }
 
+/** Whether `font` is a symbol font (see symbolText). */
+export function isSymbolFont(font: string | undefined): boolean {
+  return isSymbolName(font?.toLowerCase())
+}
+
 /**
  * The Unicode text of the `w:sym` whose `w:font` is `font` and whose `w:char` is `char` (spec §8.3), by these rules in
  * order (the font name is compared ignoring case):
@@ -154,7 +159,14 @@ export function symbolChar(font: string | undefined, char: string | undefined): 
   const pua = code >= 0xf000 && code <= 0xf0ff
   if (pua) code -= 0xf000
   if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return ''
-  const name = font?.toLowerCase()
+  return symbolOf(font?.toLowerCase(), code, pua)
+}
+
+/**
+ * The character of the code `code` (U+0020–U+10FFFF, no surrogate) in the font named `name`, in lower case (rules 3–6
+ * of symbolChar); `pua`: the code was written in F000–F0FF.
+ */
+function symbolOf(name: string | undefined, code: number, pua: boolean): string {
   if (code === 0x20 && (pua || isSymbolName(name))) return ' '
   if (name === 'symbol') {
     const c = code <= 0xff ? SYMBOL[code - 0x20] : undefined
@@ -164,4 +176,25 @@ export function symbolChar(font: string | undefined, char: string | undefined): 
   if (name === 'wingdings 2') return WINGDINGS_2.get(code) ?? UNKNOWN
   if (isSymbolName(name)) return UNKNOWN
   return pua ? UNKNOWN : String.fromCodePoint(code)
+}
+
+/**
+ * `text` as a run whose font is `font` shows it: in a symbol font (Symbol, or a name that starts with `wingdings` or
+ * `webdings`, ignoring case), each character U+0021–U+00FF and U+F020–U+F0FF is the symbol of that code (symbolChar);
+ * every other character, and all of `text` in any other font, stays as it is.
+ *
+ * In any other font `text` itself is given, not a copy; in a symbol font it is read once, with fixed work per UTF-16
+ * code unit.
+ */
+export function symbolText(font: string | undefined, text: string): string {
+  const name = font?.toLowerCase()
+  if (!isSymbolName(name)) return text
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c >= 0x21 && c <= 0xff) out += symbolOf(name, c, false)
+    else if (c >= 0xf020 && c <= 0xf0ff) out += symbolOf(name, c - 0xf000, true)
+    else out += text[i]
+  }
+  return out
 }

@@ -124,6 +124,8 @@
 - DOCX: `w:sym` characters of Wingdings (the AutoCorrect arrows and faces, bullets, circled digits) and Wingdings 2
   (check marks and ballot boxes) are read. A symbol the reader has no character for (Webdings, Wingdings 3, other
   codes) now leaves U+FFFD in the text instead of nothing.
+- DOCX: text typed in a symbol font (a run whose own font is Symbol, Wingdings or Webdings) is written as the
+  symbols it shows: `a` in Symbol is `α`, `J` in Wingdings is `☺`. It was written as the plain letters.
 
 ## 2.4.1
 
