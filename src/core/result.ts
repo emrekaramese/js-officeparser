@@ -235,7 +235,7 @@ export class ResultBuilder implements BlockSink {
   #stopped = false
   /** The one OUTPUT_TRUNCATED warning, once the output is cut. */
   #truncated: Warning | undefined = undefined
-  /** The cells and rows each table entry was charged (see fill's eviction). */
+  /** The cells, rows and line breaks each table entry was charged (TableShare; see fill's eviction). */
   readonly #shares = new WeakMap<Block, TableShare>()
   /** Whether a warning that makes the result partial exists. */
   #lost = false
@@ -369,7 +369,7 @@ export class ResultBuilder implements BlockSink {
         // The `l` leftmost columns hold no text in these rows: dropping them takes their ' | ' from each line with text
         // (see narrowLines).
         const textLength = first < 0 ? 0 : lineChars - CELL_SEPARATOR * l * textLines + (last - first)
-        // The whole row: the columns a narrowed table leaves out hold no filled cell.
+        // The whole row: the columns a narrowed table leaves out hold no cell (SheetBuilder holds filled cells only).
         const kept = breaks + rowBreaks(rows[k] as Cell[])
         const columns = r < l ? 0 : r - l + 1
         // The maxCells cut (the else-if below; `columns` is the width of a table without columnNumbers):
@@ -418,10 +418,11 @@ export class ResultBuilder implements BlockSink {
    * after it were added (and charged) before its blocks, even when they stopped the output. So when a block does not
    * fit, the entries after the slot are evicted, last first (blocks and tables, the placed blocks of filled slots one
    * by one, emptied and unfilled slots), each refunding exactly its share of the counters (its characters and the
-   * separator it adds, its block, its cells), until it fits; the output is then cut there. Only when it does not fit
-   * with nothing after the slot is the fill itself truncated, and every entry after the slot is gone by then. Either
-   * way there is one OUTPUT_TRUNCATED warning, which names the limit of the final (earliest) cut. In error mode a
-   * block that does not fit throws LIMIT_EXCEEDED and nothing is evicted.
+   * separator it adds, its block, its cells, its rows and the line breaks its rows hold beyond its text), until it
+   * fits; the output is then cut there. Only when it does not fit with nothing after the slot is the fill itself
+   * truncated, and every entry after the slot is gone by then. Either way there is one OUTPUT_TRUNCATED warning, which
+   * names the limit of the final (earliest) cut. In error mode a block that does not fit throws LIMIT_EXCEEDED and
+   * nothing is evicted.
    *
    * Returns 'stopped' when the output is stopped once the fill is done, even when all of `blocks` were placed (the cut
    * is after them); a slot past the cut (evicted, or reserved after the stop) is filled as 'stopped' with nothing.
