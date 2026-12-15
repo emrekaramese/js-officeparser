@@ -2,8 +2,9 @@
 // fails here.
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'fflate'
-import { DEFAULT_LIMITS, EDGE_LIMITS } from '../../src/api/limits.ts'
+import { DEFAULT_LIMITS, EDGE_LIMITS, SECURITY_LIMIT_KEYS } from '../../src/api/limits.ts'
 import { runCli } from '../../src/cli/run.ts'
+import { NATURAL_TARGET } from '../../src/core/run.ts'
 import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract } from '../../src/index.ts'
 import { resolveLibreOfficeOptions } from '../../src/libreoffice/options.ts'
@@ -150,6 +151,36 @@ it('the limits table gives the values of DEFAULT_LIMITS and EDGE_LIMITS', () => 
     const row = rows.find(([limit]) => limit?.startsWith(`\`${key}\``))
     expect(row?.slice(-2), key).toEqual([shown(key, DEFAULT_LIMITS[key]), shown(key, EDGE_LIMITS[key])])
   }
+})
+
+it('the limits table has one row for each limit, with its kind', () => {
+  const rows = tableRows(page('limits'))
+  const keys = rows.map(([limit]) => limit?.match(/^`(\w+)`/)?.[1])
+  expect([...keys].sort()).toEqual(Object.keys(DEFAULT_LIMITS).sort())
+  const security: readonly string[] = SECURITY_LIMIT_KEYS
+  for (const [i, key] of keys.entries())
+    expect(rows[i]?.[1], key).toBe(security.includes(key ?? '') ? 'security' : 'output')
+})
+
+it('the convert hook takes the formats of NATURAL_TARGET, each to its target', () => {
+  const when = page('convert')
+    .match(/^- \*\*When it is called\.\*\*([\s\S]*?)\n- /m)?.[1]
+    ?.replace(/\s+/g, ' ')
+  const listed = [...(when?.match(/convertible \(([^)]*)\)/)?.[1] ?? '').matchAll(/`(\w+)`/g)].map((m) => m[1])
+  expect(listed).toEqual(Object.keys(NATURAL_TARGET))
+  const targets = [...(when ?? '').matchAll(/\b([a-z]+(?:\/[a-z]+)*) → ([a-z]+)\b/g)].flatMap(([, from = '', to]) =>
+    from.split('/').map((f) => [f, to]),
+  )
+  expect(Object.fromEntries(targets)).toEqual(NATURAL_TARGET)
+})
+
+it('the install line of docs/libreoffice.md is the one CI runs before the oracle', () => {
+  const shown = codeBlock(section(page('libreoffice'), 'Speed and concurrency'), 'sh').match(/libreoffice-[\w-]+/g)
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+    .split(/^ {2}(?=\S)/m)
+    .find((s) => s.includes('pnpm test:oracle'))
+  expect(shown?.length).toBeGreaterThan(0)
+  expect(ci?.match(/apt-get install[^\n]*/)?.[0].match(/libreoffice-[\w-]+/g)).toEqual(shown)
 })
 
 it('the PDF recipe sends a PDF to the engine it is given and everything else to extract', async () => {
