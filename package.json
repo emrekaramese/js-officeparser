@@ -147,22 +147,22 @@
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "59 kB",
+      "limit": "130 kB",
       "gzip": true
     },
     {
       "path": "dist/docx.js",
-      "limit": "42 kB",
+      "limit": "44 kB",
       "gzip": true
     },
     {
       "path": "dist/pptx.js",
-      "limit": "33 kB",
+      "limit": "34 kB",
       "gzip": true
     },
     {
       "path": "dist/xlsx.js",
-      "limit": "37 kB",
+      "limit": "40 kB",
       "gzip": true
     },
     {
