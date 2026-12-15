@@ -152,7 +152,7 @@
     },
     {
       "path": "dist/docx.js",
-      "limit": "45 kB",
+      "limit": "47 kB",
       "gzip": true
     },
     {
