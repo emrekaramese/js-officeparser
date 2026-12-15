@@ -36,6 +36,30 @@ it('the README and the docs speak in the present tense and promise no release', 
     expect(future.test(said) || version.test(said), said).toBe(false)
 })
 
+it('every #anchor of a link names a heading of the page it points to', () => {
+  // GitHub's anchor for a heading: lower case, without punctuation, a hyphen for each space.
+  const slug = (heading: string): string =>
+    heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+      .replace(/\s/g, '-')
+  const anchors = (text: string): Set<string> =>
+    new Set([...text.replace(/^```[\s\S]*?^```$/gm, '').matchAll(/^#{1,6} (.+)$/gm)].map((m) => slug(m[1] ?? '')))
+  let checked = 0
+  for (const [name, dir, text] of pages()) {
+    for (const [, link = '', anchor = ''] of text.matchAll(/\]\((?!https?:|mailto:)([^)#\s]*)#([^)\s]+)\)/g)) {
+      const target = link === '' ? text : readFileSync(new URL(link, dir), 'utf8')
+      expect(anchors(target).has(anchor), `${name} → ${link}#${anchor}`).toBe(true)
+      checked++
+    }
+  }
+  expect(checked).toBeGreaterThan(0)
+  expect(slug('Runtimes without DecompressionStream: `inflateRaw`')).toBe(
+    'runtimes-without-decompressionstream-inflateraw',
+  )
+})
+
 it('links only to files the package ships', () => {
   expect(pkg.files).toEqual(expect.arrayContaining(['dist', 'docs', 'CHANGELOG.md', 'SECURITY.md']))
   for (const [name, dir, text] of pages()) {
