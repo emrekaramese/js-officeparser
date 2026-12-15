@@ -54,6 +54,8 @@
   instead of returning `null`; the reason reaches the result in the `CONVERSION_SKIPPED` warning.
 - CLI: `--libreoffice` is also used for a file the native reader finds corrupt, and the warnings of a failed result are
   printed.
+- XLSB: a record header whose last allowed byte has its high bit set is read as the format says, instead of failing
+  the part as corrupt.
 
 ### Output changes
 
@@ -106,6 +108,7 @@
   0.20005 under `0.00%` is `20.01%`, where it was `20.00%`.
 - An XLSB number format written inside alternate-content blocks (two ACFMT, as the format allows) is read: cells of
   such a date format are dates, where they were serial numbers.
+- XLSB: records inside a future-record block (BrtFRTBegin … BrtFRTEnd) are no longer read as cells or row headers.
 
 ## 2.4.1
 

@@ -128,14 +128,13 @@ describe('recordLayout', () => {
     expect(recordLayout(new Uint8Array(0))).toEqual({ headers: [], payloads: [] })
   })
 
-  it('throws for a record cut short and a header longer than MS-XLSB allows', () => {
-    for (const bin of [
-      Uint8Array.of(1, 2, 0),
-      Uint8Array.of(0x81),
-      Uint8Array.of(0x81, 0x80, 0),
-      Uint8Array.of(1, 0x80, 0x80, 0x80, 0x80, 0),
-    ])
+  it('throws for a record cut short; ignores the high bit of the last header byte allowed, as the reader does', () => {
+    for (const bin of [Uint8Array.of(1, 2, 0), Uint8Array.of(0x81), Uint8Array.of(1, 0x80, 0x80, 0x80, 0x80, 0)])
       expect(() => recordLayout(bin)).toThrow()
+    expect(recordLayout(Uint8Array.of(0xb4, 0x90, 0x83, 0x80, 0x80, 0x80, 1, 2, 3))).toEqual({
+      headers: [0],
+      payloads: [[6, 9]],
+    })
   })
 })
 

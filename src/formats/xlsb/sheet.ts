@@ -56,17 +56,18 @@ export async function readSheet(
  * The records of a worksheet part, read as readRecords gives them to `onRecord` (spec §8.4): the cells inside the
  * SheetData block (BrtBeginSheetData … BrtEndSheetData), in record order, each given to the sheet builder with its
  * value. A cell record outside the block, and every record inside it that is neither a cell, a BrtRowHdr nor a
- * BrtValueMeta (shared and array formulas, cell metadata, FRT records, unknown ones), gives nothing; AC blocks never
- * reach it (readRecords). Nothing is read ahead or allocated by a declared size: the records are streamed, and an empty cell
+ * BrtValueMeta (shared and array formulas, cell metadata, unknown ones), gives nothing; AC and FRT blocks never reach
+ * it (readRecords). Nothing is read ahead or allocated by a declared size: the records are streamed, and an empty cell
  * is never given. Formulas are never evaluated: a formula record carries its cached value, which is read as any cell's.
  *
  * A BrtRowHdr sets the row: its 0-based `rw` plus one, or none (0) past row 1,048,576, whose cells are dropped; and it
  * starts the row's columns again. A long cell record (1–11, 62) names its 0-based column (`col`) and style (the low 24
- * bits of `iStyleRef`), its value at offset 8; a short one (12–18) is in the column after the cell record before it in
- * the row (column A after a BrtRowHdr), with its style first and its value at offset 4. Every cell record moves the
- * column, one that gives no cell too. A cell before any BrtRowHdr, or past column XFD, is outside the sheet and is
- * dropped, as the XLSX reader drops one past row 1,048,576 or column XFD. Cells and rows go to the builder in the order
- * they come, out of order ones included: the builder drops those (decision 11), as it does for the XLSX reader.
+ * bits of `iStyleRef`), its value at offset 8; a short one (12–18, not in [MS-XLSB]: see BRT) is in the column after
+ * the cell record before it in the row (column A after a BrtRowHdr), with its style first and its value at offset 4.
+ * Every cell record moves the column, one that gives no cell too. A cell before any BrtRowHdr, or past column XFD,
+ * is outside the sheet and is dropped, as the XLSX reader drops one past row 1,048,576 or column XFD. Cells and rows go
+ * to the builder in the order they come, out of order ones included: the builder drops those (decision 11), as it does
+ * for the XLSX reader.
  *
  * The value of a cell, by its record:
  * - RK (2, 13): decodeRk of the RkNumber; a double (5, 16) and a formula's number (9): the double. Written by the

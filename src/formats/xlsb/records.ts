@@ -9,7 +9,11 @@ import { inflateEntry } from '../../zip/inflate'
  */
 export const MAX_RECORD_BYTES: number = 1 << 20
 
-/** The BIFF12 record types the XLSB reader uses, from [MS-XLSB] 2.3.2. */
+/**
+ * The BIFF12 record types the XLSB reader uses, from [MS-XLSB] 2.3.2. The short cell records (SHORT_*, 12–18) are not
+ * in it: they are undocumented, written by other tools, and read here as cells in the column after the cell record
+ * before them.
+ */
 export const BRT = {
   ROW_HDR: 0,
   CELL_BLANK: 1,
@@ -31,6 +35,8 @@ export const BRT = {
   SHORT_ST: 17,
   SHORT_ISST: 18,
   SST_ITEM: 19,
+  FRT_BEGIN: 35,
+  FRT_END: 36,
   AC_BEGIN: 37,
   AC_END: 38,
   FMT: 44,
@@ -174,11 +180,13 @@ export class RecordData {
  * (every accessor throws CORRUPT 'A BIFF12 record is too large to read'), then its bytes are skipped. AC blocks
  * (BrtACBegin … BrtACEnd) never reach onRecord: what they hold goes to inAc when it is given (as onRecord gets a
  * record), and is skipped without being collected otherwise; nesting them deeper than `maxXmlDepth` throws DocError
- * LIMIT_EXCEEDED with `part`. The walk stops as soon as `onRecord` or `inAc` returns false, without the end-of-part
- * checks. `ctx.scheduler.tick()` runs once every 1024 records (AC records included), so an abort stops a long walk.
+ * LIMIT_EXCEEDED with `part`. The records between BrtFRTBegin and BrtFRTEnd (future records, [MS-XLSB] 2.1.6) reach
+ * neither handler; nesting them deeper than maxXmlDepth throws LIMIT_EXCEEDED. The walk stops as soon as `onRecord` or
+ * `inAc` returns false, without the end-of-part checks. `ctx.scheduler.tick()` runs once every 1024 records (AC and FRT
+ * records included), so an abort stops a long walk.
  *
- * Throws DocError CORRUPT with `part` for a header longer than allowed, a record or AC block that the part ends
- * inside, or an AC block end without a begin. Errors from `chunks`, `onRecord`, `inAc` and the scheduler pass through.
+ * Throws DocError CORRUPT with part for a record, an AC block or an FRT block that the part ends inside, or an AC block
+ * end without a begin. Errors from `chunks`, `onRecord`, `inAc` and the scheduler pass through.
  */
 export async function readRecords(
   chunks: AsyncIterable<Uint8Array>,
@@ -202,6 +210,8 @@ export async function readRecords(
   // Bytes of a large or AC record still to skip.
   let skip = 0
   let depth = 0
+  // How deep the FRT blocks around the next record are.
+  let frt = 0
   let count = 0
 
   // Adds the bytes of the record being collected from `chunk` at `at`; returns the offset after them, or STOP.
@@ -239,6 +249,18 @@ export async function readRecords(
       depth--
       handler = undefined
     }
+    if (type === BRT.FRT_BEGIN) {
+      if (++frt > maxDepth)
+        throw new DocError('LIMIT_EXCEEDED', `BIFF12 FRT blocks are nested deeper than maxXmlDepth (${maxDepth})`, {
+          limit: 'maxXmlDepth',
+          part,
+        })
+      handler = undefined
+    } else if (type === BRT.FRT_END) {
+      // One without a begin is a record nobody reads.
+      if (frt > 0) frt--
+      handler = undefined
+    } else if (frt > 0) handler = undefined
     if (handler === undefined || size > MAX_RECORD_BYTES) {
       if (handler !== undefined && !handler(type, new RecordData(undefined, size, part))) return STOP
       const n = Math.min(size, chunk.length - start)
@@ -264,10 +286,10 @@ export async function readRecords(
       at = collect(chunk, 0)
       if (at === STOP) return
     } else if (headLength > 0) {
-      // Six bytes always complete a header or prove it malformed, so `undefined` means the chunk was used up.
+      // Six bytes always complete a header, so `undefined` means the chunk was used up.
       const n = Math.min(MAX_HEADER_BYTES - headLength, chunk.length)
       head.set(chunk.subarray(0, n), headLength)
-      const h = header(head.subarray(0, headLength + n), 0, part)
+      const h = header(head.subarray(0, headLength + n), 0)
       if (h === undefined) {
         headLength += n
         continue
@@ -279,9 +301,9 @@ export async function readRecords(
       if (at === STOP) return
     }
     while (at < chunk.length) {
-      const h = header(chunk, at, part)
+      const h = header(chunk, at)
       if (h === undefined) {
-        // At most 5 bytes: a sixth would have completed the header or thrown.
+        // At most 5 bytes: a sixth would have completed the header.
         head.set(chunk.subarray(at), 0)
         headLength = chunk.length - at
         break
@@ -293,6 +315,7 @@ export async function readRecords(
   }
   if (headLength > 0 || collecting || skip > 0) throw corrupt('A BIFF12 record runs past the end of the part', part)
   if (depth > 0) throw corrupt('The part ends inside a BIFF12 AC block', part)
+  if (frt > 0) throw corrupt('The part ends inside a BIFF12 FRT block', part)
 }
 
 /** The states of a RecordBlock. */
@@ -370,10 +393,11 @@ export async function readBinPart(
 
 /**
  * Decodes the record header at `at` ([MS-XLSB] 2.1.4): a type of 1–2 bytes and a size of 1–4 bytes, 7 bits a byte,
- * low bits first, bit 7 set while more bytes follow; padded (overlong) encodings are valid. Returns undefined when the
- * header does not end within `buf`, and throws CORRUPT when bit 7 is set on the last byte allowed.
+ * low bits first, bit 7 set while more bytes follow; on the last byte allowed (the second of a type, the fourth of a
+ * size) it is ignored ([MS-XLSB] 2.1.4). Padded (overlong) encodings are valid. Returns undefined when the header does
+ * not end within `buf`.
  */
-function header(buf: Uint8Array, at: number, part: string): { type: number; size: number; start: number } | undefined {
+function header(buf: Uint8Array, at: number): { type: number; size: number; start: number } | undefined {
   let i = at
   if (i >= buf.length) return undefined
   let b = buf[i++] as number
@@ -381,16 +405,14 @@ function header(buf: Uint8Array, at: number, part: string): { type: number; size
   if (b & 0x80) {
     if (i >= buf.length) return undefined
     b = buf[i++] as number
-    if (b & 0x80) throw corrupt('A BIFF12 record type is longer than 2 bytes', part)
-    type |= b << 7
+    type |= (b & 0x7f) << 7
   }
   let size = 0
   for (let n = 0; ; n++) {
     if (i >= buf.length) return undefined
     b = buf[i++] as number
     size |= (b & 0x7f) << (7 * n) // n ≤ 3: below 2^28, never negative
-    if (!(b & 0x80)) return { type, size, start: i }
-    if (n === 3) throw corrupt('A BIFF12 record size is longer than 4 bytes', part)
+    if (!(b & 0x80) || n === 3) return { type, size, start: i }
   }
 }
 

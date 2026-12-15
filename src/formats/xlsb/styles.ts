@@ -22,9 +22,10 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  * A BrtFmt inside an AC block of the Fmts block ([MS-XLSB] 2.1.7.50: a format may be written as two ACFMT, each
  * BrtACBegin BrtFmt BrtACEnd) is read as one outside it; of the codes of one id the last counts.
  *
- * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: a code written for the id decides, a built-in id too, of
- * two codes for one id the last counts, and an `xf` past the CellXFs is General. As in StylesReader, a custom format
- * is classified as it is read and its code is not kept, and each XF's format is found once the part is read.
+ * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: a code written for the id decides, a
+ * built-in id too, of two codes for one id the last counts, and an `xf` past the CellXFs is General. As in
+ * StylesReader, a custom format is classified as it is read and its code is not kept, and each XF's format is found
+ * once the part is read.
  *
  * Each cell XF (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to
  * maxHeldBytes before it is stored: LIMIT_EXCEEDED past it. When the part fails with any other error, what it charged

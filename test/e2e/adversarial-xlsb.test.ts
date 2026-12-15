@@ -35,21 +35,11 @@ const corrupt = (message: string, part = 'xl/workbook.bin') => ({
 })
 const SKIPPED = 'The part could not be read and was skipped: '
 
-it('a record type longer than 2 bytes', async () =>
-  expect(await extract(wbWith(raw(0x80, 0x80, 0x01, 0x00)))).toMatchObject(
-    corrupt('A BIFF12 record type is longer than 2 bytes'),
-  ))
-
-it('a record size longer than 4 bytes, in the workbook and in a sheet', async () => {
-  expect(await extract(wbWith(raw(0x01, 0x80, 0x80, 0x80, 0x80, 0x01)))).toMatchObject(
-    corrupt('A BIFF12 record size is longer than 4 bytes'),
-  )
-  const r = asSuccess(await extract(sheetWith(raw(0x01, 0x80, 0x80, 0x80, 0x80, 0x01))))
-  expect(r).toMatchObject({
-    status: 'partial',
-    text: 'S2\n\nb',
-    warnings: [{ code: 'PART_SKIPPED', part: 'xl/worksheets/sheet1.bin' }],
-  })
+it('a header whose last byte allowed has its high bit set is read, in the workbook and in a sheet ([MS-XLSB] 2.1.4)', async () => {
+  const odd = raw(0xb4, 0x90, 0x83, 0x80, 0x80, 0x80, 1, 2, 3)
+  expect((await extract(wbWith(odd))).status).toBe('empty')
+  const r = asSuccess(await extract(sheetWith(rowHdr(0), cellSt(0, 'a'), odd, cellSt(1, 'b'))))
+  expect([r.status, r.warnings, firstTable(r).rows]).toEqual(['ok', [], [['a', 'b']]])
 })
 
 it('a record that runs past the end of the part', async () =>

@@ -486,6 +486,34 @@ it('ignores the records Excel writes between cells and the ColInfos/MergeCells w
   expect([r.status, r.warnings, t(r).rows, t(r).columnNumbers]).toEqual(['ok', [], [[1, 'b']], [1, 2]])
 })
 
+it('the records of an FRT block are not cells: neither a cell nor a row header in it counts (XLSB-10)', async () => {
+  const r = asSuccess(
+    await readXlsbFile(
+      one(
+        concat(
+          rec(129),
+          rec(145),
+          rowHdr(0),
+          cellSt(0, 'A1'),
+          rec(35, new Uint8Array(8)),
+          cellSt(1, 'FRT içinde'),
+          rowHdr(5),
+          rec(36),
+          cellSt(3, 'D1'),
+          rec(146),
+          rec(130),
+        ),
+      ),
+    ),
+  )
+  expect([r.status, t(r).rows, t(r).rowNumbers, t(r).columnNumbers]).toEqual([
+    'ok',
+    [['A1', null, null, 'D1']],
+    [1],
+    [1, 2, 3, 4],
+  ])
+})
+
 it('formatted but empty ranges add no cells and do not count against maxCells', async () => {
   const blankRows = Array.from({ length: 4999 }, (_, k) =>
     concat(rowHdr(k + 1), ...Array.from({ length: 10 }, () => rec(12, brt.u32(1)))),

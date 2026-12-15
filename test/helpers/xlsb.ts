@@ -11,7 +11,8 @@ import { zip } from './zip.ts'
 
 // XLSB workbooks for tests. The record numbers and layouts are written here from [MS-XLSB], never imported from src,
 // so that the helper is an oracle independent of the reader. Plan 3's XLSX helper writes the same workbook as XLSX
-// (asXlsx), so that both readers can be held to one result: readXlsbFile, expectSame and expectParity read them.
+// (asXlsx), so that both readers can be held to one result: readXlsbFile, expectSame and expectParity read them. The
+// short cell records 12–18 are not in [MS-XLSB]: they are written as other tools write them.
 
 export const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 const REL_MS = 'http://schemas.microsoft.com/office/2006/relationships/'
@@ -19,7 +20,7 @@ const REL_CORE = 'http://schemas.openxmlformats.org/package/2006/relationships/m
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 const NS_X = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 
-/** The record types the helper writes ([MS-XLSB] 2.3.2). */
+/** The record types the helper writes ([MS-XLSB] 2.3.2); the short cell records of CELLS (12–18) are not in [MS-XLSB]. */
 const T = {
   rowHdr: 0,
   sstItem: 19,
@@ -136,7 +137,7 @@ export interface XCell {
   readonly richValue?: boolean
 }
 /** short: every cell whose column follows the previous one in the row and whose type has a short form
- *  (blank, rk, error, bool, real, st, isst) is written as a short record (12–18). */
+ *  (blank, rk, error, bool, real, st, isst) is written as a short record (12–18; 12–18 are not in [MS-XLSB]). */
 export interface XRow {
   /** 1-based row. */
   readonly r: number
@@ -603,7 +604,7 @@ export function expectParity(spec: XlsbSpec, opts?: ExtractOptions): Promise<voi
 
 /**
  * The layout of the records of a sheet or any other part: the offset of each header, and the [start, end) of each
- * payload. Throws for a header longer than [MS-XLSB] allows and for a record the bytes end inside.
+ * payload. Throws for a record the bytes end inside.
  */
 export function recordLayout(bin: Uint8Array): { headers: number[]; payloads: Array<[number, number]> } {
   const headers: number[] = []
@@ -616,13 +617,13 @@ export function recordLayout(bin: Uint8Array): { headers: number[]; payloads: Ar
   while (at < bin.length) {
     headers.push(at)
     const type = byte()
-    if (type & 0x80 && byte() & 0x80) throw new Error(`A record type is longer than 2 bytes at ${at - 1}`)
+    // The high bit of the last byte allowed (the second of a type, the fourth of a size) is ignored ([MS-XLSB] 2.1.4).
+    if (type & 0x80) byte()
     let size = 0
     for (let n = 0; ; n++) {
       const b = byte()
       size |= (b & 0x7f) << (7 * n)
-      if (!(b & 0x80)) break
-      if (n === 3) throw new Error(`A record size is longer than 4 bytes at ${at - 1}`)
+      if (!(b & 0x80) || n === 3) break
     }
     if (at + size > bin.length) throw new Error(`A record runs past the end at ${at}`)
     payloads.push([at, at + size])

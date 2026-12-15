@@ -200,8 +200,6 @@ describe('readRecords', () => {
   })
 
   it.each([
-    [[0x80, 0x80, 0x01, 0x00], 'A BIFF12 record type is longer than 2 bytes'],
-    [[0x01, 0x80, 0x80, 0x80, 0x80, 0x01], 'A BIFF12 record size is longer than 4 bytes'],
     [[0x01, 100, 1, 2, 3], 'A BIFF12 record runs past the end of the part'],
     [[0x01], 'A BIFF12 record runs past the end of the part'],
     [[0x26, 0x00], 'A BIFF12 AC block end has no matching begin'],
@@ -210,21 +208,50 @@ describe('readRecords', () => {
     await expect(walk([Uint8Array.from(b)])).rejects.toMatchObject({ code: 'CORRUPT', message, part: 'p.bin' })
   })
 
-  it('rejects the same malformed headers when they are split across chunks', async () => {
-    await expect(walk(split(Uint8Array.of(0x80, 0x80, 0x01, 0x00), 1))).rejects.toMatchObject({
-      code: 'CORRUPT',
-      message: 'A BIFF12 record type is longer than 2 bytes',
-      part: 'p.bin',
-    })
-    await expect(walk(split(Uint8Array.of(0x01, 0x80, 0x80, 0x80, 0x80, 0x01), 1))).rejects.toMatchObject({
-      code: 'CORRUPT',
-      message: 'A BIFF12 record size is longer than 4 bytes',
-      part: 'p.bin',
-    })
+  it('rejects a record the part ends inside when its header is split across chunks', async () => {
     await expect(walk([r(1), Uint8Array.of(0x81), Uint8Array.of(0x01, 0x83)])).rejects.toMatchObject({
       code: 'CORRUPT',
       message: 'A BIFF12 record runs past the end of the part',
       part: 'p.bin',
+    })
+  })
+
+  it('ignores the high bit of the last header byte allowed: the second of a type, the fourth of a size ([MS-XLSB] 2.1.4)', async () => {
+    // Type B4 90 → 52 | (16 << 7) = 2100; size 83 80 80 80 → 3.
+    const record = Uint8Array.of(0xb4, 0x90, 0x83, 0x80, 0x80, 0x80, 1, 2, 3)
+    for (const n of [1, 2, 9])
+      expect(await walk(split(concat(record, r(1)), n))).toEqual([
+        [2100, 3],
+        [1, 0],
+      ])
+    expect(await walk([Uint8Array.of(0x80, 0x80, 0x01, 0x00)])).toEqual([[0, 1]])
+  })
+
+  it('gives nobody the records inside FRT blocks; one left open fails the part (XLSB-10)', async () => {
+    const frt = concat(r(1), r(35, new Uint8Array(8)), r(6, wide('x')), r(35), r(0), r(36), r(36), r(2), r(36), r(3))
+    const out: string[] = []
+    await readRecords(
+      fromArray(split(frt, 3)),
+      'p.bin',
+      ctx(),
+      (t) => out.push(`out ${t}`) > 0,
+      (t) => out.push(`ac ${t}`) > 0,
+    )
+    expect(out).toEqual(['out 1', 'out 2', 'out 3'])
+    // Inside an AC block too, and an AC block inside an FRT block.
+    expect(await walk([concat(r(37), r(35), r(44), r(36), r(38), r(35), r(37), r(44), r(38), r(36), r(4))])).toEqual([
+      [4, 0],
+    ])
+    await expect(walk([concat(r(1), r(35), r(6, wide('x')))])).rejects.toMatchObject({
+      code: 'CORRUPT',
+      message: 'The part ends inside a BIFF12 FRT block',
+      part: 'p.bin',
+    })
+    const nested = concat(repeat(r(35), 600), repeat(r(36), 600))
+    await expect(walk([nested])).rejects.toMatchObject({
+      code: 'LIMIT_EXCEEDED',
+      message: 'BIFF12 FRT blocks are nested deeper than maxXmlDepth (512)',
+      limit: 'maxXmlDepth',
     })
   })
 
