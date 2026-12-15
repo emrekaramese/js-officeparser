@@ -104,6 +104,71 @@ it('caps path elements at 200 chars', () => {
   expect(b.finish({}).blocks[0]?.path[0]).toHaveLength(200)
 })
 const p = (text: string) => ({ kind: 'paragraph' as const, text, path: [], source: src })
+it('CONTENT_SKIPPED is one warning per (part, kind) with a summed count, and makes the result partial', () => {
+  const b = builder()
+  b.add(p('x'))
+  b.warnSkipped('xl/worksheets/sheet1.xml', 'cell-order', 2)
+  b.warnSkipped('xl/worksheets/SHEET1.xml', 'cell-order')
+  b.warnSkipped('xl/worksheets/sheet1.xml', 'shared-string', 4)
+  b.warnSkipped(undefined, 'field', 7)
+  const r = b.finish({})
+  expect(r.status).toBe('partial')
+  expect(r.warnings).toEqual([
+    {
+      code: 'CONTENT_SKIPPED',
+      message: 'Cells that are out of row or column order are left out',
+      part: 'xl/worksheets/sheet1.xml',
+      kind: 'cell-order',
+      count: 3,
+    },
+    {
+      code: 'CONTENT_SKIPPED',
+      message: 'Cells that name a shared string the workbook does not have are left empty',
+      part: 'xl/worksheets/sheet1.xml',
+      kind: 'shared-string',
+      count: 4,
+    },
+    { code: 'CONTENT_SKIPPED', message: 'A field that never ends hides the text after it', kind: 'field', count: 7 },
+  ])
+  expect('part' in (r.warnings[2] as object)).toBe(false)
+})
+it('UNSUPPORTED_ENCODING is one warning per part, the first, and makes the result partial', () => {
+  const b = builder()
+  b.add(p('x'))
+  b.warnEncoding('word/document.xml', undefined, 3)
+  b.warnEncoding('WORD/document.xml', undefined, 9)
+  b.warnEncoding('word/header1.xml', 'x-mac-turkish', 0)
+  const r = b.finish({})
+  expect(r.status).toBe('partial')
+  expect(r.warnings).toEqual([
+    {
+      code: 'UNSUPPORTED_ENCODING',
+      message: 'The part holds bytes that are not valid in its encoding; each was replaced with U+FFFD',
+      part: 'word/document.xml',
+      count: 3,
+    },
+    {
+      code: 'UNSUPPORTED_ENCODING',
+      message: 'The part declares the encoding "x-mac-turkish", which this runtime cannot decode; it was read as UTF-8',
+      part: 'word/header1.xml',
+      count: 0,
+    },
+  ])
+})
+it('rollback keeps CONTENT_SKIPPED and UNSUPPORTED_ENCODING warnings and the partial status', () => {
+  const b = builder()
+  const m = b.mark()
+  b.add(p('x'))
+  b.warnSkipped('word/document.xml', 'field', 5)
+  b.warnEncoding('word/document.xml', undefined, 1)
+  b.rollback(m)
+  const r = b.finish({})
+  expect([r.status, r.blocks, r.warnings.map((w) => w.code)]).toEqual([
+    'partial',
+    [],
+    ['CONTENT_SKIPPED', 'UNSUPPORTED_ENCODING'],
+  ])
+})
 it('mark/rollback restores blocks, budget and hidden counts; setPathSince patches non-headings', () => {
   const b = builder({ limits: { maxBlocks: 3 } })
   b.add(p('a'))

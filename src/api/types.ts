@@ -148,7 +148,8 @@ interface ResultBase {
 
 export interface ExtractSuccess extends ResultBase {
   /**
-   * partial: a PART_SKIPPED or OUTPUT_TRUNCATED warning exists (partial wins even when the text is empty).
+   * partial: content is missing: a PART_SKIPPED, OUTPUT_TRUNCATED, CONTENT_SKIPPED or UNSUPPORTED_ENCODING warning
+   * exists (partial wins even when the text is empty).
    * empty: nothing was lost, but there is no text.
    */
   status: 'ok' | 'partial' | 'empty'
@@ -320,7 +321,14 @@ export interface Metadata {
 
 export interface Warning {
   /** May grow in minor releases. */
-  code: 'PART_SKIPPED' | 'UNSUPPORTED_CONTENT' | 'OUTPUT_TRUNCATED' | 'FORMULA_RESULT_MISSING' | 'CONVERSION_SKIPPED'
+  code:
+    | 'PART_SKIPPED'
+    | 'UNSUPPORTED_CONTENT'
+    | 'OUTPUT_TRUNCATED'
+    | 'FORMULA_RESULT_MISSING'
+    | 'CONVERSION_SKIPPED'
+    | 'CONTENT_SKIPPED'
+    | 'UNSUPPORTED_ENCODING'
   /** English, for humans. */
   message: string
   /**
@@ -330,8 +338,8 @@ export interface Warning {
    * `word/afchunk.docx!/word/diagrams/data1.xml`; the other warnings of an embedded document name the embedded part.
    */
   part?: string
-  /** UNSUPPORTED_CONTENT only. */
-  kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue'
+  /** UNSUPPORTED_CONTENT and CONTENT_SKIPPED only; the README lists the kinds of each. May grow in minor releases. */
+  kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue' | 'field' | 'cell-order' | 'shared-string'
   /** OUTPUT_TRUNCATED only. */
   limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells' | 'maxRows'
   count?: number
@@ -384,6 +392,8 @@ export type InflateRaw = (
 export type HiddenKind = 'slides' | 'sheets' | 'rows' | 'columns' | 'shapes' | 'paragraphs'
 
 export type WarningKind = 'chart' | 'ole' | 'altchunk' | 'richvalue'
+
+export type SkippedKind = 'field' | 'cell-order' | 'shared-string'
 
 export interface ResolvedOptions {
   signal: AbortSignal | undefined

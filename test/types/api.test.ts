@@ -6,6 +6,7 @@ import type {
   HiddenSummary,
   InflateRaw,
   OfficeFormat,
+  SkippedKind,
   Warning,
   WarningKind,
 } from '../../src/api/types.ts'
@@ -35,7 +36,7 @@ it('narrows on status', () => {
 
 it('keeps the internal helper types in step with the public ones', () => {
   expectTypeOf<InflateRaw>().toEqualTypeOf<NonNullable<ExtractOptions['inflateRaw']>>()
-  expectTypeOf<WarningKind>().toEqualTypeOf<NonNullable<Warning['kind']>>()
+  expectTypeOf<WarningKind | SkippedKind>().toEqualTypeOf<NonNullable<Warning['kind']>>()
   expectTypeOf<HiddenKind>().toEqualTypeOf<Exclude<keyof HiddenSummary, 'found' | 'included' | 'complete'>>()
   expectTypeOf<Parameters<Converter>[0]['native']>().toEqualTypeOf<boolean | undefined>()
 })

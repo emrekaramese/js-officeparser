@@ -14,6 +14,7 @@ import type {
   OfficeFormat,
   ParagraphBlock,
   ResolvedOptions,
+  SkippedKind,
   Source,
   TableBlock,
   Warning,
@@ -122,6 +123,12 @@ const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
   richvalue: 'Rich-value cells are not extracted',
 }
 
+const SKIPPED: Readonly<Record<SkippedKind, string>> = {
+  field: 'A field that never ends hides the text after it',
+  'cell-order': 'Cells that are out of row or column order are left out',
+  'shared-string': 'Cells that name a shared string the workbook does not have are left empty',
+}
+
 /** Length of the '\n\n' that joins two blocks in `text`. */
 const SEPARATOR = 2
 
@@ -212,7 +219,7 @@ export class ResultBuilder implements BlockSink {
   #truncated: Warning | undefined = undefined
   /** The cells and rows each table entry was charged (see fill's eviction). */
   readonly #shares = new WeakMap<Block, TableShare>()
-  /** Whether a PART_SKIPPED or OUTPUT_TRUNCATED warning exists. */
+  /** Whether a warning that makes the result partial exists. */
   #lost = false
   readonly #warnings: Warning[] = []
   /** The keys of the parts skipped (see skipPart): a name up to MAX_PART characters, past it its length and hash. */
@@ -225,6 +232,10 @@ export class ResultBuilder implements BlockSink {
   readonly #unsupported = new Map<string, Warning>()
   /** The FORMULA_RESULT_MISSING warning of each part, by partKey. */
   readonly #formulaMissing = new Map<string, Warning>()
+  /** The CONTENT_SKIPPED warning of each (kind, part), by the kind and the partKey. */
+  readonly #contentSkipped = new Map<string, Warning>()
+  /** The parts that have an UNSUPPORTED_ENCODING warning, by partKey. */
+  readonly #encoded = new Set<string>()
 
   constructor(format: OfficeFormat, opts: ResolvedOptions) {
     this.#format = format
@@ -428,6 +439,50 @@ export class ResultBuilder implements BlockSink {
     const warning: Warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part, kind, count }
     this.#unsupported.set(key, warning)
     this.#warnings.push(warning)
+  }
+
+  /**
+   * One CONTENT_SKIPPED warning per (part, kind): content the reader met and left out (see SkippedKind); `count`
+   * (default 1) is summed. Without a part the warning has none. The result becomes partial.
+   */
+  warnSkipped(part: string | undefined, kind: SkippedKind, count = 1): void {
+    this.#open()
+    this.#lost = true
+    // The kind comes first: it never holds '\n', so the key is unambiguous whatever the part name holds.
+    const key = `${kind}\n${partKey(part ?? '')}`
+    const known = this.#contentSkipped.get(key)
+    if (known !== undefined) {
+      known.count = (known.count ?? 0) + count
+      return
+    }
+    const warning: Warning = { code: 'CONTENT_SKIPPED', message: SKIPPED[kind] }
+    if (part !== undefined) warning.part = clip(part, MAX_PART)
+    warning.kind = kind
+    warning.count = count
+    this.#contentSkipped.set(key, warning)
+    this.#warnings.push(warning)
+  }
+
+  /**
+   * One UNSUPPORTED_ENCODING warning per part, the first: the part declares an `encoding` this runtime cannot decode,
+   * or (`encoding` undefined) holds bytes that are not valid in its encoding. `count` is the number of U+FFFD the
+   * decoder wrote in it (0 included). The result becomes partial.
+   */
+  warnEncoding(part: string, encoding: string | undefined, count: number): void {
+    this.#open()
+    this.#lost = true
+    const key = partKey(part)
+    if (this.#encoded.has(key)) return
+    this.#encoded.add(key)
+    this.#warnings.push({
+      code: 'UNSUPPORTED_ENCODING',
+      message:
+        encoding === undefined
+          ? 'The part holds bytes that are not valid in its encoding; each was replaced with U+FFFD'
+          : `The part declares the encoding "${clip(encoding)}", which this runtime cannot decode; it was read as UTF-8`,
+      part: clip(part, MAX_PART),
+      count,
+    })
   }
 
   /**

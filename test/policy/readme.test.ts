@@ -166,7 +166,7 @@ describe('README and types: XLSX in 2.2.0', () => {
     )
     const example = '`word/afchunk.docx!/word/diagrams/data1.xml`'
     expect(flat(section('Result shape'))).toContain(example)
-    expect(flat(jsdoc('part?: string\n  /** UNSUPPORTED_CONTENT only. */'))).toContain(example)
+    expect(flat(jsdoc('part?: string\n  /** UNSUPPORTED_CONTENT and CONTENT_SKIPPED only'))).toContain(example)
   })
 
   it('gives the blocks of an XLSX file, the fields of its tables and sources, and the per-sheet recipe', () => {
