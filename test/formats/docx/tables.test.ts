@@ -38,6 +38,41 @@ it('opens gridSpan and vMerge: the value top-left, null elsewhere; covered conte
     [null, 'f', null],
   ])
 })
+it('a vMerge continuation with no merge above it is read as a cell of its own (DOCX-22)', async () => {
+  const restart = '<w:vMerge w:val="restart"/>'
+  const rows =
+    w.tr(tc('YETİM-1', '<w:vMerge/>') + tc('B1')) +
+    w.tr(tc('YETİM-2', '<w:vMerge w:val="continue"/>') + tc('B2')) +
+    w.tr(tc('üst', restart) + tc('B3')) +
+    w.tr(tc('örtülü', '<w:vMerge/>') + tc('B4')) +
+    w.tr(tc('yeni') + tc('B5')) +
+    w.tr(tc('YETİM-3', '<w:vMerge/>') + tc('B6'))
+  const r = await read({ body: w.tbl(rows, 2) })
+  expect(r.blocks[0]?.kind === 'table' && r.blocks[0].rows).toEqual([
+    ['YETİM-1', 'B1'],
+    ['YETİM-2', 'B2'],
+    ['üst', 'B3'],
+    [null, 'B4'],
+    ['yeni', 'B5'],
+    ['YETİM-3', 'B6'],
+  ])
+  expect(r.text).not.toContain('örtülü')
+})
+it('a merge is followed by its grid position: gridBefore and spans count, a deleted row does not end it', async () => {
+  const restart = '<w:vMerge w:val="restart"/>'
+  const rows =
+    w.tr(tc('a') + tc('üst', restart) + tc('c')) +
+    w.tr(tc('sol', span(1)) + tc('eski', '<w:vMerge/>'), '<w:gridBefore w:val="0"/>') +
+    w.tr(tc('silinen') + tc('x') + tc('y'), '<w:del w:id="1" w:author="a"/>') +
+    w.tr(tc('eski', '<w:vMerge/>') + tc('d'), '<w:gridBefore w:val="1"/>') +
+    w.tr(tc('kaymış', '<w:vMerge/>') + tc('e') + tc('f'))
+  expect(await table(w.tbl(rows, 3))).toEqual([
+    ['a', 'üst', 'c'],
+    ['sol', null, null],
+    [null, null, 'd'],
+    ['kaymış', 'e', 'f'],
+  ])
+})
 it('counts gridBefore, gridAfter and the legacy hMerge in the grid (DOCX-06, D8)', async () => {
   const rows =
     w.tr(tc('x') + tc('y'), '<w:gridBefore w:val="1"/>') +
@@ -194,7 +229,7 @@ describe('choices the rules leave open', () => {
       ['a', 'b'],
       ['c', 'd'],
       ['e', null],
-      ['f', null],
+      ['f', ''],
       ['', null],
     ])
   })
@@ -230,7 +265,7 @@ describe('choices the rules leave open', () => {
       w.tr(tc('a') + tc('b') + tc('c')) +
       `<w:tr>${markers}<w:trPr><w:del w:id="9" w:author="a"/></w:trPr>${tc('silinen') + tc('x') + tc('y')}</w:tr>` +
       `<w:tr>${markers}<w:trPr><w:gridBefore w:val="1"/></w:trPr>${tc('d') + tc('e')}</w:tr>` +
-      w.tr(w.tc(`${markers}<w:tcPr>${span(2)}</w:tcPr>${w.para('f')}`) + tc('g')) +
+      w.tr(w.tc(`${markers}<w:tcPr>${span(2)}<w:vMerge w:val="restart"/></w:tcPr>${w.para('f')}`) + tc('g')) +
       w.tr(w.tc(`${markers}<w:tcPr><w:vMerge/></w:tcPr>${w.para('kaplı')}`) + tc('h') + tc('i'))
     const r = await read({ body: w.tbl(rows, 3) })
     expect(r.blocks[0]?.kind === 'table' && r.blocks[0].rows).toEqual([
@@ -250,7 +285,7 @@ describe('choices the rules leave open', () => {
   })
   it('the state of a row or cell checkbox is the text of the first cell read in it; none, none written', async () => {
     const rows =
-      sdt(box('1'), w.tr(tc('☐') + tc('metin'))) +
+      sdt(box('1'), w.tr(tc('☐', '<w:vMerge w:val="restart"/>') + tc('metin'))) +
       w.tr(sdt(box('0'), tc('eski', '<w:vMerge/>') + tc('☒'))) +
       w.tr(tc('a') + sdt(box('1'), '') + tc('b')) +
       sdt(box('1'), w.tr(tc('silinen'), '<w:del w:id="1" w:author="a"/>') + w.tr(tc('☐') + tc('ikinci')))
@@ -285,7 +320,7 @@ describe('choices the rules leave open', () => {
   it('text that is not read is not counted as hidden: a covered cell, a deleted row, a placeholder cell', async () => {
     const hidden = (text: string) => w.p(w.r(text, '<w:vanish/>'))
     const rows =
-      w.tr(tc('a') + tc('b')) +
+      w.tr(tc('a', '<w:vMerge w:val="restart"/>') + tc('b')) +
       w.tr(w.tc(hidden('kaplı'), '<w:vMerge/>') + tc('c')) +
       w.tr(w.tc(hidden('silinen')) + tc('d'), '<w:del w:id="1" w:author="a"/>') +
       w.tr(tc('e') + sdt('<w:showingPlcHdr/>', w.tc(hidden('yer tutucu'))))

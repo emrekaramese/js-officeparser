@@ -217,6 +217,11 @@ interface OpenTable {
   begun: boolean
   /** Its open `w:tr`; undefined when none. */
   row: OpenRow | undefined
+  /**
+   * The grid positions (from 0, below MERGE_COLUMNS) where a cell of the row read last opens or continues a vertical
+   * merge (DOCX-22): OpenRow.merges of that row.
+   */
+  merges: ReadonlySet<number>
 }
 
 /** An open `w:tr` of a table: its depth, what its own `w:trPr` gives so far, and its open cell. */
@@ -230,7 +235,23 @@ interface OpenRow {
   deleted: boolean
   /** Its open `w:tc`; undefined when none. */
   cell: OpenCell | undefined
+  /** The grid position (from 0) of its next cell: after its `w:gridBefore`, then past each cell decided. */
+  at: number
+  /**
+   * The positions below MERGE_COLUMNS where its cells open or continue a vertical merge (see StoryReader.#beginCell);
+   * undefined while there is none, so a row without one holds no set.
+   */
+  merges: Set<number> | undefined
 }
+
+/**
+ * The grid positions whose vertical merges are followed (DOCX-22), as many as TableGrid's widest span in a table of
+ * unknown width: a `w:vMerge` continuation at a position from this one on is covered, as it was before.
+ */
+const MERGE_COLUMNS = 1024
+
+/** No vertical merge: the merges of a table before its first row read (OpenTable.merges). */
+const NO_MERGES: ReadonlySet<number> = new Set()
 
 /** An open `w:tc` of a row: its depth, and what its own `w:tcPr` gives so far. */
 interface OpenCell {
@@ -466,8 +487,10 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   cells, sink.skipCells over its `w:gridAfter`, sink.endRow. A `w:tc` of a row read is not read either, and takes
  *   no position, when its own `w:tcPr` has a `w:cellDel` (a tracked-deleted cell; spec §8.3 reads the accepted view);
  *   else it is a cell over its `w:gridSpan` positions: covered (sink.coveredCell; its content is not read) when its
- *   first `w:vMerge` or its first `w:hMerge` has no `w:val` or `continue`, as written; else sink.beginCell, its
- *   content where blocks go, sink.endCell. A row and a cell are decided at their first content element (an element
+ *   first `w:hMerge` has no `w:val` or `continue`, as written, or its first `w:vMerge` has and the row read above has
+ *   a vertical merge at the cell's grid position (opened by a `w:vMerge` of another value, or continued); a
+ *   `w:vMerge` continuation without one is a cell of its own (DOCX-22). Else sink.beginCell, its content where
+ *   blocks go, sink.endCell. A row and a cell are decided at their first content element (an element
  *   that is neither a property container nor a zero-width marker, see MARKERS), else at their end: only their own
  *   properties before it count, of each the first with a value (gridCount: not a finite integer is 1 for a span, 0 for
  *   a skip; a skip below 1 is not written). Between a table and its rows, and a row and its cells, `w:sdt`,
@@ -788,7 +811,7 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (local === 'tbl') {
-      this.#tables.push({ depth, columns: 0, grid: false, begun: false, row: undefined })
+      this.#tables.push({ depth, columns: 0, grid: false, begun: false, row: undefined, merges: NO_MERGES })
       return
     }
     if (local === 'p') {
@@ -1025,7 +1048,16 @@ export class StoryReader implements XmlHandler {
   #tableContent(local: string, depth: number, context: 'table' | 'row'): void {
     const table = this.#tables.at(-1) as OpenTable
     if (local === 'tr' && context === 'table')
-      table.row = { depth, phase: 'open', before: undefined, after: undefined, deleted: false, cell: undefined }
+      table.row = {
+        depth,
+        phase: 'open',
+        before: undefined,
+        after: undefined,
+        deleted: false,
+        cell: undefined,
+        at: 0,
+        merges: undefined,
+      }
     else if (local === 'tc' && context === 'row')
       (table.row as OpenRow).cell = {
         depth,
@@ -1057,11 +1089,14 @@ export class StoryReader implements XmlHandler {
     this.#sink.beginRow()
     const before = gridCount(row.before, 0)
     if (before >= 1) this.#sink.skipCells(before)
+    row.at = before >= 1 ? before : 0
   }
 
   /**
-   * Decides the open `cell`: deleted (`w:cellDel`: skipped with no event, as a deleted row), covered (its content is
-   * skipped) or read. A cell read is the first one of the content of a `row` checkbox whose text is not read when that
+   * Decides the open `cell`: deleted (`w:cellDel`: skipped with no event, as a deleted row, and taking no position),
+   * covered (its content is skipped) or read. A `w:vMerge` continuation covers only where the row read above opens or
+   * continues a vertical merge at the cell's grid position (DOCX-22); at a position from MERGE_COLUMNS on it covers as
+   * before. A cell read is the first one of the content of a `row` checkbox whose text is not read when that
    * checkbox's state has not been given to a cell yet: it gets it.
    */
   #beginCell(cell: OpenCell): void {
@@ -1069,8 +1104,19 @@ export class StoryReader implements XmlHandler {
       cell.phase = 'skipped'
       return
     }
+    const table = this.#tables.at(-1) as OpenTable
+    const row = table.row as OpenRow
     const span = gridCount(cell.span, 1)
-    if (cell.vMerge === true || cell.hMerge === true) {
+    const at = row.at
+    row.at += Math.max(span, 1)
+    const tracked = at < MERGE_COLUMNS
+    // A continuation covers only where the row above has a merge at this position (DOCX-22).
+    const vCovered = cell.vMerge === true && (!tracked || table.merges.has(at))
+    if (tracked && cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
+      row.merges ??= new Set()
+      row.merges.add(at)
+    }
+    if (vCovered || cell.hMerge === true) {
       cell.phase = 'skipped'
       this.#sink.coveredCell(span)
       return
@@ -1103,6 +1149,8 @@ export class StoryReader implements XmlHandler {
     if (row.phase === 'open') this.#beginRow(table, row)
     table.row = undefined
     if (row.phase !== 'read') return
+    // Only a row read gives the next one its merges: a deleted row (returned above) leaves those above it.
+    table.merges = row.merges ?? NO_MERGES
     const after = gridCount(row.after, 0)
     if (after >= 1) this.#sink.skipCells(after)
     this.#sink.endRow()

@@ -126,6 +126,8 @@
   codes) now leaves U+FFFD in the text instead of nothing.
 - DOCX: text typed in a symbol font (a run whose own font is Symbol, Wingdings or Webdings) is written as the
   symbols it shows: `a` in Symbol is `α`, `J` in Wingdings is `☺`. It was written as the plain letters.
+- DOCX: a table cell marked as the continuation of a vertical merge (`w:vMerge`) with no merge above it is read as a
+  cell of its own. Its text was dropped without a warning.
 
 ## 2.4.1
 
