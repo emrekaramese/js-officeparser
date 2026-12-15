@@ -11,6 +11,8 @@ export interface ZipEntry {
   readonly flags: number
   readonly compressedSize: number
   readonly uncompressedSize: number
+  /** The CRC-32 of the uncompressed data, from the central directory. */
+  readonly crc32: number
   readonly localHeaderOffset: number
   /**
    * The entry's local header and data must end at or before this offset: the local header offset of the next entry
@@ -191,6 +193,7 @@ interface CentralRecord {
   readonly flags: number
   readonly compressedSize: number
   readonly uncompressedSize: number
+  readonly crc32: number
   readonly localHeaderOffset: number
 }
 
@@ -234,6 +237,8 @@ function parseCentralDirectory(bytes: Uint8Array, count: number): CentralRecord[
       flags: dir.getUint16(at + 8, true),
       compressedSize,
       uncompressedSize,
+      // The local header's CRC-32 is not read: with a data descriptor it is 0.
+      crc32: dir.getUint32(at + 16, true),
       localHeaderOffset,
     })
     at = next
@@ -281,6 +286,7 @@ function withDataLimits(records: readonly CentralRecord[], directoryOffset: numb
     flags: r.flags,
     compressedSize: r.compressedSize,
     uncompressedSize: r.uncompressedSize,
+    crc32: r.crc32,
     localHeaderOffset: r.localHeaderOffset,
     dataLimit: limits.get(r) as number,
   }))

@@ -26,6 +26,8 @@ export interface RawEntry {
   declaredSize?: number
   /** Local header offset written to the central directory instead of the real one. */
   cdOffset?: number
+  /** CRC-32 written to both headers instead of that of `data`. */
+  crc?: number
   /**
    * Writes the sizes (and, in the central directory, the local header offset) as 0xFFFFFFFF and the real values in
    * a ZIP64 extended information extra field (0x0001).
@@ -71,7 +73,7 @@ export function rawZip(entries: RawEntry[], opts: RawZipOptions = {}): Uint8Arra
       e.rawCompressed ??
       concat([method === 8 ? deflateSync(e.data) : e.data, e.trailingCompressed ?? new Uint8Array(0)])
     const size = e.declaredSize ?? e.data.length
-    const crc = crc32(e.data)
+    const crc = e.crc ?? crc32(e.data)
     const zip64 = e.zip64Extra === true
     const version = zip64 ? 45 : 20
     const sizeField = zip64 ? U32_MAX : size
@@ -188,7 +190,8 @@ const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   return c >>> 0
 })
 
-function crc32(data: Uint8Array): number {
+/** The CRC-32 of `data`, as ZIP headers hold it (for RawEntry.crc). */
+export function crc32(data: Uint8Array): number {
   let c = U32_MAX
   for (const byte of data) c = (CRC_TABLE[(c ^ byte) & 0xff] as number) ^ (c >>> 8)
   return (c ^ U32_MAX) >>> 0

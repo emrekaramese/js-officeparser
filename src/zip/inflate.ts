@@ -5,6 +5,7 @@ import type { Ctx } from '../core/context'
 import { later } from '../core/scheduler'
 import type { ByteSource } from '../io/source'
 import { decodeZipName, readAt, type ZipArchive, type ZipEntry } from './archive'
+import { crc32Update } from './crc32'
 
 const LOCAL_HEADER_SIG = 0x04034b50
 const LOCAL_HEADER_SIZE = 30
@@ -35,8 +36,9 @@ export const UNSUPPORTED_RUNTIME_MESSAGE: string =
  * Throws DocError CORRUPT with `part` and `format: 'zip'` (a structural problem: the whole document fails) when the
  * local header is malformed, disagrees with the central directory on the name or the compression method, or makes the
  * data run into the next entry. Data problems carry `part` and no `format` (a secondary part is skipped): ENCRYPTED
- * for an encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, or decompressed data
- * whose size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
+ * for an encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, decompressed data
+ * whose size differs from the declared size, or data that does not match its CRC-32 (checked when the entry is read to
+ * its end). An error thrown by the `inflateRaw` option is passed through unchanged.
  * A deflated entry read without `inflateRaw` in a runtime without DecompressionStream('deflate-raw') throws DocError
  * UNSUPPORTED_RUNTIME with `part`.
  *
@@ -69,6 +71,7 @@ export async function* inflateEntry(
   }
 
   let total = 0
+  let crc = 0xffffffff
   for await (const chunk of chunks) {
     total += chunk.length
     ctx.bytes.charge(part, total, chunk.length)
@@ -78,10 +81,14 @@ export async function* inflateEntry(
         `The decompressed data of part "${part}" exceeds its declared size (${entry.uncompressedSize} bytes)`,
         { part },
       )
+    crc = crc32Update(crc, chunk)
     await ctx.scheduler.tick()
     yield chunk
   }
   if (total !== entry.uncompressedSize) throw sizeMismatch(entry, total)
+  // A reader that stops early never gets here: only data read to its end is checked.
+  if ((crc ^ 0xffffffff) >>> 0 !== entry.crc32)
+    throw new DocError('CORRUPT', `The data of part "${part}" does not match its CRC-32`, { part })
 }
 
 /**

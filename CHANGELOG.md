@@ -155,6 +155,8 @@
   `maxOutputChars` with the characters of `text`, for all tables together. A DOCX or PPTX cell of 200,000 empty
   paragraphs gave a value of over 200,000 characters at a `maxOutputChars` of 100; such a table is now cut at a row
   (`OUTPUT_TRUNCATED` with `limit: 'maxOutputChars'`).
+- The CRC-32 of every part that is read is checked. A part whose data does not match it is corrupt: the main part
+  fails the document, any other part is skipped with a `PART_SKIPPED` warning. Such a file was read as sound before.
 
 ## 2.4.1
 

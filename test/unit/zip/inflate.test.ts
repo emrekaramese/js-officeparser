@@ -452,3 +452,26 @@ it('never leaves an unhandled rejection behind', async () => {
     process.off('unhandledRejection', onUnhandled)
   }
 })
+it('rejects a part whose data does not match its CRC-32, stored or deflated: a data error, not a structural one (CEK-17)', async () => {
+  for (const method of [0, 8]) {
+    const bad = rawZip([{ name: 'a.xml', data: new TextEncoder().encode('<a>metin</a>'), method, crc: 0xdeadbeef }])
+    const { z, ctx } = await open(bad)
+    const err = await readEntryBytes(z, entry(z, 'a.xml'), ctx).catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      code: 'CORRUPT',
+      message: 'The data of part "a.xml" does not match its CRC-32',
+      part: 'a.xml',
+    })
+    expect(err).not.toHaveProperty('format')
+  }
+  // Sound entries pass: an empty one, a large deflated one, and one read through inflateRaw.
+  const sound = rawZip([
+    { name: 'e', data: new Uint8Array(0) },
+    { name: 'b', data: new Uint8Array(200_000).fill(7), method: 8 },
+  ])
+  const { z, ctx } = await open(sound)
+  expect((await readEntryBytes(z, entry(z, 'e'), ctx)).length).toBe(0)
+  expect((await readEntryBytes(z, entry(z, 'b'), ctx)).length).toBe(200_000)
+  const hooked = await open(sound, { inflateRaw: (c: Uint8Array) => inflateSync(c) })
+  expect((await readEntryBytes(hooked.z, entry(hooked.z, 'b'), hooked.ctx)).length).toBe(200_000)
+})

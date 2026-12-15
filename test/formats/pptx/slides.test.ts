@@ -19,7 +19,7 @@ import {
   slideXml,
   smartArtDeck,
 } from '../../helpers/pptx.ts'
-import { type RawEntry, rawZip } from '../../helpers/raw-zip.ts'
+import { crc32, type RawEntry, rawZip } from '../../helpers/raw-zip.ts'
 import { extractWith, readDeck } from '../../helpers/read.ts'
 
 const read = readDeck // ExtractResult; narrowed with asSuccess before .hidden/.stats are read
@@ -662,7 +662,8 @@ describe('the slide list (p:sldIdLst)', () => {
         const data = typeof content === 'string' ? encoder.encode(content) : content
         if (name !== 'ppt/presentation.xml') return { name, data, method: 8 }
         const padded = encoder.encode(`${files[name] as string}${' '.repeat(10)}`)
-        return { name, data: padded, method: 8, declaredSize: data.length }
+        // The CRC-32 is that of what both hooks give: the declared size, without the spaces.
+        return { name, data: padded, method: 8, declaredSize: data.length, crc: crc32(data) }
       }),
     )
     // What is charged before the presentation, measured with a hook that cuts each part to its declared size.

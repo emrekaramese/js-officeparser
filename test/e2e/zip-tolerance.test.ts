@@ -37,3 +37,26 @@ it('fails as corrupt when a part that is read has two entries', async () => {
   })
   expect(await detectFormat(twice)).toBe('zip')
 })
+it('a part whose data does not match its CRC-32 is corrupt: the main part fails the document, a header is skipped (CEK-17)', async () => {
+  const body = `${w.para('gövde')}<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>`
+  const withBadCrc = (bad: string) =>
+    rawZip(
+      Object.entries(docxFiles({ body, headers: { rIdH: w.para('üst') } })).map(([name, data]) => ({
+        name,
+        data: typeof data === 'string' ? enc(data) : data,
+        method: 8,
+        ...(name === bad ? { crc: 1 } : {}),
+      })),
+    )
+  expect(asFailure(await extract(withBadCrc('word/document.xml'))).error).toMatchObject({
+    code: 'CORRUPT',
+    message: 'The data of part "word/document.xml" does not match its CRC-32',
+    part: 'word/document.xml',
+  })
+  const header = asSuccess(await extract(withBadCrc('word/header-rIdH.xml')))
+  expect([header.status, header.text, header.warnings.map((x) => [x.code, x.part])]).toEqual([
+    'partial',
+    'gövde',
+    [['PART_SKIPPED', 'word/header-rIdH.xml']],
+  ])
+})

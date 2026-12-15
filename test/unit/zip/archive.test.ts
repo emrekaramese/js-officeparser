@@ -34,6 +34,7 @@ it('describes each entry, with dataLimit at the next local header or the central
     flags: 0,
     compressedSize: 4,
     uncompressedSize: 4,
+    crc32: 0x01d11cd4, // that of '<a/>', from the central directory
     localHeaderOffset: 0,
     dataLimit: 39, // 30 + 5 + 4: where b's local header starts
   })
