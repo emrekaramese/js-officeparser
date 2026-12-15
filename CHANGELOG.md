@@ -17,6 +17,8 @@
   result.
 - `options.convertFirst`: calls the converter before the native reader, the order of 2.4.0.
 - The `CONVERSION_SKIPPED` warning: the converter was called and gave no file that could be read; its message says why.
+- `UNSUPPORTED_CONTENT` warnings of kind `'image'`: given when a file gives no text but holds pictures (a scanned
+  document), one per part with the number of pictures.
 
 ### Changed
 
@@ -72,6 +74,8 @@
   mode.
 - A result without text whose file holds content that is not extracted (an `UNSUPPORTED_CONTENT` warning, for
   example a document that is one HTML altChunk or one chart) has `status: 'partial'` instead of `'empty'`.
+- A DOCX, PPTX, XLSX or XLSB file whose only content is pictures has `status: 'partial'` and `UNSUPPORTED_CONTENT`
+  warnings of kind `'image'`, instead of an empty result without warnings.
 
 ## 2.4.1
 

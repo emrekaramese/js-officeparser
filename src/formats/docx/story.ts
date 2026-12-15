@@ -519,8 +519,10 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
  *   paragraph, or where text is not written, is skipped whole.
  * - Content that is not extracted (DOCX-37): an `a:graphicData` whose `uri` names a chart (unsupportedKind of its
  *   lastSegment) reports that kind (env.warn); a `w:object` that holds an `o:OLEObject`, a `w:objectEmbed` or a
- *   `w:objectLink` (at any depth) reports `ole`, once. Neither is reported where text is not written (see #writes),
- *   nor when it is hidden, as text there would be, while `env.includeHidden` is off; nor in a table outside its cells.
+ *   `w:objectLink` (at any depth) reports `ole`, once. Each `a:blip`, and each `v:imagedata` outside a `w:object` (the
+ *   preview of an OLE object), reports `image`: pictures are counted, and the warning is given only when the result has
+ *   no text (ResultBuilder). None is reported where text is not written (see #writes), nor when it is hidden, as text
+ *   there would be, while `env.includeHidden` is off; nor in a table outside its cells.
  * - Hidden text (DOCX-27…DOCX-31, spec §8.6): text is hidden when StyleSheet.runHidden says so for the innermost open
  *   `w:r` of its paragraph (the first `w:vanish`, `w:specVanish` and `w:rStyle` of its own `w:rPr`) and the
  *   paragraph's `w:pStyle`; text outside a run is decided as a run without properties. Whatever is in the content of a
@@ -1130,8 +1132,8 @@ export class StoryReader implements XmlHandler {
 
   /**
    * An element `name` at `depth` of a namespace other than `w`, in a paragraph or where blocks go (`context`): an
-   * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, or an OLE
-   * object of a `w:object`. Any other is read through.
+   * equation, an equation paragraph, a graphic that holds content that is not extracted, a SmartArt frame, an OLE
+   * object of a `w:object`, or a picture (an `a:blip`, a `v:imagedata` outside a `w:object`). Any other is read through.
    */
   #foreign(name: XmlName, attrs: XmlAttrs, depth: number, context: Context): void {
     const local = name.local
@@ -1150,6 +1152,11 @@ export class StoryReader implements XmlHandler {
       else if (kind !== undefined) this.#unsupported(kind, context)
     } else if (name.ns === NS.dgm && local === 'relIds') this.#smartArt(attrs.get('dm', NS.r), context)
     else if (name.ns === NS.o && local === 'OLEObject') this.#oleObject(context)
+    else if (
+      (name.ns === NS.a && local === 'blip') ||
+      (name.ns === NS.v && local === 'imagedata' && this.#objects.length === 0)
+    )
+      this.#unsupported('image', context)
   }
 
   /**

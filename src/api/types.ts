@@ -340,7 +340,7 @@ export interface Warning {
    */
   part?: string
   /** UNSUPPORTED_CONTENT and CONTENT_SKIPPED only; the README lists the kinds of each. May grow in minor releases. */
-  kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue' | 'field' | 'cell-order' | 'shared-string'
+  kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue' | 'image' | 'field' | 'cell-order' | 'shared-string'
   /** OUTPUT_TRUNCATED only. */
   limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells' | 'maxRows'
   count?: number
@@ -392,7 +392,7 @@ export type InflateRaw = (
 
 export type HiddenKind = 'slides' | 'sheets' | 'rows' | 'columns' | 'shapes' | 'paragraphs'
 
-export type WarningKind = 'chart' | 'ole' | 'altchunk' | 'richvalue'
+export type WarningKind = 'chart' | 'ole' | 'altchunk' | 'richvalue' | 'image'
 
 export type SkippedKind = 'field' | 'cell-order' | 'shared-string'
 

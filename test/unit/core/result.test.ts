@@ -976,3 +976,35 @@ describe('maxRows', () => {
     expect(b.addTable({ rows: rows(1000, 1), path: [], source: src })).toBe('added')
   })
 })
+
+it('image warnings are held and given only when the result has no block', () => {
+  const none = builder()
+  none.warnUnsupported('ppt/slides/slide1.xml', 'image', 2)
+  none.warnUnsupported('ppt/slides/slide1.xml', 'image')
+  none.warnUnsupported('ppt/slides/slide2.xml', 'image')
+  const r = none.finish({})
+  expect([r.status, r.warnings]).toEqual([
+    'partial',
+    [
+      {
+        code: 'UNSUPPORTED_CONTENT',
+        message: 'Images are not extracted',
+        part: 'ppt/slides/slide1.xml',
+        kind: 'image',
+        count: 3,
+      },
+      {
+        code: 'UNSUPPORTED_CONTENT',
+        message: 'Images are not extracted',
+        part: 'ppt/slides/slide2.xml',
+        kind: 'image',
+        count: 1,
+      },
+    ],
+  ])
+  const some = builder()
+  some.add(p('x'))
+  some.warnUnsupported('ppt/slides/slide1.xml', 'image')
+  const s = some.finish({})
+  expect([s.status, s.warnings]).toEqual(['ok', []])
+})

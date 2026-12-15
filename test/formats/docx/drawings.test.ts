@@ -500,3 +500,32 @@ it('yields for each diagram relationship, so a timer-based abort fires while 20k
   // Each relationship attempts the missing part again (see claim): the next one's read yields before it reads anything.
   expect(lookups).toBe(0)
 })
+
+const picture =
+  '<w:drawing><wp:inline><wp:docPr id="1" name="Tarama"/><a:graphic>' +
+  '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill>' +
+  '<a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>'
+const IMAGES = (count: number) => [
+  { code: 'UNSUPPORTED_CONTENT', message: 'Images are not extracted', part: 'word/document.xml', kind: 'image', count },
+]
+it('a document of pictures only is partial and counts them; with text there is no image warning', async () => {
+  const vmlPicture = '<w:pict><v:shape><v:imagedata r:id="rIdImg"/></v:shape></w:pict>'
+  const scanned = await read({
+    body: w.p(`<w:r>${picture}</w:r>`) + w.p(`<w:r>${picture}</w:r>`) + w.p(`<w:r>${vmlPicture}</w:r>`),
+  })
+  expect([scanned.status, scanned.text, scanned.warnings]).toEqual(['partial', '', IMAGES(3)])
+  // Review Focus 5: a picture beside text is not reported.
+  const mixed = await read({ body: w.para('Şekil 1') + w.p(`<w:r>${picture}</w:r>`) })
+  expect([mixed.status, mixed.warnings]).toEqual(['ok', []])
+})
+it('a picture in a hidden run is counted only with include.hidden; the preview picture of an OLE object never is', async () => {
+  const hidden = { body: w.p(`<w:r><w:rPr><w:vanish/></w:rPr>${picture}</w:r>`) }
+  expect([(await read(hidden)).status, (await read(hidden)).warnings]).toEqual(['empty', []])
+  expect((await read(hidden, { include: { hidden: true } })).warnings).toEqual(IMAGES(1))
+  const ole = await read({
+    body: w.p(
+      '<w:r><w:object><v:shape><v:imagedata r:id="rIdImg"/></v:shape><o:OLEObject r:id="rIdOle"/></w:object></w:r>',
+    ),
+  })
+  expect(ole.warnings.map((x) => x.kind)).toEqual(['ole'])
+})

@@ -101,7 +101,10 @@ export interface BlockSink {
   placeholder(): BuilderSlot
   /** Places `blocks` in `slot`, in order and by the rules of `add`. Each slot is filled once. */
   fill(slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult
-  /** One UNSUPPORTED_CONTENT warning per (part, kind); `count` (default 1) is summed. */
+  /**
+   * One UNSUPPORTED_CONTENT warning per (part, kind); `count` (default 1) is summed. Those of kind 'image' are given
+   * only when the result has no block.
+   */
   warnUnsupported(part: string, kind: WarningKind, count?: number): void
   countHidden(kind: HiddenKind, n?: number): void
 }
@@ -121,6 +124,7 @@ const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
   ole: 'Embedded OLE objects are not extracted',
   altchunk: 'Embedded content in an unsupported format (altChunk) is not extracted',
   richvalue: 'Rich-value cells are not extracted',
+  image: 'Images are not extracted',
 }
 
 const SKIPPED: Readonly<Record<SkippedKind, string>> = {
@@ -229,7 +233,13 @@ export class ResultBuilder implements BlockSink {
   #skippedMore = false
   /** The result was handed over (handOver): its blocks and warnings are the builder's own, so nothing may change. */
   #handedOver = false
+  /** The UNSUPPORTED_CONTENT warning of each (kind, part), by the kind and the partKey; those of kind 'image' too. */
   readonly #unsupported = new Map<string, Warning>()
+  /**
+   * The UNSUPPORTED_CONTENT warnings of kind 'image', held apart: the result gives them, after the other warnings, only
+   * when it has no block (a scanned document); beside text a picture is not reported.
+   */
+  readonly #images: Warning[] = []
   /** The FORMULA_RESULT_MISSING warning of each part, by partKey. */
   readonly #formulaMissing = new Map<string, Warning>()
   /** The CONTENT_SKIPPED warning of each (kind, part), by the kind and the partKey. */
@@ -438,7 +448,8 @@ export class ResultBuilder implements BlockSink {
     }
     const warning: Warning = { code: 'UNSUPPORTED_CONTENT', message: UNSUPPORTED[kind], part, kind, count }
     this.#unsupported.set(key, warning)
-    this.#warnings.push(warning)
+    if (kind === 'image') this.#images.push(warning)
+    else this.#warnings.push(warning)
   }
 
   /**
@@ -675,6 +686,7 @@ export class ResultBuilder implements BlockSink {
     eachBlock(this.#entries, 0, (block) => blocks.push({ ...block }))
     // Copies: warnUnsupported sums into its warning in place.
     const warnings = this.#warnings.map((warning) => ({ ...warning }))
+    if (blocks.length === 0) for (const warning of this.#images) warnings.push({ ...warning })
     return this.#result(blocks, warnings, metadata, conversion, inputFormat)
   }
 
@@ -693,7 +705,9 @@ export class ResultBuilder implements BlockSink {
       eachBlock(entries, 0, (block) => placed.push(block))
       blocks = placed
     } else blocks = entries as Block[]
-    const result = this.#result(blocks, this.#warnings, metadata, conversion, inputFormat)
+    const images = blocks.length === 0 && this.#images.length > 0
+    const warnings = images ? this.#warnings.concat(this.#images) : this.#warnings
+    const result = this.#result(blocks, warnings, metadata, conversion, inputFormat)
     this.#handedOver = true
     return result
   }

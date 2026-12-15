@@ -47,8 +47,12 @@ it('warns once per part and kind for charts and OLE', async () => {
   ])
   expect(r.status).toBe('partial')
 })
-it('image-only and hidden-only decks are empty, not errors', async () => {
-  expect((await read({ slides: [{ shapes: shape.picture() }] })).status).toBe('empty')
+it('an image-only deck is partial with an image warning and a hidden-only deck empty, not errors', async () => {
+  const images = await read({ slides: [{ shapes: shape.picture() }] })
+  expect([images.status, images.warnings.map((w) => [w.code, w.kind, w.count])]).toEqual([
+    'partial',
+    [['UNSUPPORTED_CONTENT', 'image', 1]],
+  ])
   const h = asSuccess(await read({ slides: [{ shapes: shape.title('gizli'), show: '0' }] }))
   expect([h.status, h.hidden.found, h.hidden.slides]).toEqual(['empty', true, 1])
 })

@@ -185,7 +185,9 @@ interface OpenShape {
  * block, spec §7.1). A frame whose uri ends in `diagram` (SmartArt) keeps a place in the sink for the diagram's text,
  * read once the slide is parsed (see resolveSmartArt). A frame whose uri ends in `chart` or `chartex` (a chart) or
  * `ole` (an OLE object) adds an UNSUPPORTED_CONTENT warning for the part, unless it is hidden content the sink leaves
- * out; a picture adds nothing. Other shapes and everything outside the tree are skipped; a root other than `p:sld`
+ * out; so does each `p:pic` of a slide (not of a notes slide), of kind `image`: pictures are counted, and the warning
+ * is given only when the result has no text (ResultBuilder). Other shapes and everything outside the tree are skipped;
+ * a root other than `p:sld`
  * throws CORRUPT. A state machine over the element depth: it keeps the open shape or frame and the depths of the open
  * groups, never recurses over nesting.
  *
@@ -327,6 +329,10 @@ class SlideReader implements XmlHandler {
         case 'grpSp':
           this.#groups.push(depth)
           return
+        case 'pic':
+          // Its subtree holds no text: it is counted and skipped.
+          if (this.#kind === 'slide') this.#warnUnsupported('image')
+          break
         case 'nvGrpSpPr':
           // The tree's own properties hide nothing.
           if (this.#groups.length > 0) {

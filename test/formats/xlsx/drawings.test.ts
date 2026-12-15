@@ -598,3 +598,12 @@ describe('how a drawing part is read (decisions)', () => {
     }
   })
 })
+
+it('a workbook of pictures only is partial and counts them on the drawing part', async () => {
+  const r = await book({ sheets: [{ name: 'S', drawing: xdr.picture() + xdr.picture() }] })
+  expect([r.status, r.text, r.warnings.map((x) => [x.code, x.kind, x.part, x.count])]).toEqual([
+    'partial',
+    '',
+    [['UNSUPPORTED_CONTENT', 'image', D, 2]],
+  ])
+})

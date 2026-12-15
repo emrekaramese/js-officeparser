@@ -800,3 +800,21 @@ describe('readSlide', () => {
     expect([result.blocks, result.hidden.found]).toEqual([[], false])
   })
 })
+
+it('a deck of pictures only is partial and counts the pictures of each slide', async () => {
+  const r = asSuccess(
+    await read({ slides: [{ shapes: shape.picture() + shape.picture() }, { shapes: shape.picture() }] }),
+  )
+  expect([r.status, r.text, r.warnings.map((x) => [x.code, x.kind, x.part, x.count])]).toEqual([
+    'partial',
+    '',
+    [
+      ['UNSUPPORTED_CONTENT', 'image', 'ppt/slides/slide1.xml', 2],
+      ['UNSUPPORTED_CONTENT', 'image', 'ppt/slides/slide2.xml', 1],
+    ],
+  ])
+  const titled = asSuccess(await read({ slides: [{ shapes: shape.title('Başlık') + shape.picture() }] }))
+  expect([titled.status, titled.warnings]).toEqual(['ok', []])
+  const inHiddenGroup = asSuccess(await read({ slides: [{ shapes: shape.group(shape.picture(), { hidden: '1' }) }] }))
+  expect([inHiddenGroup.status, inHiddenGroup.warnings]).toEqual(['empty', []])
+})

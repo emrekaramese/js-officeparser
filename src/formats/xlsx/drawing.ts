@@ -165,8 +165,9 @@ export async function readDrawing(part: string, ctx: DrawingCtx): Promise<void> 
  * to a TextBodyReader: a paragraph with a character or auto-numbered bullet is a list item (its level, ordered for
  * auto-numbering), any other a paragraph, as in a PPTX text box. An `xdr:graphicFrame` is read by the last path
  * segment of its `a:graphicData@uri` (lastSegment): `diagram` makes its `dgm:relIds@r:dm` a SmartArt item, a chart,
- * chartex or OLE object (unsupportedKind) a warning, anything else (a picture, a table, a slicer) nothing. Pictures,
- * connectors and every other element are skipped; the parser has chosen the branch of each mc:AlternateContent (the
+ * chartex or OLE object (unsupportedKind) a warning, anything else (a picture, a table, a slicer) nothing. An `xdr:pic`
+ * is a warning of kind `image`: pictures are counted, and the warning is given only when the result has no text
+ * (ResultBuilder). Connectors and every other element are skipped; the parser has chosen the branch of each mc:AlternateContent (the
  * Fallback of a chartex or slicer frame is never read). A root other than `xdr:wsDr` throws CORRUPT. A state machine
  * over the element depth: it keeps the open anchor, shape or frame and the depths of the open groups, and never
  * recurses over nesting.
@@ -282,6 +283,10 @@ class DrawingReader implements XmlHandler {
         case 'grpSp':
           this.#groups.push(depth)
           return
+        case 'pic':
+          // Its subtree holds no text: it is counted and skipped.
+          this.#warn('image')
+          break
         case 'nvGrpSpPr':
           // An anchor has no properties of its own: only a group's hide it.
           if (this.#groups.length > 0) {
