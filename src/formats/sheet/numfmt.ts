@@ -221,12 +221,41 @@ export function numberText(n: number): string {
 }
 
 /**
- * XLSX-31: `n` as a percentage with `decimals` decimals: `n × 100` rounded to 15 significant digits, then to `decimals`,
- * and '%'. numberText(n) when `n × 100` overflows to infinity.
+ * XLSX-31: `n` as a percentage with `decimals` decimals: `n × 100` rounded to 15 significant digits, then to `decimals`
+ * decimals with halves away from zero (fixedDecimal), and '%'. numberText(n) when `n × 100` overflows to infinity.
  */
 export function percentText(n: number, decimals: number): string {
   const p = Number((n * 100).toPrecision(15))
-  return Number.isFinite(p) ? `${p.toFixed(decimals)}%` : numberText(n)
+  return Number.isFinite(p) ? `${fixedDecimal(p, decimals)}%` : numberText(n)
+}
+
+/**
+ * `p` (finite, already rounded to 15 significant digits) with `decimals` (0–30) decimals, rounded half away from
+ * zero on its decimal digits: toFixed rounds the binary value, which is below the decimal one for a number such as
+ * 20.005. The digits come from toExponential(14), which gives the 15 significant digits exactly.
+ */
+function fixedDecimal(p: number, decimals: number): string {
+  if (p === 0 || Math.abs(p) >= 1e21) return p.toFixed(decimals)
+  const [mantissa, exponent] = Math.abs(p).toExponential(14).split('e') as [string, string]
+  const digits = mantissa.replace('.', '') // 15 digits
+  const keep = Number(exponent) + 1 + decimals // how many of them the result keeps
+  let kept = ''
+  if (keep >= 15) kept = digits + '0'.repeat(keep - 15)
+  else if (keep >= 0) {
+    kept = digits.slice(0, keep)
+    if (digits.charCodeAt(keep) >= 0x35) kept = increment(kept) // the first dropped digit is 5 or more
+  }
+  kept = kept.padStart(decimals + 1, '0')
+  const whole = kept.slice(0, kept.length - decimals)
+  return `${p < 0 ? '-' : ''}${whole}${decimals > 0 ? `.${kept.slice(-decimals)}` : ''}`
+}
+
+/** The decimal digits `d` plus one: '199' → '200', '99' → '100', '' → '1'. */
+function increment(d: string): string {
+  let i = d.length - 1
+  while (i >= 0 && d[i] === '9') i--
+  if (i < 0) return `1${'0'.repeat(d.length)}`
+  return d.slice(0, i) + String.fromCharCode(d.charCodeAt(i) + 1) + '0'.repeat(d.length - 1 - i)
 }
 
 /**

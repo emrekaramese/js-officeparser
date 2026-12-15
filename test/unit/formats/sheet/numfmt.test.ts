@@ -250,6 +250,25 @@ it.each([
   expect(percentText(n, decimals)).toBe(text)
 })
 
+it.each([
+  [0.20005, 2, '20.01%'],
+  [1.0005, 1, '100.1%'],
+  [0.01005, 2, '1.01%'],
+  [0.02675, 2, '2.68%'],
+  [-0.20005, 2, '-20.01%'],
+  [0.9995, 1, '100.0%'],
+  [0.00005, 2, '0.01%'],
+  [0.000049999, 2, '0.00%'],
+  [0.135, 0, '14%'],
+  [0.999999, 0, '100%'],
+  [-0, 2, '0.00%'],
+  [-1e-12, 2, '-0.00%'],
+  [1e19, 0, '1e+21%'],
+  [0.5, 30, '50.000000000000000000000000000000%'],
+])('percentText(%d, %i) is %s: halves round away from zero on the decimal digits (XP-19)', (n, decimals, text) => {
+  expect(percentText(n, decimals)).toBe(text)
+})
+
 it('numberCell gives the rows value and the text form together (XLSX-22, -30, -31, -32)', () => {
   expect([
     numberCell(0.30000000000000004, fmt('number'), false),

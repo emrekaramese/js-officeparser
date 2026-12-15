@@ -102,6 +102,8 @@
 - A number format code written for an id decides how an XLSX or XLSB cell is read, also for an id of the built-in
   table (0–81): `yyyy-mm-dd` written for id 60 is a date, `0.000` written for id 67 a plain number. The built-in table
   applies to ids written without a code.
+- The text of a percentage cell rounds halves away from zero on the decimal digits, as spreadsheet programs show it:
+  0.20005 under `0.00%` is `20.01%`, where it was `20.00%`.
 
 ## 2.4.1
 
