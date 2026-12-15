@@ -6,6 +6,9 @@
 
 - CI runs the built ES module in headless Chrome on the real-file fixtures.
 - CI runs the built ES module in workerd, the Cloudflare Workers runtime, on the real-file fixtures.
+- The `UNSUPPORTED_RUNTIME` error code: a runtime without `DecompressionStream('deflate-raw')` and without `inflateRaw`
+  now gets this code and a message that names the option, instead of `INTERNAL`.
+- `detectFormat` accepts `inflateRaw`.
 
 ### Changed
 
@@ -13,6 +16,7 @@
   signal could block it for the whole read of a stored or `inflateRaw`-decoded part.
 - While `performance.now()` stands still during CPU-only work, as in Cloudflare Workers, the library also gives the
   event loop a turn after every 1,024 steps of work.
+- `detectFormat` rejects with that message in such a runtime, instead of a `ReferenceError`.
 
 ## 2.4.1
 

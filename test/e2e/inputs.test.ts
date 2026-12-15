@@ -1,11 +1,15 @@
 // Every accepted input kind through the public entry points (spec §6 Input, §5.1): a Blob is read lazily, range by
 // range; a ReadableStream is buffered up to maxInputBytes; a Uint8Array over shared memory reads like any other; a
 // transferred (detached) buffer is a wrong input. Each gives the result of the same bytes in a plain Uint8Array.
+import { inflateSync } from 'fflate'
 import type { ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { storedDocx } from '../helpers/adversarial.ts'
+import { asFailure, minimalDocx } from '../helpers/common.ts'
+import { docxFiles, w } from '../helpers/docx.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
+import { zip } from '../helpers/zip.ts'
 
 /** `n` bytes that do not compress, the same on every run (xorshift32). */
 function noise(n: number): Uint8Array {
@@ -199,4 +203,43 @@ it('an extraction without a signal lets timers run', { timeout: 30_000 }, async 
   clearInterval(timer)
   expect(r.status).toBe('ok')
   expect(turns).toBeGreaterThanOrEqual(3)
+})
+
+describe('a runtime without DecompressionStream', () => {
+  const MESSAGE =
+    "This runtime has no DecompressionStream('deflate-raw'); pass options.inflateRaw to read compressed parts."
+  const inflateRaw = (compressed: Uint8Array) => inflateSync(compressed)
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('fails with UNSUPPORTED_RUNTIME and says how to go on', async () => {
+    vi.stubGlobal('DecompressionStream', undefined)
+    // The error comes while the format is detected, in [Content_Types].xml: like any error found there, the result
+    // names the container, the most specific format known by then (spec §5.3).
+    expect(asFailure(await extract(minimalDocx()))).toMatchObject({
+      status: 'error',
+      format: 'zip',
+      error: { code: 'UNSUPPORTED_RUNTIME', message: MESSAGE, part: '[Content_Types].xml' },
+    })
+  })
+  it('still reads stored archives, and deflated ones with inflateRaw', async () => {
+    vi.stubGlobal('DecompressionStream', undefined)
+    expect((await extract(zip(docxFiles({ body: w.para('düz') }), { level: 0 }))).text).toBe('düz')
+    expect((await extract(minimalDocx(), { inflateRaw })).text).toBe('Hello')
+  })
+  it('detectFormat rejects with the same message, and takes inflateRaw', async () => {
+    vi.stubGlobal('DecompressionStream', undefined)
+    await expect(detectFormat(minimalDocx())).rejects.toThrow(MESSAGE)
+    expect(await detectFormat(minimalDocx(), { inflateRaw })).toBe('docx')
+  })
+  it('a DecompressionStream that does not know deflate-raw is reported the same way', async () => {
+    vi.stubGlobal(
+      'DecompressionStream',
+      class {
+        constructor() {
+          throw new TypeError('Unsupported compression format')
+        }
+      },
+    )
+    expect(asFailure(await extract(minimalDocx())).error.code).toBe('UNSUPPORTED_RUNTIME')
+  })
 })

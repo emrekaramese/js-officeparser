@@ -186,6 +186,7 @@ export type ErrorCode =
   | 'LIMIT_EXCEEDED'
   | 'CONVERSION_FAILED'
   | 'INTERNAL'
+  | 'UNSUPPORTED_RUNTIME'
 
 export interface ExtractFailure extends ResultBase {
   status: 'error'

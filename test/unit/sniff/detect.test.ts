@@ -5,6 +5,7 @@ import { detectFormat } from '../../../src/index.ts'
 import { type ByteSource, toSource } from '../../../src/io/source.ts'
 import { detect } from '../../../src/sniff/detect.ts'
 import { sniffMagic } from '../../../src/sniff/magic.ts'
+import { UNSUPPORTED_RUNTIME_MESSAGE } from '../../../src/zip/inflate.ts'
 import { cfb, fib, xlsWb } from '../../helpers/cfb.ts'
 import {
   ctFor,
@@ -130,14 +131,13 @@ describe('detectFormat', () => {
     expect(pull).not.toHaveBeenCalled()
   })
 
-  it('rethrows an error that is not a document problem', async () => {
+  it('rejects with the UNSUPPORTED_RUNTIME message without DecompressionStream, and reads the archive with inflateRaw', async () => {
     // A runtime without DecompressionStream cannot inflate [Content_Types].xml: not a problem of the document.
     vi.stubGlobal('DecompressionStream', undefined)
     try {
-      await expect(detectFormat(buildPptx({ slides: [] }))).rejects.toThrow(TypeError)
-      // detectFormat takes no inflateRaw option (README): a working one passed with extract's options is not used.
+      await expect(detectFormat(buildPptx({ slides: [] }))).rejects.toThrow(UNSUPPORTED_RUNTIME_MESSAGE)
       const inflateRaw = (c: Uint8Array, size: number) => inflateSync(c, { out: new Uint8Array(size + 1) })
-      await expect(detectFormat(buildPptx({ slides: [] }), { inflateRaw } as never)).rejects.toThrow(TypeError)
+      expect(await detectFormat(buildPptx({ slides: [] }), { inflateRaw })).toBe('pptx')
     } finally {
       vi.unstubAllGlobals()
     }

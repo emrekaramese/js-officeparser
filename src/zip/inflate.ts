@@ -23,6 +23,10 @@ const DEFLATE_SLICE = 4096
  */
 const PART_SLICE = 64 * 1024
 
+/** The message of the UNSUPPORTED_RUNTIME error of a compressed part read without DecompressionStream. */
+export const UNSUPPORTED_RUNTIME_MESSAGE: string =
+  "This runtime has no DecompressionStream('deflate-raw'); pass options.inflateRaw to read compressed parts."
+
 /**
  * Yields the decompressed bytes of an entry, chunk by chunk (spec §5.2). Every chunk is charged to `ctx.bytes`, so a
  * zip bomb fails with DocError LIMIT_EXCEEDED, and is followed by a `ctx.scheduler.tick()`, so an aborted signal
@@ -33,6 +37,8 @@ const PART_SLICE = 64 * 1024
  * data run into the next entry. Data problems carry `part` and no `format` (a secondary part is skipped): ENCRYPTED
  * for an encrypted entry, CORRUPT for an unsupported compression method, invalid deflate data, or decompressed data
  * whose size differs from the declared size. An error thrown by the `inflateRaw` option is passed through unchanged.
+ * A deflated entry read without `inflateRaw` in a runtime without DecompressionStream('deflate-raw') throws DocError
+ * UNSUPPORTED_RUNTIME with `part`.
  */
 export async function* inflateEntry(zip: ZipArchive, entry: ZipEntry, ctx: Ctx): AsyncGenerator<Uint8Array> {
   const part = entry.name
@@ -133,14 +139,23 @@ async function* readStored(source: ByteSource, offset: number, entry: ZipEntry):
 /**
  * Inflates with the platform's DecompressionStream. The writer runs on its own and is paced by the reader: the next
  * slice is only processed once the output is read. Its rejection is always handled, so neither side can hang or leave
- * an unhandled rejection; only `signal.reason` or a DocError ever comes out.
+ * an unhandled rejection; only `signal.reason` or a DocError ever comes out. A runtime without
+ * DecompressionStream('deflate-raw') gets DocError UNSUPPORTED_RUNTIME, which no part policy skips.
  */
 async function* inflateStream(
   data: Uint8Array,
   entry: ZipEntry,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<Uint8Array> {
-  const stream = new DecompressionStream('deflate-raw')
+  const part = entry.name
+  if (typeof DecompressionStream !== 'function')
+    throw new DocError('UNSUPPORTED_RUNTIME', UNSUPPORTED_RUNTIME_MESSAGE, { part })
+  let stream: DecompressionStream
+  try {
+    stream = new DecompressionStream('deflate-raw')
+  } catch (err) {
+    throw new DocError('UNSUPPORTED_RUNTIME', UNSUPPORTED_RUNTIME_MESSAGE, { part, cause: err })
+  }
   const writer = stream.writable.getWriter()
   const reader = stream.readable.getReader()
   // Uint8Array views of `data`, never copies; never ArrayBuffers, on which the stream hangs in Node 22.

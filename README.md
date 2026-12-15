@@ -630,7 +630,8 @@ const format = await detectFormat(bytes) // 'pptx', 'docx', 'xlsx', 'pdf', 'doc'
 ```
 
 A file that `detectFormat` calls `'pptx'` may still be broken, oversized or malicious. Use `extract`, with limits, to
-read it. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+read it. In a runtime without `DecompressionStream('deflate-raw')`, pass `inflateRaw` to `detectFormat` too. To report a
+vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Errors
 
@@ -643,14 +644,15 @@ read it. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Every document problem resolves to a result with `status: 'error'` and an `error.code`:
 
-| `error.code`         | Meaning                                                                                                                                                                                                                                                                                         |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNSUPPORTED_FORMAT` | Not a format this entry point reads. `format` names what was found, such as `'pdf'`, `'odp'` without a converter, `'pptx'` at `js-officeparser/xlsx`, `'xlsb'` at a subpath entry point without a converter (the message says that the `js-officeparser` entry point reads it), or `'unknown'`. |
-| `CORRUPT`            | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                                                                                     |
-| `ENCRYPTED`          | The document is password-protected.                                                                                                                                                                                                                                                             |
-| `LIMIT_EXCEEDED`     | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                                                                                        |
-| `CONVERSION_FAILED`  | The convert hook threw, returned a file of the wrong format or a detached buffer, or (XLSB at the root) transferred its input and returned `null`.                                                                                                                                              |
-| `INTERNAL`           | A bug in js-officeparser, an error thrown by your `inflateRaw`, or a runtime without `DecompressionStream('deflate-raw')` when no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) is given. Please report bugs.                                                                |
+| `error.code`          | Meaning                                                                                                                                                                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED_FORMAT`  | Not a format this entry point reads. `format` names what was found, such as `'pdf'`, `'odp'` without a converter, `'pptx'` at `js-officeparser/xlsx`, `'xlsb'` at a subpath entry point without a converter (the message says that the `js-officeparser` entry point reads it), or `'unknown'`. |
+| `CORRUPT`             | A broken ZIP archive, malformed XML or a missing main part.                                                                                                                                                                                                                                     |
+| `ENCRYPTED`           | The document is password-protected.                                                                                                                                                                                                                                                             |
+| `LIMIT_EXCEEDED`      | A security limit was exceeded, or an output limit with `onOutputLimit: 'error'`. `error.limit` names it.                                                                                                                                                                                        |
+| `CONVERSION_FAILED`   | The convert hook threw, returned a file of the wrong format or a detached buffer, or (XLSB at the root) transferred its input and returned `null`.                                                                                                                                              |
+| `UNSUPPORTED_RUNTIME` | The runtime has no `DecompressionStream('deflate-raw')` and no [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) was given.                                                                                                                                                      |
+| `INTERNAL`            | A bug in js-officeparser, or an error thrown by your `inflateRaw`. Please report bugs.                                                                                                                                                                                                          |
 
 - The underlying error of `INTERNAL` and `CONVERSION_FAILED` is in `error.cause`. That property is non-enumerable, so
   it stays out of JSON and logs.
@@ -755,8 +757,8 @@ const result = await extract(bytes, {
 - When the option is given, it is used for every compressed part, even where `DecompressionStream` exists.
 - A call cannot be interrupted. With a `signal`, js-officeparser checks it right before and right after each call, so
   a timeout can take effect up to one call late: the time your function takes to decompress the largest part.
-- `detectFormat` takes no `inflateRaw` option: it needs `DecompressionStream('deflate-raw')` to read a compressed
-  `[Content_Types].xml`, and rejects without it.
+- `detectFormat` takes `inflateRaw` too. Without it, in a runtime without `DecompressionStream('deflate-raw')`, it
+  rejects with the message of the `UNSUPPORTED_RUNTIME` error when it has to read a compressed part.
 
 **Memory:** `DecompressionStream` decodes a part chunk by chunk, but `inflateRaw` decompresses each part into memory
 all at once. Peak memory then grows by the size of the largest part read. Keep `maxEntryBytes` and `maxTotalBytes` at

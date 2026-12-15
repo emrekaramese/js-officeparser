@@ -81,15 +81,16 @@ export function extractText(input: Input, options?: ExtractOptions): Promise<str
  * - with a TypeError for a wrong input or option (a RangeError for a negative or NaN limit);
  * - with the caller's own read error when reading the input fails (a failing stream or Blob);
  * - with `signal.reason` when the signal is aborted;
- * - with an unexpected internal error, rethrown as it is: a bug of this library, or a runtime without
- *   DecompressionStream.
+ * - with an Error whose message is that of the UNSUPPORTED_RUNTIME error, when the runtime lacks what reading the
+ *   file needs: DecompressionStream('deflate-raw') for a compressed part, when no inflateRaw is given;
+ * - with an unexpected internal error, rethrown as it is: a bug of this library.
  *
  * Every document problem resolves to a format instead: for a broken file or one over a limit the result is what its
  * first bytes say ('zip', 'cfb' or 'unknown'), and 'unknown' for an input larger than `maxInputBytes`.
  */
 export async function detectFormat(
   input: Input,
-  options?: { signal?: AbortSignal; limits?: Partial<Limits> },
+  options?: { signal?: AbortSignal; limits?: Partial<Limits>; inflateRaw?: ExtractOptions['inflateRaw'] },
 ): Promise<DetectedFormat> {
   assertInput(input)
   const opts = resolveOptions(detectOptions(options))
@@ -105,6 +106,8 @@ export async function detectFormat(
     // After an abort, whatever failed reports the abort.
     if (opts.signal?.aborted) throw opts.signal.reason
     if (err instanceof InputReadError) throw err.original
+    // The runtime, not the document, cannot read the file: no format can be named.
+    if (err instanceof DocError && err.code === 'UNSUPPORTED_RUNTIME') throw new Error(err.message)
     if (err instanceof DocError) return fallback
     // Not a document problem: a bug, reported as such.
     throw err
@@ -112,13 +115,14 @@ export async function detectFormat(
 }
 
 /**
- * The options detectFormat uses, `signal` and `limits`, for resolveOptions to check with the rules of extract. Other
- * keys are left out, so the options of an extract call can be passed as they are. Only own properties are read, so
- * a polluted prototype cannot inject options; anything but an object is passed on for resolveOptions to reject.
+ * The options detectFormat uses, `signal`, `limits` and `inflateRaw`, for resolveOptions to check with the rules of
+ * extract. Other keys are left out, so the options of an extract call can be passed as they are. Only own properties
+ * are read, so a polluted prototype cannot inject options; anything but an object is passed on for resolveOptions to
+ * reject.
  */
 function detectOptions(options: unknown): unknown {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) return options
   const own = (key: string): unknown =>
     Object.hasOwn(options, key) ? (options as Record<string, unknown>)[key] : undefined
-  return { signal: own('signal'), limits: own('limits') }
+  return { signal: own('signal'), limits: own('limits'), inflateRaw: own('inflateRaw') }
 }
