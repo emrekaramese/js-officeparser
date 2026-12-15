@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { byCodeUnit, extensionOf, walk } from './corpus-lib.mjs'
+import { byCodeUnit, extensionOf, sha256, walk } from './corpus-lib.mjs'
 
 /** @typedef {import('../src/index.ts').TableTextFormat} Format */
 /**
@@ -174,17 +174,26 @@ const skip = (file, message) => process.stderr.write(`skipped ${file}: ${message
 
 /**
  * The sample of the file at `path`, or undefined when it has none: its result is an error, it has no table of at least
- * 2 rows and 2 columns, or a read failed (written to stderr).
+ * 2 rows and 2 columns, a file read before had the same bytes, or a read failed (the last two written to stderr).
  *
  * @param {typeof import('../src/index.ts').extract} extract
  * @param {string} path
+ * @param {Map<string, string>} seen the SHA-256 of each file read before, to its name
  * @returns {Promise<Sample | undefined>}
  */
-async function sampleOf(extract, path) {
+async function sampleOf(extract, path, seen) {
   const file = basename(path)
   try {
     const read = readFileSync(path)
     const bytes = new Uint8Array(read.buffer, read.byteOffset, read.byteLength)
+    // The same file in two folders would be the same table twice.
+    const hash = sha256(bytes)
+    const earlier = seen.get(hash)
+    if (earlier !== undefined) {
+      skip(file, `the same bytes as ${earlier}`)
+      return undefined
+    }
+    seen.set(hash, file)
     /** @param {Format} tableText */
     const extractAs = (tableText) => extract(bytes, { tableText, signal: AbortSignal.timeout(TIMEOUT_MS) })
     const first = await extractAs('tab')
@@ -283,8 +292,10 @@ async function main(args) {
   const files = parsed.inputs.flatMap(filesOf)
   /** @type {Sample[]} */
   const samples = []
+  /** @type {Map<string, string>} */
+  const seen = new Map()
   for (const path of files) {
-    const sample = await sampleOf(extract, path)
+    const sample = await sampleOf(extract, path, seen)
     if (sample !== undefined) samples.push(sample)
   }
   const written = samples.sort(bySparsity).slice(0, parsed.max)
