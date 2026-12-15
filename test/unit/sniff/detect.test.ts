@@ -291,6 +291,59 @@ describe('detect', () => {
     })
     expect(await detectBytes(bytes, false)).toMatchObject({ format: 'pptx', mainPart: 'ppt/presentation.xml' })
   })
+  it('a runtime that cannot inflate _rels/.rels fails extract and detectFormat alike, without a fallback answer', async () => {
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      `<Override PartName="/word/document.xml" ContentType="${WORD}"/>` +
+      `<Override PartName="/ppt/presentation.xml" ContentType="${PPTX_MAIN}"/></Types>`
+    const bytes = rawZip([
+      { name: '[Content_Types].xml', data: enc(ct) },
+      { name: '_rels/.rels', data: enc(officeDocumentRels('ppt/presentation.xml')), method: 8 },
+      { name: 'word/document.xml', data: enc('<w/>') },
+      { name: 'ppt/presentation.xml', data: enc(PRES_EMPTY) },
+    ])
+    expect(await detectFormat(bytes)).toBe('pptx')
+    vi.stubGlobal('DecompressionStream', undefined)
+    try {
+      await expect(detectFormat(bytes)).rejects.toThrow(UNSUPPORTED_RUNTIME_MESSAGE)
+      await expect(detectBytes(bytes)).rejects.toMatchObject({ code: 'UNSUPPORTED_RUNTIME', part: '_rels/.rels' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('does not read the relationships of a ZIP that names no OOXML main part: an ODF file with a broken _rels/.rels', async () => {
+    const odt = zip({ mimetype: ODT, 'content.xml': '<x/>', '_rels/.rels': deepXml('Relationships') }, { level: 0 })
+    for (const strict of [true, false]) expect(await detectBytes(odt, strict)).toMatchObject({ format: 'odt' })
+    expect(await detectFormat(odt)).toBe('odt')
+    expect(await detectBytes(zip({ a: 'b', '_rels/.rels': deepXml('Relationships') }))).toMatchObject({ format: 'zip' })
+    // A main type that only a Default declares still lets the relationship name a main part at any path.
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/></Types>'
+    const book = zip({
+      '[Content_Types].xml': ct,
+      'book/main.bin': new Uint8Array(0),
+      '_rels/.rels': officeDocumentRels('book/main.bin'),
+    })
+    expect(await detectBytes(book)).toMatchObject({ format: 'xlsb', mainPart: 'book/main.bin', inputFormat: 'xlsb' })
+  })
+  it('of several officeDocument relationships, the first whose target is stored with a main content type counts', async () => {
+    const rel = (id: string, target: string) =>
+      `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${target}"/>`
+    const rels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rId1', 'missing.xml')}${rel('rId2', 'word/document.xml')}${rel('rId3', 'xl/workbook.xml')}${rel('rId4', 'ppt/presentation.xml')}</Relationships>`
+    const ct =
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      `<Override PartName="/ppt/presentation.xml" ContentType="${PPTX_MAIN}"/>` +
+      `<Override PartName="/xl/workbook.xml" ContentType="${XLSX_TYPE}"/></Types>`
+    const bytes = zip({
+      '[Content_Types].xml': ct,
+      '_rels/.rels': rels,
+      'word/document.xml': '<w/>',
+      'xl/workbook.xml': '<x/>',
+      'ppt/presentation.xml': PRES_EMPTY,
+    })
+    for (const strict of [true, false])
+      expect(await detectBytes(bytes, strict)).toMatchObject({ format: 'xlsx', mainPart: 'xl/workbook.xml' })
+  })
 
   it('ignores an officeDocument relationship to a part without a main content type', async () => {
     const d = await detectBytes(

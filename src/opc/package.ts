@@ -23,6 +23,8 @@ export interface OpcPackage {
    * first `maxEntries` Default elements: a package has at most one of each for an entry.
    */
   readonly overrides: ReadonlyMap<string, string>
+  /** The Default elements of `[Content_Types].xml`: lower-case extension to content type (see overrides). */
+  readonly defaults: ReadonlyMap<string, string>
   /** Whether the archive has an entry named `part`. */
   has(part: string): boolean
   /** The content type `[Content_Types].xml` gives `part`: its Override, else the Default of its extension. */
@@ -58,7 +60,7 @@ class Package implements OpcPackage {
   readonly zip: ZipArchive
   readonly ctx: Ctx
   readonly overrides: ReadonlyMap<string, string>
-  private readonly defaults: ReadonlyMap<string, string>
+  readonly defaults: ReadonlyMap<string, string>
   /** By the key of the rels part. A failed read stays cached too, so a part is never read twice. */
   private readonly relsCache = new Map<string, Promise<Rels>>()
   private readonly hasPart = (part: string): boolean => this.has(part)

@@ -95,22 +95,24 @@ const mimetypeDecoder = new TextDecoder()
  *   archive has whose content type is a main one (its Override, else the Default of its extension), the first such
  *   relationship deciding the format and the main part; failing that, when `[Content_Types].xml` declares a main part
  *   (an Override with a main content type) or a main part is at its standard path; else an ODF file when its
- *   `mimetype` entry names one; else 'zip';
+ *   `mimetype` entry names one; else 'zip'. The relationships are read only when `[Content_Types].xml` or a standard
+ *   path names a main part, or a Default gives a main content type: else no relationship could name one;
  * - a compound file is classified by the names under its root storage (see classifyCfb).
  *
  * `checkEncryption` is true for extract and false for detectFormat. With it, the password checks of doc, xls, ppt and
  * ODF files are made (the ODF manifest is read). Without it, only what detectFormat reads is read: the central
  * directory, `[Content_Types].xml`, the package relationships and, when needed, `mimetype`. Package relationships
  * that cannot be read count as missing: for extract when the reason is skippable (see isSkippable), for detectFormat
- * for any DocError. A `mimetype` entry or a manifest that cannot be read for a skippable reason counts as missing; the
- * manifest is read only up to its first `manifest:encryption-data`, which makes the file encrypted whatever follows.
+ * for any DocError but UNSUPPORTED_RUNTIME. A `mimetype` entry or a manifest that cannot be read for a skippable reason
+ * counts as missing; the manifest is read only up to its first `manifest:encryption-data`, which makes the file
+ * encrypted whatever follows.
  *
  * Rejects with the DocError of a structural problem (a broken ZIP archive or compound file, `[Content_Types].xml`
  * over a security limit, …); errors that are not document problems (input read errors, aborts) pass through. A
  * DocError found once the container is known names the most specific format known by then (spec §5.3): 'zip' or
- * 'cfb' for the container, else the format `[Content_Types].xml`, the standard path or `mimetype` has named (the
- * package relationships are read once those are known). One that already names a format keeps it, so a structural ZIP
- * problem stays 'zip'.
+ * 'cfb' for the container, else the format `[Content_Types].xml` or the standard path has named ('zip' for an error
+ * of the package relationships when neither has named one), else the one `mimetype` has named. One that already names
+ * a format keeps it, so a structural ZIP problem stays 'zip'.
  */
 export async function detect(source: ByteSource, ctx: Ctx, checkEncryption: boolean): Promise<Detection> {
   const kind = await readMagic(source)
@@ -133,7 +135,12 @@ async function detectZip(zip: ZipArchive, ctx: Ctx, checkEncryption: boolean): P
   // What [Content_Types].xml or the standard paths name: the format of an error of the relationships, and the answer
   // when no officeDocument relationship names a main part.
   const fallback = declaredMain(pkg) ?? standardMain(zip)
-  const start = await knownAs(fallback?.format ?? 'zip', () => startPart(pkg, checkEncryption))
+  // A relationship names a main part only through a main content type. When nothing names an OOXML format and no
+  // Default gives a main type either, the file is not OOXML (an ODF file, say) and its relationships are not read.
+  const start =
+    fallback !== undefined || mainDefault(pkg)
+      ? await knownAs(fallback?.format ?? 'zip', () => startPart(pkg, checkEncryption))
+      : undefined
   const main = start ?? fallback
   if (main !== undefined)
     return withInput(checkEncryption, pkg, { format: main.format, encrypted: false, pkg, mainPart: main.part })
@@ -205,6 +212,12 @@ function declaredMain(pkg: OpcPackage): { readonly format: OoxmlFormat; readonly
   return missing
 }
 
+/** Whether a Default element of `[Content_Types].xml` gives its extension a main content type. */
+function mainDefault(pkg: OpcPackage): boolean {
+  for (const contentType of pkg.defaults.values()) if (mainFormat(contentType) !== undefined) return true
+  return false
+}
+
 /** The first main part at a standard path, named as stored. */
 function standardMain(zip: ZipArchive): { readonly format: OoxmlFormat; readonly part: string } | undefined {
   for (const [path, format] of STANDARD_PATHS) {
@@ -218,8 +231,9 @@ function standardMain(zip: ZipArchive): { readonly format: OoxmlFormat; readonly
  * The format and the stored name of the main part the package's officeDocument relationships name: the first of them,
  * in document order, whose target the archive has and whose content type (its Override, else the Default of its
  * extension) is a main one. Undefined when none does. Package relationships that cannot be read count as missing:
- * when `strict` (extract) for a skippable reason, other errors being thrown; otherwise (detectFormat) for any
- * DocError. Errors that are not DocErrors (input read errors, aborts) are thrown either way.
+ * when `strict` (extract) for a skippable reason, other errors being thrown; otherwise (detectFormat) for any DocError
+ * but UNSUPPORTED_RUNTIME, which says that no format can be named in this runtime. Errors that are not DocErrors
+ * (input read errors, aborts) are thrown either way.
  */
 async function startPart(
   pkg: OpcPackage,
@@ -229,7 +243,7 @@ async function startPart(
   try {
     rels = await pkg.rels('')
   } catch (err) {
-    if (strict ? isSkippable(err) : err instanceof DocError) return undefined
+    if (strict ? isSkippable(err) : err instanceof DocError && err.code !== 'UNSUPPORTED_RUNTIME') return undefined
     throw err
   }
   for (const r of rels.of('officeDocument')) {
