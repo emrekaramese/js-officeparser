@@ -472,3 +472,17 @@ function comparable({ inputFormat: _, ...r }: ExtractSuccess) {
     })),
   }
 }
+
+it('a workbook of pictures only is partial and counts them on the drawing part, as XLSX', async () => {
+  const spec: XlsbSpec = { sheets: [{ name: 'S', drawing: xdr.picture() + xdr.chart() + xdr.picture() }] }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+  expect([r.status, r.text, r.warnings.map((w) => [w.code, w.kind, w.part, w.count])]).toEqual([
+    'partial',
+    '',
+    [
+      ['UNSUPPORTED_CONTENT', 'chart', 'xl/drawings/drawing1.xml', 1],
+      ['UNSUPPORTED_CONTENT', 'image', 'xl/drawings/drawing1.xml', 2],
+    ],
+  ])
+  await expectParity(spec)
+})

@@ -607,3 +607,15 @@ it('a workbook of pictures only is partial and counts them on the drawing part',
     [['UNSUPPORTED_CONTENT', 'image', D, 2]],
   ])
 })
+it('a picture in a hidden group or on an excluded hidden sheet is not counted; with include.hidden it is', async () => {
+  const bare =
+    '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="9" name="Picture 8"/><xdr:cNvPicPr/></xdr:nvPicPr>' +
+    '<xdr:blipFill><a:blip r:embed="rIdImage1"/></xdr:blipFill><xdr:spPr/></xdr:pic>'
+  const grouped = { sheets: [{ name: 'S', drawing: xdr.group([bare], { hidden: '1' }) }] }
+  expect((await book(grouped)).warnings).toEqual([])
+  expect((await book(grouped, { include: { hidden: true } })).warnings.map((x) => [x.kind, x.count])).toEqual([
+    ['image', 1],
+  ])
+  const hiddenSheet = { sheets: [{ name: 'S', state: 'hidden' as const, drawing: xdr.picture() }] }
+  expect((await book(hiddenSheet)).warnings).toEqual([])
+})

@@ -63,8 +63,15 @@ type Item =
   | { readonly type: 'hidden'; count: number }
   /** A SmartArt frame: `dgm:relIds@r:dm`, the hidden scope it is in and whether its text is left out. */
   | { readonly type: 'smartArt'; readonly relId: string; readonly scope: Scope | undefined; readonly excluded: boolean }
-  /** `count` frames of a content that is not extracted. */
-  | { readonly type: 'warn'; readonly kind: WarningKind; count: number }
+  /** `count` frames of a content that is not extracted, at the place of the first. */
+  | WarnItem
+
+/** The frames of one kind of content that is not extracted: all of a drawing's are counted in one item. */
+interface WarnItem {
+  readonly type: 'warn'
+  readonly kind: WarningKind
+  count: number
+}
 
 /**
  * Reads the drawing of the worksheet part `sheetPart`, whose drawing element names the relationship `relId` (XLSX's
@@ -92,7 +99,8 @@ export async function readSheetDrawing(sheetPart: string, relId: string | undefi
  * nothing, so a drawing that cannot be read (whose root is not `xdr:wsDr` included) leaves nothing behind: it is
  * skipped with PART_SKIPPED (readSecondary). Once it is parsed the items are added in document order: a text as a
  * drawing block (SheetBuilder.drawing), a SmartArt frame's text (readSmartArt) as a paragraph per text, a frame of a
- * chart (chart, chartex) or an OLE object as an UNSUPPORTED_CONTENT warning on `part` (XLSX-13).
+ * chart (chart, chartex), an OLE object or a picture as an UNSUPPORTED_CONTENT warning on `part` (XLSX-13), all the
+ * frames of a kind counted at the place of its first.
  *
  * Hidden content (XLSX-36): a shape, frame or group is hidden by its `xdr:cNvPr@hidden` (isTrue), and so is all it
  * holds, except an `xdr:sp` whose `xdr:cNvPr` has an `a:extLst/a:ext/a14:compatExt`: it stands in for a legacy (VML)
@@ -165,16 +173,21 @@ export async function readDrawing(part: string, ctx: DrawingCtx): Promise<void> 
  * to a TextBodyReader: a paragraph with a character or auto-numbered bullet is a list item (its level, ordered for
  * auto-numbering), any other a paragraph, as in a PPTX text box. An `xdr:graphicFrame` is read by the last path
  * segment of its `a:graphicData@uri` (lastSegment): `diagram` makes its `dgm:relIds@r:dm` a SmartArt item, a chart,
- * chartex or OLE object (unsupportedKind) a warning, anything else (a picture, a table, a slicer) nothing. An `xdr:pic`
- * is a warning of kind `image`: pictures are counted, and the warning is given only when the result has no text
- * (ResultBuilder). Connectors and every other element are skipped; the parser has chosen the branch of each mc:AlternateContent (the
- * Fallback of a chartex or slicer frame is never read). A root other than `xdr:wsDr` throws CORRUPT. A state machine
- * over the element depth: it keeps the open anchor, shape or frame and the depths of the open groups, and never
- * recurses over nesting.
+ * chartex or OLE object (unsupportedKind) a warning, anything else (a picture, a table, a slicer) nothing. An
+ * `xdr:pic` is a warning of kind `image`: pictures are counted, and the warning is given only when the result has no
+ * text (ResultBuilder). Connectors and every other element are skipped; the parser has chosen the branch of each
+ * mc:AlternateContent (the Fallback of a chartex or slicer frame is never read). A root other than `xdr:wsDr` throws
+ * CORRUPT. A state machine over the element depth: it keeps the open anchor, shape or frame and the depths of the open
+ * groups, and never recurses over nesting.
  */
 class DrawingReader implements XmlHandler {
   /** The items, in document order. */
   readonly items: Item[] = []
+  /**
+   * The warn item of each kind: the frames of a kind are counted in its first one, so the items do not grow with the
+   * frames (pictures alternating with charts, or with hidden shapes).
+   */
+  readonly #warnItems = new Map<WarningKind, WarnItem>()
   /** The limit that stopped the texts kept (see readDrawing); undefined while none has. */
   cut: OutputLimit | undefined = undefined
   readonly #part: string
@@ -418,11 +431,19 @@ class DrawingReader implements XmlHandler {
     this.items.push({ type: 'smartArt', relId, scope, excluded })
   }
 
-  /** A frame of content that is not extracted: reported unless it is hidden content that is left out. */
+  /**
+   * A frame of content that is not extracted: reported unless it is hidden content that is left out, counted in the
+   * first warn item of its kind (#warnItems).
+   */
   #warn(kind: WarningKind): void {
     if (this.#excludedSheet || (this.#hidden !== undefined && this.#exclude)) return
-    const last = this.items.at(-1)
-    if (last?.type === 'warn' && last.kind === kind) last.count++
-    else this.items.push({ type: 'warn', kind, count: 1 })
+    const known = this.#warnItems.get(kind)
+    if (known !== undefined) {
+      known.count++
+      return
+    }
+    const item: WarnItem = { type: 'warn', kind, count: 1 }
+    this.#warnItems.set(kind, item)
+    this.items.push(item)
   }
 }
