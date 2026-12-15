@@ -73,15 +73,21 @@ async function readSharedStrings(pkg: OpcPackage, rels: Rels, maxChars: number):
 
 /**
  * The number format of each cell style (XLSX-04…06), of the first internal `styles` relationship in `rels`, the
- * workbook's; none without one, or when the part cannot be read (PART_SKIPPED, see readSecondary).
+ * workbook's; none without one, or when the part cannot be read (PART_SKIPPED, see readSecondary). What the part
+ * charged to maxHeldBytes is given back when it is skipped; LIMIT_EXCEEDED fails the document (readSecondary passes it).
  */
 async function readStyles(pkg: OpcPackage, rels: Rels, out: ResultBuilder): Promise<readonly NumFmt[]> {
   const rel = rels.first('styles')
   if (rel === undefined) return []
   let formats: readonly NumFmt[] = []
   await readSecondary(out, rel.target, async () => {
-    const reader = new StylesReader(rel.target)
-    await pkg.parse(rel.target, reader)
+    const reader = new StylesReader(rel.target, pkg.ctx.held)
+    try {
+      await pkg.parse(rel.target, reader)
+    } catch (err) {
+      if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) pkg.ctx.held.release(reader.heldBytes)
+      throw err
+    }
     formats = reader.formats()
   })
   return formats

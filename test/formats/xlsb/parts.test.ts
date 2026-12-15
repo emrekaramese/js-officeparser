@@ -16,6 +16,7 @@ import {
   expectParity,
   firstTable,
   join,
+  pkgOf,
   REL,
   readXlsbFile,
   rec,
@@ -104,6 +105,27 @@ it('an unreadable styles part is skipped: dates stay raw numbers', async () => {
         message: `${SKIPPED}The part ends inside a BIFF12 block`,
       },
     ],
+  ])
+})
+
+it('a skipped styles part of a workbook leaves nothing charged', async () => {
+  const spec: XlsbSpec = {
+    xfs: Array.from({ length: 100 }, () => 0),
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'rk', v: 1 }] }] }],
+  }
+  // Without its last 6 bytes, BrtEndCellXFs and BrtEndStyleSheet (3 each), the part ends inside the CellXFs block:
+  // CORRUPT, after its 100 XFs were charged. Without BrtEndStyleSheet alone it would still be read.
+  const cut = (xlsbFiles(spec)['xl/styles.bin'] as Uint8Array).subarray(0, -6)
+  const pkg = await pkgOf(xlsbFiles({ ...spec, extra: { 'xl/styles.bin': cut } }))
+  const out = new ResultBuilder('xlsx', pkg.ctx.opts)
+  await readXlsb(pkg, 'xl/workbook.bin', out)
+  expect(pkg.ctx.held.bytes).toBe(0)
+  expect(out.finish({}).warnings).toEqual([
+    {
+      code: 'PART_SKIPPED',
+      message: 'The part could not be read and was skipped: The part ends inside a BIFF12 block',
+      part: 'xl/styles.bin',
+    },
   ])
 })
 

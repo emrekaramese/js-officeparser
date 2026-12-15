@@ -1,3 +1,4 @@
+import { HELD, type HeldBudget } from '../../core/budget'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { classifyNumFmt, type NumFmt } from '../sheet/numfmt'
@@ -38,10 +39,14 @@ type Section = typeof NONE | typeof NUM_FMTS | typeof CELL_XFS
  *
  * A custom format is classified as it is read and its code is not kept: what is held is the shared NumFmt constant
  * for each id, so a long format code costs nothing once read. Of numFmts with the same id the last counts; one whose
- * id is not a format id, or that has no `formatCode`, is dropped. A state machine over the element depth.
+ * id is not a format id, or that has no `formatCode`, is dropped. Each cell XF (HELD.cellFormat) and each custom
+ * format of an id not read before (HELD.numberFormat) is charged to `held` before it is stored; `heldBytes` is what
+ * the reader charged, for its caller to give back when the part is skipped. A state machine over the element depth.
  */
 export class StylesReader implements XmlHandler {
   readonly #part: string
+  readonly #held: HeldBudget
+  #heldBytes = 0
   /** The format of each id read: the custom formats, then those formats() classified once. */
   readonly #byId = new Map<number, NumFmt>()
   /** The format id of each `x:cellXfs/x:xf`, in order. */
@@ -49,8 +54,19 @@ export class StylesReader implements XmlHandler {
   #depth = 0
   #section: Section = NONE
 
-  constructor(part: string) {
+  constructor(part: string, held: HeldBudget) {
     this.#part = part
+    this.#held = held
+  }
+
+  /** What this reader charged to maxHeldBytes. */
+  get heldBytes(): number {
+    return this.#heldBytes
+  }
+
+  #charge(bytes: number): void {
+    this.#held.charge(this.#part, bytes)
+    this.#heldBytes += bytes
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {
@@ -64,11 +80,15 @@ export class StylesReader implements XmlHandler {
       this.#section = name.local === 'numFmts' ? NUM_FMTS : name.local === 'cellXfs' ? CELL_XFS : NONE
     } else if (depth === 3) {
       if (this.#section === CELL_XFS && name.local === 'xf') {
+        this.#charge(HELD.cellFormat)
         this.#ids.push(formatId(attrs.get('numFmtId')) ?? 0)
       } else if (this.#section === NUM_FMTS && name.local === 'numFmt') {
         const id = formatId(attrs.get('numFmtId'))
         const code = attrs.get('formatCode')
-        if (id !== undefined && code !== undefined) this.#byId.set(id, classifyNumFmt(id, code))
+        if (id !== undefined && code !== undefined) {
+          if (!this.#byId.has(id)) this.#charge(HELD.numberFormat)
+          this.#byId.set(id, classifyNumFmt(id, code))
+        }
       }
     }
   }

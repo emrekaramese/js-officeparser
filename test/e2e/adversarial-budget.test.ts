@@ -47,3 +47,30 @@ describe('shared strings are charged in both workbook formats', () => {
     expect(asFailure(r).error).toEqual(exceeded('xl/sharedStrings.xml'))
   })
 })
+
+describe('cell formats are charged in both workbook formats', () => {
+  const xlsx = (n: number) =>
+    buildXlsx({
+      styles: `<styleSheet xmlns="${NS}"><cellXfs>${'<xf/>'.repeat(n)}</cellXfs></styleSheet>`,
+      sheets: [{ name: 'S', rows: [[1]] }],
+    })
+  const xlsb = (n: number) =>
+    buildXlsb({
+      xfs: Array.from({ length: n }, () => 0),
+      sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'rk', v: 1 }] }] }],
+    })
+  it.each([
+    ['xlsx', xlsx, 'xl/styles.xml'],
+    ['xlsb', xlsb, 'xl/styles.bin'],
+  ] as const)('%s', async (_format, build, part) => {
+    expect(asSuccess(await extract(build(fits(HELD.cellFormat)), opts)).text).toBe('S\n\n1')
+    expect(asFailure(await extract(build(over(HELD.cellFormat)), opts)).error).toEqual(exceeded(part))
+  })
+  it('custom number formats are charged too', async () => {
+    const n = over(HELD.numberFormat)
+    const numFmts = Array.from({ length: n }, (_, i) => `<numFmt numFmtId="${200 + i}" formatCode="0"/>`).join('')
+    const styles = `<styleSheet xmlns="${NS}"><numFmts>${numFmts}</numFmts><cellXfs><xf/></cellXfs></styleSheet>`
+    const r = await extract(buildXlsx({ styles, sheets: [{ name: 'S', rows: [[1]] }] }), opts)
+    expect(asFailure(r).error).toEqual(exceeded('xl/styles.xml'))
+  })
+})

@@ -1,3 +1,5 @@
+import { DocError } from '../../api/errors'
+import { HELD } from '../../core/budget'
 import type { OpcPackage } from '../../opc/package'
 import { classifyNumFmt, GENERAL, type NumFmt } from '../sheet/numfmt'
 import { BRT, RecordBlock, readBinPart } from './records'
@@ -21,6 +23,10 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  * two codes for one id the last counts, and an `xf` past the CellXFs is General. As in StylesReader, a custom format
  * is classified as it is read and its code is not kept, and each XF's format is found once the part is read.
  *
+ * Each cell XF (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to
+ * maxHeldBytes before it is stored: LIMIT_EXCEEDED past it. When the part fails with any other error, what it charged
+ * is given back, as its caller skips it.
+ *
  * The Fmts and CellXFs blocks follow the rules of RecordBlock, each on its own; errors name `part`. Rejects with the
  * errors of readBinPart too (CORRUPT 'Part not found' when the part is missing).
  */
@@ -31,16 +37,32 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
   const byId = new Map<number, NumFmt>()
   /** The format id of each cell XF, in order. */
   const ids: number[] = []
-  await readBinPart(pkg, part, (type, data) => {
-    if (fmts.step(type) || xfs.step(type)) return true
-    if (type === BRT.FMT && fmts.open) {
-      const id = data.u16(0)
-      byId.set(id, classifyNumFmt(id, data.wideString(2).text))
-    } else if (type === BRT.XF && xfs.open) ids.push(data.u16(2))
-    return true
-  })
-  fmts.finish()
-  xfs.finish()
+  const held = pkg.ctx.held
+  // What this part charged to maxHeldBytes: given back when the part is skipped.
+  let charged = 0
+  const charge = (bytes: number): void => {
+    held.charge(part, bytes)
+    charged += bytes
+  }
+  try {
+    await readBinPart(pkg, part, (type, data) => {
+      if (fmts.step(type) || xfs.step(type)) return true
+      if (type === BRT.FMT && fmts.open) {
+        const id = data.u16(0)
+        if (!byId.has(id)) charge(HELD.numberFormat)
+        byId.set(id, classifyNumFmt(id, data.wideString(2).text))
+      } else if (type === BRT.XF && xfs.open) {
+        charge(HELD.cellFormat)
+        ids.push(data.u16(2))
+      }
+      return true
+    })
+    fmts.finish()
+    xfs.finish()
+  } catch (err) {
+    if (!(err instanceof DocError && err.code === 'LIMIT_EXCEEDED')) held.release(charged)
+    throw err
+  }
   const formats = ids.map((id) => {
     let fmt = byId.get(id)
     if (fmt === undefined) {

@@ -1,3 +1,5 @@
+import { DEFAULT_LIMITS } from '../../../../src/api/limits.ts'
+import { HeldBudget } from '../../../../src/core/budget.ts'
 import type { NumFmt } from '../../../../src/formats/sheet/numfmt.ts'
 import { StylesReader } from '../../../../src/formats/xlsx/styles.ts'
 import { parseXml } from '../../../../src/xml/parse.ts'
@@ -5,7 +7,7 @@ import { ctx, enc } from '../../../helpers/common.ts'
 
 const X = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 const styles = async (xml: string) => {
-  const reader = new StylesReader('xl/styles.xml')
+  const reader = new StylesReader('xl/styles.xml', new HeldBudget(DEFAULT_LIMITS))
   async function* one() {
     yield enc(xml)
   }
@@ -98,7 +100,7 @@ describe('beyond the brief', () => {
   })
 
   it('formats() gives the same result on every call', async () => {
-    const reader = new StylesReader('xl/styles.xml')
+    const reader = new StylesReader('xl/styles.xml', new HeldBudget(DEFAULT_LIMITS))
     async function* one() {
       yield enc(
         `<styleSheet ${X}><cellXfs><xf numFmtId="14"/><xf numFmtId="14"/><xf numFmtId="300"/></cellXfs></styleSheet>`,

@@ -11,6 +11,7 @@ import { readZip } from '../../../src/zip/archive.ts'
 import { asFailure, asSuccess, ctx, minimalXlsx } from '../../helpers/common.ts'
 import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import { CORE } from '../../helpers/pptx.ts'
+import { pkgOf } from '../../helpers/xlsb.ts'
 import {
   book,
   buildXlsx,
@@ -211,6 +212,14 @@ describe('part policy (XLSX-35)', () => {
       'S\n\n45306',
       [['PART_SKIPPED', 'xl/styles.xml']],
     ])
+  })
+  it('a skipped styles part of a workbook leaves nothing charged', async () => {
+    const styles = `<styleSheet ${X}><cellXfs>${'<xf/>'.repeat(100)}</cellXfs><broken`
+    const pkg = await pkgOf(xlsxFiles({ styles, sheets: [{ name: 'S', rows: [[1]] }] }))
+    const out = new ResultBuilder('xlsx', pkg.ctx.opts)
+    await readXlsx(pkg, 'xl/workbook.xml', out)
+    expect(pkg.ctx.held.bytes).toBe(0)
+    expect(out.finish({}).warnings).toEqual([expect.objectContaining({ code: 'PART_SKIPPED', part: 'xl/styles.xml' })])
   })
   it('a worksheet that cannot be read is skipped with its blocks; the others keep their numbers', async () => {
     const r = await book({
