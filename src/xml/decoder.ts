@@ -1,3 +1,5 @@
+import { DocError } from '../api/errors'
+
 /** What a decoder could not do for its part: undefined while it has decoded cleanly. */
 export interface DecodeProblem {
   /** The encoding the part declares, as written, when the runtime has no decoder for it (the part is read as UTF-8). */
@@ -64,7 +66,7 @@ export function createXmlDecoder(): XmlDecoder {
     const sniffed = sniffEncoding(bytes)
     if (sniffed !== undefined) {
       count = sniffed === 'utf-8' ? 'utf-8' : 'none'
-      return new TextDecoder(sniffed, { fatal: false })
+      return platformDecoder(sniffed)
     }
     const label = declaredEncoding(bytes, last)
     if (label === undefined) return undefined
@@ -78,7 +80,7 @@ export function createXmlDecoder(): XmlDecoder {
     }
     if (named === undefined || named.encoding === 'utf-8' || named.encoding.startsWith('utf-16')) {
       count = 'utf-8'
-      return new TextDecoder('utf-8', { fatal: false })
+      return platformDecoder('utf-8')
     }
     count = 'all'
     cp1252 = named.encoding === 'windows-1252'
@@ -119,6 +121,25 @@ export function createXmlDecoder(): XmlDecoder {
     get problem(): DecodeProblem | undefined {
       return declared !== undefined || replaced > 0 ? { encoding: declared, replaced } : undefined
     },
+  }
+}
+
+/**
+ * The runtime's decoder for `label`, an encoding chosen by a byte order mark or a pattern, or the UTF-8 the rest is
+ * read as. A runtime without it (a TextDecoder that knows no UTF-16, as some polyfills) throws DocError
+ * UNSUPPORTED_RUNTIME without a part; parseXml names the part.
+ */
+function platformDecoder(label: 'utf-8' | 'utf-16le' | 'utf-16be'): InstanceType<typeof TextDecoder> {
+  try {
+    return new TextDecoder(label, { fatal: false })
+  } catch (err) {
+    throw new DocError(
+      'UNSUPPORTED_RUNTIME',
+      `This runtime's TextDecoder has no ${label} decoder, which the part needs`,
+      {
+        cause: err,
+      },
+    )
   }
 }
 

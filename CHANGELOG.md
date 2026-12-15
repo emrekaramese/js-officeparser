@@ -65,6 +65,8 @@
   it was rejected as corrupt whatever the entries were. A part with two entries still fails the document.
 - A character reference written with more than eight digits of leading zeros (`&#0000000065;`) is read; it made the
   part corrupt.
+- A runtime whose TextDecoder has no UTF-16 decoder gets UNSUPPORTED_RUNTIME for an XLSB file or a UTF-16 XML part,
+  instead of INTERNAL.
 
 ### Output changes
 

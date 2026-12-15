@@ -481,3 +481,33 @@ describe('readBinPart', () => {
     })
   })
 })
+
+it('a runtime whose TextDecoder has no utf-16le gives UNSUPPORTED_RUNTIME at the first string read (XLSB-11)', async () => {
+  const Real = TextDecoder
+  // biome-ignore lint/complexity/useArrowFunction: the stub is called with new, which an arrow function cannot take
+  vi.stubGlobal('TextDecoder', function (label = 'utf-8', options?: object) {
+    if (/^utf-16/i.test(label)) throw new RangeError('not supported')
+    return new Real(label, options as never)
+  })
+  // The decoder is created once per module: a fresh copy of the module has none yet.
+  vi.resetModules()
+  try {
+    const fresh = await import('../../../../src/formats/xlsb/records.ts')
+    const seen: unknown[] = []
+    await fresh.readRecords(fromArray([r(6, wide('ab'))]), 'p.bin', ctx(), (_t, d) => {
+      seen.push(outcome(() => d.wideString(0)))
+      return true
+    })
+    expect(seen).toEqual([
+      expect.objectContaining({
+        name: 'DocError',
+        code: 'UNSUPPORTED_RUNTIME',
+        message: "This runtime's TextDecoder has no utf-16le decoder, which XLSB files need",
+        part: 'p.bin',
+      }),
+    ])
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
+})

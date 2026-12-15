@@ -50,8 +50,9 @@ const EMPTY_CHUNK = new Uint8Array(0)
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
  * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across chunks is charged to `ctx.held`
  * (HELD.tagChar a character) until it ends, so one longer than about a third of `maxHeldBytes` throws `DocError`
- * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. Errors from `handler`, `chunks` and the scheduler (such as the signal's
- * reason) pass through unchanged.
+ * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. A runtime whose TextDecoder lacks the decoder the part needs (UTF-16,
+ * see createXmlDecoder) throws `DocError` UNSUPPORTED_RUNTIME with `part`. Errors from `handler`, `chunks` and the
+ * scheduler (such as the signal's reason) pass through unchanged.
  *
  * What the decoder could not decode (a declared encoding the runtime lacks, bytes replaced with U+FFFD; see
  * createXmlDecoder) is reported to `ctx.decoding` as `part` when the parse ends, also when it fails.
@@ -92,13 +93,11 @@ export async function parseXml(
   }
   try {
     for await (const chunk of chunks) {
-      const text = decoder.decode(chunk, false)
-      run(() => tokenizer.write(text))
+      run(() => tokenizer.write(decoder.decode(chunk, false)))
       await ctx.scheduler.tick()
     }
-    const rest = decoder.decode(EMPTY_CHUNK, true)
     run(() => {
-      tokenizer.write(rest)
+      tokenizer.write(decoder.decode(EMPTY_CHUNK, true))
       tokenizer.end()
     })
   } finally {
@@ -120,13 +119,16 @@ export function unexpectedRoot(name: XmlName, part: string): DocError {
   return new DocError('CORRUPT', `Unexpected root element <${shown}>`, { part })
 }
 
-/** Turns an error of the tokenizer or of namespace resolution into a DocError that names the part. */
+/** Turns an error of the tokenizer, of namespace resolution or of the decoder into a DocError that names the part. */
 function withPart(err: unknown, part: string): unknown {
   if (err instanceof XmlSyntaxError)
     return new DocError('CORRUPT', `Malformed XML in ${part}: ${err.message}`, { part })
   // The tokenizer's depth error keeps its code and limit.
   if (err instanceof DocError && err.limit !== undefined && err.part === undefined)
     return new DocError(err.code, err.message, { part, limit: err.limit })
+  // The decoder's: a runtime without the decoder the part needs.
+  if (err instanceof DocError && err.code === 'UNSUPPORTED_RUNTIME' && err.part === undefined)
+    return new DocError(err.code, err.message, { part, cause: err.cause })
   return err
 }
 

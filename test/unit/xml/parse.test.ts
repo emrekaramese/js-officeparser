@@ -962,3 +962,31 @@ it('reports what the decoder could not decode to the context, also when the pars
     { part: 'y.xml', encoding: undefined, replaced: 2 },
   ])
 })
+
+/** A TextDecoder that knows no UTF-16, as some polyfills. */
+const withoutUtf16 = () => {
+  const Real = TextDecoder
+  // biome-ignore lint/complexity/useArrowFunction: the stub is called with new, which an arrow function cannot take
+  return function (label = 'utf-8', options?: object) {
+    if (/^utf-16/i.test(label)) throw new RangeError(`The "${label}" encoding is not supported`)
+    return new Real(label, options as never)
+  }
+}
+it('a runtime whose TextDecoder has no UTF-16 gives UNSUPPORTED_RUNTIME for a UTF-16 part, naming the part (CEK-12)', async () => {
+  vi.stubGlobal('TextDecoder', withoutUtf16())
+  try {
+    async function* utf16be() {
+      yield Uint8Array.of(0xfe, 0xff, 0x00, 0x3c, 0x00, 0x61, 0x00, 0x2f, 0x00, 0x3e) // <a/>
+    }
+    const ignore: XmlHandler = { start() {}, end() {}, text() {} }
+    await expect(parseXml(utf16be(), ignore, createCtx(resolveOptions({})), 'x.xml')).rejects.toMatchObject({
+      name: 'DocError',
+      code: 'UNSUPPORTED_RUNTIME',
+      message: "This runtime's TextDecoder has no utf-16be decoder, which the part needs",
+      part: 'x.xml',
+    })
+    expect(await run(`<p:a ${P}>ok</p:a>`)).toBe('+p:a "ok" -a')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

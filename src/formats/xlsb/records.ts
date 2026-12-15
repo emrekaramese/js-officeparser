@@ -90,7 +90,8 @@ const f64Bytes = new Uint8Array(8)
 const f64View = new DataView(f64Bytes.buffer)
 /**
  * Created on the first string read, never when the module loads, so importing the package cannot throw on a runtime
- * without the UTF-16 decoder. `ignoreBOM` keeps a leading U+FEFF as text.
+ * without the UTF-16 decoder; such a runtime gets DocError UNSUPPORTED_RUNTIME there. `ignoreBOM` keeps a leading
+ * U+FEFF as text.
  */
 let utf16: InstanceType<typeof TextDecoder> | undefined
 
@@ -163,7 +164,17 @@ export class RecordData {
   #chars(at: number, cch: number): string {
     // Compared with a division, so `cch` never overflows and never becomes an allocation size before it is checked.
     if (cch > (this.size - at) / 2) throw corrupt('A BIFF12 string runs past the end of its record', this.#part)
-    utf16 ??= new TextDecoder('utf-16le', { ignoreBOM: true })
+    if (utf16 === undefined) {
+      try {
+        utf16 = new TextDecoder('utf-16le', { ignoreBOM: true })
+      } catch (err) {
+        throw new DocError(
+          'UNSUPPORTED_RUNTIME',
+          "This runtime's TextDecoder has no utf-16le decoder, which XLSB files need",
+          { part: this.#part, cause: err },
+        )
+      }
+    }
     // A decoded string is new and owns its memory (at most half a record), so it is not detached.
     return utf16.decode((this.#bytes as Uint8Array).subarray(at, at + 2 * cch))
   }

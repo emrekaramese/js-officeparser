@@ -83,7 +83,8 @@ export function extractText(input: Input, options?: ExtractOptions): Promise<str
  * - with the caller's own read error when reading the input fails (a failing stream or Blob);
  * - with `signal.reason` when the signal is aborted;
  * - with an Error whose message is that of the UNSUPPORTED_RUNTIME error, when the runtime lacks what reading the
- *   file needs: DecompressionStream('deflate-raw') for a compressed part, when no inflateRaw is given;
+ *   file needs: DecompressionStream('deflate-raw') for a compressed part when no inflateRaw is given, or a UTF-16
+ *   TextDecoder for a part in UTF-16;
  * - with an unexpected internal error, rethrown as it is: a bug of this library.
  *
  * Every document problem resolves to a format instead: for a broken file or one over a limit the result is what its
