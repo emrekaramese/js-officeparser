@@ -11,6 +11,8 @@
 
 - `extract` gives the event loop a turn after every 50 ms of parsing without a `signal` too; before, a call without a
   signal could block it for the whole read of a stored or `inflateRaw`-decoded part.
+- While `performance.now()` stands still during CPU-only work, as in Cloudflare Workers, the library also gives the
+  event loop a turn after every 1,024 steps of work.
 
 ## 2.4.1
 

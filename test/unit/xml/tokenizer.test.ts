@@ -399,17 +399,41 @@ describe('linear time on adversarial input', () => {
     }
     t.end()
   }
+  // D16: each input is built at half and at full size and fed five times at each, 7 characters a write. The median
+  // time at full size is less than three times the one at half size; a quadratic tokenizer gives four. The times are
+  // tens of milliseconds, so on a loaded machine (the whole suite in parallel) one ratio may reach three by chance: a
+  // failed test measures again, at most twice, while a quadratic tokenizer gives four every time.
+  const median = (xml: string): number => {
+    const times: number[] = []
+    for (let k = 0; k < 5; k++) {
+      const started = performance.now()
+      feed(xml, 7)
+      times.push(performance.now() - started)
+    }
+    return times.sort((a, b) => a - b)[2] as number
+  }
+  const ratio = (half: string, full: string): number => median(full) / median(half)
   it.each([
-    ['a comment', `<a><!--${'- '.repeat(big / 2)}--></a>`],
-    ['a CDATA section', `<a><![CDATA[${']'.repeat(big)}]]></a>`],
-    ['a processing instruction', `<a><?pi ${'?'.repeat(big)}?></a>`],
-    ['an attribute value', `<a v="${'>'.repeat(big)}"/>`],
-    ['text', `<a>${'x'.repeat(big)}</a>`],
-    ['references', `<a>${'&amp;'.repeat(big / 4)}</a>`],
-    // As many attributes as a tag may have, with names long enough to make about 2M characters.
-    ['attributes', `<a ${Array.from({ length: 4_096 }, (_, i) => `a${i}${'n'.repeat(500)}=''`).join(' ')}/>`],
-  ])('stays linear for %s of about 2M characters fed 7 at a time', (_, xml) => {
-    expect(() => feed(xml, 7)).not.toThrow()
+    ['a comment', (n: number) => `<a><!--${'- '.repeat(n / 2)}--></a>`],
+    ['a CDATA section', (n: number) => `<a><![CDATA[${']'.repeat(n)}]]></a>`],
+    ['a processing instruction', (n: number) => `<a><?pi ${'?'.repeat(n)}?></a>`],
+    ['an attribute value', (n: number) => `<a v="${'>'.repeat(n)}"/>`],
+    ['text', (n: number) => `<a>${'x'.repeat(n)}</a>`],
+    ['references', (n: number) => `<a>${'&amp;'.repeat(n / 4)}</a>`],
+  ] as const)(
+    'stays linear for %s of about 2M characters fed 7 at a time',
+    { timeout: 60_000, retry: 2 },
+    (_, make) => {
+      expect(ratio(make(big / 2), make(big))).toBeLessThan(3)
+    },
+  )
+  // As many attributes as a tag may have, with names long enough to make about 2M characters: their number and the
+  // length of their names are doubled apart.
+  const attributes = (count: number, name: number): string =>
+    `<a ${Array.from({ length: count }, (_, i) => `a${i}${'n'.repeat(name)}=''`).join(' ')}/>`
+  it('stays linear for attributes of about 2M characters fed 7 at a time', { timeout: 60_000, retry: 2 }, () => {
+    expect(ratio(attributes(2_048, 500), attributes(4_096, 500))).toBeLessThan(3)
+    expect(ratio(attributes(4_096, 250), attributes(4_096, 500))).toBeLessThan(3)
   })
 })
 

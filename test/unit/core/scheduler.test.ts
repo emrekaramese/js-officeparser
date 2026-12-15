@@ -1,4 +1,4 @@
-import { createScheduler } from '../../../src/core/scheduler.ts'
+import { createScheduler, FROZEN_CLOCK_TICKS, type Scheduler } from '../../../src/core/scheduler.ts'
 
 /** Returns what `fn` throws (fails the test when it does not throw). */
 function thrown(fn: () => void): unknown {
@@ -20,6 +20,39 @@ async function yieldsDuring(run: () => Promise<void>): Promise<boolean> {
   clearTimeout(timer)
   return fired
 }
+
+/** Runs `n` ticks of `s` in turn. */
+const ticks = (s: Scheduler, n: number) => async (): Promise<void> => {
+  for (let i = 0; i < n; i++) await s.tick()
+}
+
+it('yields every FROZEN_CLOCK_TICKS ticks while the clock stands still, with or without a signal', async () => {
+  expect(FROZEN_CLOCK_TICKS).toBe(1024) // first: a missing export imports as undefined and would make the loops empty
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  try {
+    for (const signal of [undefined, new AbortController().signal]) {
+      const s = createScheduler(signal)
+      expect(await yieldsDuring(ticks(s, FROZEN_CLOCK_TICKS - 1))).toBe(false)
+      expect(await yieldsDuring(ticks(s, 1))).toBe(true)
+      expect(await yieldsDuring(ticks(s, FROZEN_CLOCK_TICKS - 1))).toBe(false)
+      expect(await yieldsDuring(ticks(s, 1))).toBe(true)
+    }
+  } finally {
+    now.mockRestore()
+  }
+})
+it('does not count ticks while the clock moves, however little', async () => {
+  expect(FROZEN_CLOCK_TICKS).toBe(1024)
+  let t = 0
+  // A tick reads the clock once: 2,048 ticks take about 10 ms of it, less than the 50 ms slice.
+  const now = vi.spyOn(performance, 'now').mockImplementation(() => (t += 0.005))
+  try {
+    const s = createScheduler(new AbortController().signal)
+    expect(await yieldsDuring(ticks(s, 2 * FROZEN_CLOCK_TICKS))).toBe(false)
+  } finally {
+    now.mockRestore()
+  }
+})
 
 it('check throws the abort reason', () => {
   const c = new AbortController()

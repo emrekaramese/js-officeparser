@@ -4,12 +4,17 @@ export interface Scheduler {
   check(): void
   /**
    * Calls check(). When more than the time slice has passed since the last yield, yields to a macrotask, with or
-   * without a signal, so that timers and other callers get a turn; then checks the signal again.
+   * without a signal, so that timers and other callers get a turn; then checks the signal again. While
+   * performance.now() stands still, as in Cloudflare Workers during CPU-only work, it also yields after every
+   * FROZEN_CLOCK_TICKS ticks.
    */
   tick(): Promise<void>
 }
 
 const DEFAULT_SLICE_MS = 50
+
+/** Ticks with an unchanged performance.now() after which tick() yields anyway (workerd's frozen clock). */
+export const FROZEN_CLOCK_TICKS = 1024
 
 const immediate = (globalThis as { setImmediate?: (callback: () => void) => unknown }).setImmediate
 const timeout = setTimeout
@@ -31,6 +36,9 @@ export function later(callback: () => void): void {
  */
 export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_SLICE_MS): Scheduler {
   let lastYield = performance.now()
+  // The last reading of the clock, and how many ticks in a row read it unchanged.
+  let lastNow = lastYield
+  let frozen = 0
   const check = (): void => {
     if (signal?.aborted) throw signal.reason
   }
@@ -38,10 +46,18 @@ export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_
     check,
     async tick(): Promise<void> {
       check()
-      if (performance.now() - lastYield > sliceMs) {
+      const now = performance.now()
+      if (now === lastNow) frozen++
+      else {
+        lastNow = now
+        frozen = 0
+      }
+      if (now - lastYield > sliceMs || frozen >= FROZEN_CLOCK_TICKS) {
         await yieldToMacrotask()
         // The time spent waiting for the timer does not count towards the next slice.
         lastYield = performance.now()
+        lastNow = lastYield
+        frozen = 0
         check()
       }
     },

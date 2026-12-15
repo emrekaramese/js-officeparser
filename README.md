@@ -561,9 +561,10 @@ const result = await extract(file, { limits: EDGE_LIMITS, signal: AbortSignal.ti
 - **Timeouts.** An aborted `signal` makes `extract` reject with `signal.reason` (a `TimeoutError` for
   `AbortSignal.timeout`). With a signal, the library checks it between chunks of work and gives the event loop a turn
   about every 50 ms, so the timer can fire during a long extraction.
-- **Cloudflare Workers.** `performance.now()` does not advance during CPU-only work there. The library may therefore
-  never yield, and an `AbortSignal.timeout` may not fire in the middle of a parse. On Workers, the platform's CPU time
-  limit and the byte and output limits (`EDGE_LIMITS`) bound the work instead.
+- **Cloudflare Workers.** `performance.now()` does not advance during CPU-only work there, so the library also gives the
+  event loop a turn after every 1,024 steps of work while the clock stands still. Whether an `AbortSignal.timeout` then
+  fires in the middle of a parse on Workers is not tested; the platform's CPU time limit and the byte and output limits
+  (`EDGE_LIMITS`) bound the work.
 - **Node.js servers.** The most robust setup runs each extraction in a worker thread with a memory cap and a deadline.
   The thread is terminated when the deadline passes, even in the middle of CPU-bound work.
 

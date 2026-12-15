@@ -549,15 +549,30 @@ describe('A11: a timeout fires during a long extraction: it rejects with the Tim
   it('deflated deck, read with a synchronous options.inflateRaw', async () => {
     await timesOut(buildPptx({ slides }), { inflateRaw })
   })
-  it('with inflateRaw, inside one large part: the part is parsed slice by slice, not in one go', async () => {
-    const big = buildPptx({
-      slides: [{ shapes: shape.textBox(Array.from({ length: 150_000 }, (_, i) => `paragraph ${i}`)) }],
-    })
-    let start = performance.now()
-    expect((await extract(big, { inflateRaw })).status).toBe('ok')
-    const whole = performance.now() - start
-    start = performance.now()
-    await timesOut(big, { inflateRaw }) // the timer fires at the first yield after 10 ms
+  it('with inflateRaw, inside one large part: the part is parsed slice by slice, not in one go', {
+    timeout: 120_000,
+  }, async () => {
+    // D13: the part grows until reading it whole takes 450 ms here (at most four doublings), so that the 10 ms timer
+    // and the 50 ms slice are small beside it on any machine. From 1,200,000 paragraphs on, the deck goes over
+    // DEFAULT_LIMITS.maxBlocks and its slide part over maxEntryBytes: a cut read would end early, so both are lifted.
+    const limits = { maxBlocks: Infinity, maxOutputChars: Infinity, maxEntryBytes: Infinity, maxTotalBytes: Infinity }
+    const deck = (n: number) =>
+      buildPptx({ slides: [{ shapes: shape.textBox(Array.from({ length: n }, (_, i) => `paragraph ${i}`)) }] })
+    const timed = async (bytes: Uint8Array): Promise<number> => {
+      const start = performance.now()
+      expect((await extract(bytes, { inflateRaw, limits })).status).toBe('ok')
+      return performance.now() - start
+    }
+    let paragraphs = 150_000
+    let big = deck(paragraphs)
+    let whole = await timed(big)
+    for (let k = 0; k < 4 && whole < 450; k++) {
+      paragraphs *= 2
+      big = deck(paragraphs)
+      whole = await timed(big)
+    }
+    const start = performance.now()
+    await timesOut(big, { inflateRaw, limits }) // the timer fires at the first yield after 10 ms
     const stopped = performance.now() - start
     // Yields come about every 50 ms of work; without them inside the part, the timer could only fire after it.
     expect(stopped).toBeLessThan(whole / 3)
