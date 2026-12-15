@@ -20,7 +20,8 @@ export interface ByteSource {
  *   over a SharedArrayBuffer, which is copied once: DecompressionStream and TextDecoder reject views of shared memory,
  *   and another thread could change it during the read.
  * - A Blob is read lazily; each read slices only the requested range.
- * - A ReadableStream is buffered in memory, because reading a ZIP starts at its end.
+ * - A ReadableStream is buffered in memory, because reading a ZIP starts at its end. Chunks of 64 KiB or more are
+ *   kept, not copied; the producer must not change them after enqueueing them.
  *
  * Rejects with `signal.reason` when the signal is already aborted (a stream also checks it after every chunk),
  * with DocError LIMIT_EXCEEDED when the input is larger than `maxInputBytes`, and with InputReadError when the
@@ -44,8 +45,13 @@ export async function toSource(input: Input, maxInputBytes: number, signal?: Abo
     checkSize(input.size, maxInputBytes)
     return blobSource(input)
   }
-  return bytesSource(await bufferStream(input, maxInputBytes, signal))
+  return bufferStream(input, maxInputBytes, signal)
 }
+
+/** A stream chunk smaller than this is copied into a slab rather than kept: countless small chunks are not held. */
+const KEEP_MIN = 65_536
+/** The size of a slab that the stream chunks which are not kept are copied into. */
+const SLAB = 1 << 20
 
 function checkSize(size: number, maxInputBytes: number): void {
   if (size > maxInputBytes) throw tooLarge(maxInputBytes)
@@ -95,11 +101,58 @@ function blobSource(blob: Blob): ByteSource {
   }
 }
 
+/**
+ * Random access to `size` bytes held in consecutive chunks. A read inside one chunk is a view of it; a read across
+ * chunks is a copy of its bytes.
+ */
+export function chunkedSource(chunks: readonly Uint8Array[], size: number): ByteSource {
+  const starts: number[] = []
+  let at = 0
+  for (const chunk of chunks) {
+    starts.push(at)
+    at += chunk.byteLength
+  }
+  return {
+    size,
+    read: async (offset, length) => {
+      checkRange(offset, length, size)
+      if (length === 0) return new Uint8Array(0)
+      // The last chunk that starts at or before `offset`: the one that holds it.
+      let low = 0
+      let high = starts.length - 1
+      while (low < high) {
+        const mid = (low + high + 1) >>> 1
+        if ((starts[mid] as number) <= offset) low = mid
+        else high = mid - 1
+      }
+      const first = chunks[low] as Uint8Array
+      const from = offset - (starts[low] as number)
+      if (from + length <= first.byteLength) return first.subarray(from, from + length)
+      const out = new Uint8Array(length)
+      let written = 0
+      for (let i = low; written < length; i++) {
+        const chunk = chunks[i] as Uint8Array
+        const start = i === low ? from : 0
+        const n = Math.min(chunk.byteLength - start, length - written)
+        out.set(chunk.subarray(start, start + n), written)
+        written += n
+      }
+      return out
+    },
+  }
+}
+
+/**
+ * Reads a stream to its end into a chunkedSource, without joining its chunks. A chunk of KEEP_MIN bytes or more over
+ * an ArrayBuffer at most twice its length is kept as it came. Any other chunk is copied into slabs of SLAB bytes,
+ * filled in turn: so are countless small chunks, shared memory that another thread could change, and a small view
+ * that would keep a large buffer alive.
+ */
 async function bufferStream(
   stream: ReadableStream<Uint8Array>,
   maxInputBytes: number,
   signal: AbortSignal | undefined,
-): Promise<Uint8Array> {
+): Promise<ByteSource> {
   let reader: ReadableStreamDefaultReader<Uint8Array>
   try {
     reader = stream.getReader()
@@ -110,6 +163,14 @@ async function bufferStream(
   const onAbort = (): void => cancelQuietly(reader, signal?.reason)
   signal?.addEventListener('abort', onAbort, { once: true })
   const chunks: Uint8Array[] = []
+  let slab: Uint8Array | undefined
+  let filled = 0
+  // The open slab, cut to what it holds, joins the chunks.
+  const closeSlab = (): void => {
+    if (slab !== undefined && filled > 0) chunks.push(slab.subarray(0, filled))
+    slab = undefined
+    filled = 0
+  }
   let total = 0
   try {
     for (;;) {
@@ -121,7 +182,23 @@ async function bufferStream(
         throw new InputReadError(new TypeError(`ReadableStream chunks must be Uint8Array, got ${typeName(chunk)}`))
       total += chunk.byteLength
       if (total > maxInputBytes) throw tooLarge(maxInputBytes)
-      chunks.push(chunk)
+      const length = chunk.byteLength
+      if (length === 0) continue
+      const buffer = chunk.buffer
+      if (length >= KEEP_MIN && isArrayBuffer(buffer) && buffer.byteLength <= 2 * length) {
+        closeSlab()
+        // A plain view of the same memory: a Buffer or a Uint8Array from another realm becomes an ordinary Uint8Array.
+        chunks.push(new Uint8Array(buffer, chunk.byteOffset, length))
+        continue
+      }
+      for (let at = 0; at < length; ) {
+        slab ??= new Uint8Array(SLAB)
+        const n = Math.min(SLAB - filled, length - at)
+        slab.set(chunk.subarray(at, at + n), filled)
+        filled += n
+        at += n
+        if (filled === SLAB) closeSlab()
+      }
     }
   } catch (err) {
     cancelQuietly(reader, err)
@@ -129,13 +206,8 @@ async function bufferStream(
   } finally {
     signal?.removeEventListener('abort', onAbort)
   }
-  const out = new Uint8Array(total)
-  let at = 0
-  for (const chunk of chunks) {
-    out.set(chunk, at)
-    at += chunk.byteLength
-  }
-  return out
+  closeSlab()
+  return chunkedSource(chunks, total)
 }
 
 async function nextChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal | undefined) {

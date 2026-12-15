@@ -6,9 +6,10 @@ import type { ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { storedDocx } from '../helpers/adversarial.ts'
-import { asFailure, minimalDocx } from '../helpers/common.ts'
+import { asFailure, minimalDocx, split, streamOf } from '../helpers/common.ts'
 import { docxFiles, w } from '../helpers/docx.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
+import { largeDocument } from '../helpers/samples.ts'
 import { zip } from '../helpers/zip.ts'
 
 /** `n` bytes that do not compress, the same on every run (xorshift32). */
@@ -242,4 +243,9 @@ describe('a runtime without DecompressionStream', () => {
     )
     expect(asFailure(await extract(minimalDocx())).error.code).toBe('UNSUPPORTED_RUNTIME')
   })
+})
+
+it.each(['docx', 'xlsx', 'pptx', 'xlsb'] as const)('extracts a %s stream in odd chunks like its bytes', async (f) => {
+  const bytes = largeDocument(f, 3000)
+  expect(await extract(streamOf(split(bytes, [1, 7, 70_000, 3, 65_536])))).toEqual(await extract(bytes))
 })

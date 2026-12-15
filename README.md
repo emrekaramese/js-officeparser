@@ -229,7 +229,8 @@ The input is the file's content, never a file path:
 - **`Blob` or `File`.** Only the byte ranges that are needed are read. In Node.js, `fs.openAsBlob(path)` gives a Blob
   backed by the file (stable since Node.js 22.17). In a browser, pass the `File` from an `<input type="file">`.
 - **`ReadableStream<Uint8Array>`**, such as `response.body` of a `fetch`. It is buffered in memory, up to
-  `maxInputBytes`, because a ZIP file is read from its end.
+  `maxInputBytes`, because a ZIP file is read from its end. Chunks of 64 KiB or more are kept as they are, not copied:
+  do not change them after enqueueing them.
 
 ### Options
 

@@ -1,8 +1,10 @@
 import { Readable } from 'node:stream'
 import { runInNewContext } from 'node:vm'
+import fc from 'fast-check'
 import { InputReadError } from '../../../src/api/errors.ts'
 import { assertInput } from '../../../src/api/options.ts'
 import { toSource } from '../../../src/io/source.ts'
+import { split, streamOf } from '../../helpers/common.ts'
 
 const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251)
 /** A stream is cancelled in a setImmediate after the read fails (see cancelQuietly); this one runs after it. */
@@ -255,4 +257,42 @@ it('concatenates stream chunks in order', async () => {
   })
   const s = await toSource(stream, 100)
   expect([...(await s.read(0, s.size))]).toEqual([0, 1, 2, 200, 201, 0, 1])
+})
+
+it('reads the same bytes whatever the chunking (D03)', async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.uint8Array({ maxLength: 300_000 }),
+      fc.array(fc.integer({ min: 1, max: 100_000 })),
+      fc.nat(),
+      fc.nat(),
+      async (bytes, lengths, a, b) => {
+        const src = await toSource(streamOf(split(bytes, lengths)), 1e9)
+        const off = bytes.length === 0 ? 0 : a % bytes.length
+        const len = b % (bytes.length - off + 1)
+        expect(src.size).toBe(bytes.length)
+        expect(await src.read(off, len)).toEqual(bytes.subarray(off, off + len))
+      },
+    ),
+    { numRuns: 200 },
+  )
+})
+it('keeps large chunks as they are: a read inside one shares its memory, one across them is a copy', async () => {
+  const big = [new Uint8Array(256 * 1024).fill(1), new Uint8Array(256 * 1024).fill(2)]
+  const src = await toSource(streamOf(big), 1e9)
+  expect((await src.read(10, 100)).buffer).toBe(big[0]?.buffer)
+  expect((await src.read(256 * 1024 + 5, 10)).buffer).toBe(big[1]?.buffer)
+  expect([...(await src.read(256 * 1024 - 2, 4))]).toEqual([1, 1, 2, 2])
+})
+it('copies small chunks, chunks of shared memory and small views of large buffers into its own slabs', async () => {
+  const small = Array.from({ length: 100 }, (_, i) => Uint8Array.of(i))
+  const shared = new Uint8Array(new SharedArrayBuffer(128 * 1024))
+  const parent = new Uint8Array(1024 * 1024)
+  const view = parent.subarray(0, 100 * 1024) // ≥ 64 KiB, but its buffer is more than twice its length
+  const src = await toSource(streamOf([...small, shared, view]), 1e9)
+  // The 100 one-byte chunks share one slab, so two reads inside them share its memory. Kept as they came, each read
+  // would cross 50 chunks and be a fresh copy.
+  expect((await src.read(0, 50)).buffer).toBe((await src.read(50, 50)).buffer)
+  expect((await src.read(100, 10)).buffer).not.toBe(shared.buffer)
+  expect((await src.read(100 + 128 * 1024, 10)).buffer).not.toBe(parent.buffer)
 })

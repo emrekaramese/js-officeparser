@@ -120,3 +120,26 @@ export function asFailure(r: ExtractResult): ExtractFailure {
   if (r.status !== 'error') return expect.fail(`Expected a failed result, got ${JSON.stringify(r)}`)
   return r
 }
+
+/** A ReadableStream that enqueues `chunks` as they are, then closes. */
+export function streamOf(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const x of chunks) c.enqueue(x)
+      c.close()
+    },
+  })
+}
+
+/** Splits `bytes` at the given lengths, in turn, then keeps the rest as the last chunk. */
+export function split(bytes: Uint8Array, lengths: readonly number[]): Uint8Array[] {
+  const out: Uint8Array[] = []
+  let at = 0
+  for (const n of lengths) {
+    if (at >= bytes.length) break
+    out.push(bytes.slice(at, at + n))
+    at += n
+  }
+  if (at < bytes.length) out.push(bytes.slice(at))
+  return out
+}

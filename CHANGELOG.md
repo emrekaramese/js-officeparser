@@ -19,6 +19,8 @@
 - `detectFormat` rejects with that message in such a runtime, instead of a `ReferenceError`.
 - `UNSUPPORTED_FORMAT` messages no longer name a release; the message for a PDF lists every format the entry point
   reads natively ("DOCX, XLSX, PPTX and XLSB" at the root).
+- A `ReadableStream` input is read from its chunks without being joined, so it is held once in memory; chunks of
+  64 KiB or more are kept as they are, not copied.
 
 ## 2.4.1
 
