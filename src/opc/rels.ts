@@ -47,6 +47,17 @@ export type RelKind = (typeof FOLLOWED)[number]
 const CODES: ReadonlyMap<string, number> = new Map(FOLLOWED.map((kind, i) => [kind, i + 1]))
 
 /** A relationship that is followed: internal (no TargetMode="External"), of a kind in FOLLOWED. */
+/**
+ * What tells a Rels whether the archive has an entry of a name: the package itself, never a closure made for one
+ * package. Optimized code may keep a function it called; a shared method keeps nothing, while a closure would keep its
+ * package, with every part and rels text it holds, until other code replaces it.
+ */
+export interface PartLookup {
+  has(part: string): boolean
+}
+
+const NO_PARTS: PartLookup = { has: () => false }
+
 export interface Relationship {
   readonly id: string
   readonly kind: RelKind
@@ -74,12 +85,12 @@ export function relKind(type: string): string {
  */
 export class Rels {
   /** No relationships: a part without a rels part, or one whose rels part was skipped. */
-  static readonly EMPTY: Rels = new Rels('', new Int32Array(0), '', () => false, new Int32Array(0))
+  static readonly EMPTY: Rels = new Rels('', new Int32Array(0), '', NO_PARTS, new Int32Array(0))
   readonly #text: string
   /** Per relationship, in document order: the end of its Id in #text, the end of its target, its kind's code. */
   readonly #entries: Int32Array
   readonly #source: string
-  readonly #has: (part: string) => boolean
+  readonly #parts: PartLookup
   /** The relationships' indexes sorted by Id, then by index (see sortById). */
   readonly #order: Int32Array
   /** 1 at the index of each relationship whose target was asked for (see targetAt); made when the first one is. */
@@ -89,11 +100,11 @@ export class Rels {
   #keptChars = 0
 
   /** See RelsReader.rels. */
-  constructor(text: string, entries: Int32Array, source: string, has: (part: string) => boolean, order: Int32Array) {
+  constructor(text: string, entries: Int32Array, source: string, parts: PartLookup, order: Int32Array) {
     this.#text = text
     this.#entries = entries
     this.#source = source
-    this.#has = has
+    this.#parts = parts
     this.#order = order
   }
 
@@ -192,9 +203,9 @@ export class Rels {
   /** The part the target `target`, as written, names from the source part (see targetAt). */
   #resolve(target: string): string {
     const decoded = resolveTarget(this.#source, target)
-    if (this.#has(decoded)) return decoded
+    if (this.#parts.has(decoded)) return decoded
     const undecoded = resolveTargetUndecoded(this.#source, target)
-    return undecoded !== decoded && this.#has(undecoded) ? undecoded : decoded
+    return undecoded !== decoded && this.#parts.has(undecoded) ? undecoded : decoded
   }
 
   /** The relationship whose Id is `id` (see indexOf); undefined when there is none or it is not followed. */
@@ -373,12 +384,12 @@ export class RelsReader implements XmlHandler {
   text(): void {}
 
   /**
-   * The relationships read, whose internal targets resolve against the part name `sourcePart`; `has` tells whether
-   * the archive has an entry of a name (see Rels.targetAt). Sorting them by Id awaits `tick` now and then (sortById).
+   * The relationships read, whose internal targets resolve against the part name `sourcePart`; `parts` tells whether
+   * the archive has an entry of a name (see Rels.targetAt, PartLookup). Sorting them by Id awaits `tick` now and then (sortById).
    */
-  async rels(sourcePart: string, has: (part: string) => boolean, tick: () => Promise<void>): Promise<Rels> {
+  async rels(sourcePart: string, parts: PartLookup, tick: () => Promise<void>): Promise<Rels> {
     const text = this.#text.take()
     const entries = this.#entries.toArray()
-    return new Rels(text, entries, sourcePart, has, await sortById(text, entries, tick))
+    return new Rels(text, entries, sourcePart, parts, await sortById(text, entries, tick))
   }
 }

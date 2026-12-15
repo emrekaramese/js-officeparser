@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- An extraction no longer leaves its OOXML package alive until the next one. The package gave its relationships a
+  function of its own to look parts up, and optimized code could keep that function, and through it the package with
+  the parts and relationships text it had read (some 8 to 15 MB for a deck of thousands of relationships).
+
 ## 2.5.0
 
 ### Added

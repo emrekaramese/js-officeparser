@@ -66,7 +66,6 @@ class Package implements OpcPackage {
   readonly defaults: ReadonlyMap<string, string>
   /** By the key of the rels part. A failed read stays cached too, so a part is never read twice. */
   private readonly relsCache = new Map<string, Promise<Rels>>()
-  private readonly hasPart = (part: string): boolean => this.has(part)
 
   constructor(zip: ZipArchive, ctx: Ctx, types: ContentTypes) {
     this.zip = zip
@@ -120,7 +119,7 @@ class Package implements OpcPackage {
       )
     const reader = new RelsReader()
     await parseXml(inflateEntry(this.zip, entry, this.ctx, true), reader, this.ctx, entry.name)
-    return reader.rels(source, this.hasPart, () => this.ctx.scheduler.tick())
+    return reader.rels(source, this, () => this.ctx.scheduler.tick())
   }
 }
 
