@@ -39,6 +39,29 @@ it('has a one-line description in the present tense and keywords for what it rea
   }
 })
 
+it('names no format it does not read, and no use it does not serve, among its keywords', () => {
+  const keywords: string[] = pkg.keywords
+  const notRead = ['csv', 'tsv', 'html', 'epub', 'tex', 'latex', 'txt', 'md', 'odg', 'pdf']
+  for (const keyword of [...notRead, 'ocr', 'markdown', 'rag', 'llm', 'libreoffice'])
+    expect(keywords, keyword).not.toContain(keyword)
+})
+
+it('names browsers and edge runtimes only where CI runs the package in them (roadmap v2 §7.5)', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+  const environments = readFileSync('docs/environments.md', 'utf8')
+  const browser =
+    /\bbrowsers?\b/i.test(pkg.description) ||
+    pkg.keywords.includes('browser') ||
+    /^\| Chromium +\| Tested in CI/m.test(environments)
+  const workerd =
+    /\bedge\b|\bworkers\b/i.test(pkg.description) ||
+    pkg.keywords.includes('edge') ||
+    pkg.keywords.includes('cloudflare-workers') ||
+    /^\| Cloudflare Workers[^|]*\| Tested in CI/m.test(environments)
+  if (browser) expect(ci).toContain('- run: pnpm smoke:browser\n')
+  if (workerd) expect(ci).toContain('- run: pnpm smoke:workerd\n')
+})
+
 it('exports js-officeparser/libreoffice for Node.js, with its types and its size budget', () => {
   expect(pkg.exports['./libreoffice'].node).toEqual({
     import: { types: './dist/libreoffice.d.ts', default: './dist/libreoffice.js' },

@@ -107,7 +107,7 @@ it('checks the built package on the real files: Node 24, the lowest Node, Bun an
     ]),
   ).toBe(true)
 })
-it('runs the built ES module in headless Chrome, and builds before the oracle', () => {
+it('runs the built ES module in headless Chrome and in workerd, and builds before the oracle', () => {
   const jobs = jobsOf('ci.yml')
   expect(
     inOrder(jobs.get('browser') ?? '', [
@@ -117,6 +117,7 @@ it('runs the built ES module in headless Chrome, and builds before the oracle', 
     ]),
   ).toBe(true)
   expect(inOrder(jobs.get('libreoffice') ?? '', ['- run: pnpm build\n', '- run: pnpm test:oracle\n'])).toBe(true)
+  expect(inOrder(jobs.get('workerd') ?? '', ['- run: pnpm build\n', '- run: pnpm smoke:workerd\n'])).toBe(true)
 })
 it('publishes from a pushed tag through npm trusted publishing, and only the tarball the checks tested (DX-14, TEST-15)', () => {
   const release = readFileSync('.github/workflows/release.yml', 'utf8')
