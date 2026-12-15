@@ -286,9 +286,12 @@ async function main(args) {
     return 2
   }
   // Imported at run time: dist/ does not exist where only the tests run, and a static import would fail the typecheck.
-  const { extract } = /** @type {typeof import('../src/index.ts')} */ (
-    await import(new URL('../dist/index.js', import.meta.url).href)
-  )
+  const library = new URL('../dist/index.js', import.meta.url)
+  if (!existsSync(library)) {
+    process.stderr.write('dist/index.js not found: run pnpm build first\n')
+    return 2
+  }
+  const { extract } = /** @type {typeof import('../src/index.ts')} */ (await import(library.href))
   const files = parsed.inputs.flatMap(filesOf)
   /** @type {Sample[]} */
   const samples = []
