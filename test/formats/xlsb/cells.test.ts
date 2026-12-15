@@ -667,6 +667,34 @@ it('rows written out of order are left out with the same warning as XLSX (XP-18)
   await expectParity(spec)
 })
 
+it('keeps only the columns that hold a cell, as XLSX does: a far cell costs one column, no row (XP-1, XP-2)', async () => {
+  // 400 rows × 16,384 columns would pass maxCells (305 rows were kept); 400 rows × 3 used columns do not.
+  const spec: XlsbSpec = {
+    sheets: [
+      {
+        name: 'S',
+        rows: Array.from({ length: 400 }, (_, k) => ({
+          r: k + 1,
+          cells: [
+            { c: 1, t: 'rk' as const, v: k + 1 },
+            { c: 3, t: 'rk' as const, v: 7 },
+            ...(k === 0 ? [{ c: 16384, t: 'rk' as const, v: 9 }] : []),
+          ],
+        })),
+      },
+    ],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec)))
+  expect([r.status, r.warnings, t(r).rows.length, t(r).columnNumbers, t(r).rows[0], t(r).rows[1]]).toEqual([
+    'ok',
+    [],
+    400,
+    [1, 3, 16384],
+    [1, 7, 9],
+    [2, 7, null],
+  ])
+  await expectParity(spec)
+})
 it('a shared string index past the table is left empty with the same warning as XLSX (XLSB-7)', async () => {
   const spec: XlsbSpec = {
     sst: ['yalnız bir'],

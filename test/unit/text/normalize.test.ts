@@ -116,6 +116,50 @@ it('a cell that holds the separator of its format stays one cell: tab never, pip
       .split(' | ')
       .map((cell) => cell.replaceAll('\\|', '|')),
   ).toEqual(plain)
+  expect(csvCells(tableLine(cells, 'csv'))).toEqual(plain)
+})
+/** The fields of a CSV line (RFC 4180): a quoted field ends at a lone '"', and '""' in it is one '"'. */
+function csvCells(line: string): string[] {
+  const cells: string[] = []
+  let i = 0
+  let more = true
+  while (more) {
+    let cell = ''
+    if (line[i] === '"') {
+      for (i++; i < line.length; i++) {
+        if (line[i] !== '"') cell += line[i]
+        else if (line[i + 1] === '"') {
+          cell += '"'
+          i++
+        } else {
+          i++
+          break
+        }
+      }
+    } else while (i < line.length && line[i] !== ',') cell += line[i++]
+    cells.push(cell)
+    more = i < line.length
+    i++
+  }
+  return cells
+}
+it('a line splits back into the lines of its cells in every format, empty cells at the end left out', () => {
+  const cell = fc
+    .array(fc.constantFrom('a', 'b', '|', ',', '"', '\\', ' ', '\t', '\n', '\r\n', NBSP), { maxLength: 8 })
+    .map((pieces) => pieces.join(''))
+  fc.assert(
+    fc.property(fc.array(cell, { maxLength: 6 }), (cells) => {
+      const lines = cells.map(cellLine)
+      while (lines.length > 0 && lines.at(-1) === '') lines.pop()
+      const back = (line: string, split: (line: string) => string[]): string[] => (line === '' ? [] : split(line))
+      expect(back(tableLine(cells, 'tab'), (line) => line.split('\t'))).toEqual(lines)
+      expect(back(tableLine(cells, 'pipe'), (line) => line.split(' | ').map((c) => c.replaceAll('\\|', '|')))).toEqual(
+        lines,
+      )
+      expect(back(tableLine(cells, 'csv'), csvCells)).toEqual(lines)
+    }),
+    { numRuns: 3_000 },
+  )
 })
 
 describe('the one-pass implementation equals the former regular-expression one', () => {

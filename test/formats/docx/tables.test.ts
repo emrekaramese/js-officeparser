@@ -434,6 +434,12 @@ it('counts the line breaks a cell keeps in rows beyond its text towards maxOutpu
   const flat = await read({ body: w.tbl(w.tr(w.tc(w.tbl(w.tr(w.tc(p)), 1))), 1) }, { limits: { maxOutputChars: 10 } })
   expect([flat.status, flat.text, flat.warnings]).toEqual(['ok', 'a bcd', []])
 })
+it('in csv, a cell that holds a table with a comma is quoted whole; the nested table keeps " | "', async () => {
+  const nested = w.tbl(w.tr(tc('1,5') + tc('x')), 2)
+  const block = (await read({ body: w.tbl(w.tr(w.tc(nested + w.para('')) + tc('y')), 2) }, { tableText: 'csv' }))
+    .blocks[0]
+  expect(block?.kind === 'table' && [block.text, block.rows]).toEqual(['"1,5 | x",y', [['1,5 | x', 'y']]])
+})
 // Review Focus 1
 it('writes the rows by tableText; a nested table keeps " | ", and rows are the same in every format', async () => {
   const nested = w.tbl(w.tr(tc('a') + tc('b')) + w.tr(tc('c') + tc('d')), 2)
