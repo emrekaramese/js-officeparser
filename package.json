@@ -1,7 +1,7 @@
 {
   "name": "js-officeparser",
   "version": "2.5.0",
-  "description": "Extracts plain text and structured blocks from Word, Excel and PowerPoint files (legacy and OpenDocument formats being added) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.",
+  "description": "Zero-dependency text extraction for Word, Excel and PowerPoint files (DOCX, XLSX, XLSB, PPTX): plain text and structured blocks with their sources, in Node.js, Bun, Deno and browsers.",
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -94,6 +94,7 @@
   "keywords": [
     "docx",
     "xlsx",
+    "xlsb",
     "pptx",
     "ooxml",
     "office",
@@ -101,15 +102,22 @@
     "excel",
     "powerpoint",
     "text-extraction",
+    "extract-text",
+    "document-parser",
+    "docx-parser",
+    "xlsx-parser",
+    "pptx-parser",
+    "spreadsheet",
+    "presentation",
     "parser",
     "zero-dependency",
+    "typescript",
+    "cli",
     "browser",
-    "edge",
-    "cloudflare-workers",
     "deno",
     "bun",
-    "libreoffice",
-    "xlsb"
+    "cloudflare-workers",
+    "edge"
   ],
   "engines": {
     "node": ">=22.12"

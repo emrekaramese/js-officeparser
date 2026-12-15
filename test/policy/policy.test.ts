@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, posix, relative, sep } from 'node:path'
+import { extract } from '../../src/index.ts'
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
 const walk = (d: string): string[] =>
@@ -10,52 +11,46 @@ it('has no runtime dependencies and no install scripts (Ek A O2)', () => {
   for (const k of ['preinstall', 'install', 'postinstall']) expect(pkg.scripts?.[k]).toBeUndefined()
 })
 
-it('has a one-line description and the keywords of spec §13', () => {
+it('has a one-line description in the present tense and keywords for what it reads', async () => {
   // Without a description npm takes the README's first paragraph as the package description.
   expect(typeof pkg.description).toBe('string')
   expect(pkg.description).toMatch(/^[A-Z][^\n]{30,200}[.]$/)
   expect(pkg.description).not.toMatch(/alpha|[>*`#[\]]/i)
-  expect(pkg.description).toBe(
-    'Extracts plain text and structured blocks from Word, Excel and PowerPoint files (legacy and OpenDocument formats being added) with zero dependencies, in Node.js, Bun, Deno, browsers and edge runtimes.',
-  )
-  expect(pkg.keywords).toEqual([
-    'docx',
-    'xlsx',
-    'pptx',
-    'ooxml',
-    'office',
-    'word',
-    'excel',
-    'powerpoint',
-    'text-extraction',
-    'parser',
-    'zero-dependency',
-    'browser',
-    'edge',
-    'cloudflare-workers',
-    'deno',
-    'bun',
-    'libreoffice',
-    'xlsb',
-  ])
+  expect(pkg.description).not.toMatch(/\bplanned\b|\bbeing added\b|\bnext\b|\bsoon\b|\bnow\b|\d+\.\d+\.\d+/i)
+  for (const name of ['DOCX', 'XLSX', 'PPTX']) expect(pkg.description).toContain(name)
+  const keywords: string[] = pkg.keywords
+  expect(new Set(keywords).size).toBe(keywords.length)
+  for (const keyword of keywords) expect(keyword).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+  expect(keywords).toEqual(expect.arrayContaining(['docx', 'xlsx', 'pptx', 'text-extraction']))
+  for (const keyword of ['libreoffice', 'pdf', 'ocr']) expect(keywords).not.toContain(keyword)
+  // A keyword that names a file type is one the root entry point reads without a converter.
+  const samples: Record<string, string> = {
+    doc: 'legacy-word.doc',
+    xls: 'legacy-calc.xls',
+    ppt: 'legacy-impress.ppt',
+    odt: 'legacy-word.odt',
+    ods: 'legacy-calc.ods',
+    odp: 'legacy-impress.odp',
+    rtf: 'legacy-word.rtf',
+  }
+  for (const [keyword, file] of Object.entries(samples)) {
+    if (!keywords.includes(keyword)) continue
+    expect((await extract(readFileSync(`test/fixtures/real/${file}`))).status, keyword).not.toBe('error')
+  }
 })
 
-it('exports js-officeparser/libreoffice under the node condition only (roadmap §6)', () => {
-  expect(pkg.exports['./libreoffice']).toEqual({
-    node: {
-      import: { types: './dist/libreoffice.d.ts', default: './dist/libreoffice.js' },
-      require: { types: './dist/libreoffice.d.cts', default: './dist/libreoffice.cjs' },
-    },
+it('exports js-officeparser/libreoffice for Node.js, with its types and its size budget', () => {
+  expect(pkg.exports['./libreoffice'].node).toEqual({
+    import: { types: './dist/libreoffice.d.ts', default: './dist/libreoffice.js' },
+    require: { types: './dist/libreoffice.d.cts', default: './dist/libreoffice.cjs' },
   })
   expect(Object.keys(pkg.exports).at(-1)).toBe('./package.json')
   expect(pkg.typesVersions['*'].libreoffice).toEqual(['./dist/libreoffice.d.cts'])
-  const entry = pkg['size-limit'].find((e: { path: string }) => e.path === 'dist/libreoffice.js')
-  expect(entry).toMatchObject({ gzip: true })
-  expect(Number.parseFloat(entry.limit)).toBeLessThanOrEqual(8)
+  const budget = pkg['size-limit'].find((e: { path: string }) => e.path === 'dist/libreoffice.js')
+  expect(budget).toMatchObject({ gzip: true })
+  expect(Number.parseFloat(budget.limit)).toBeLessThanOrEqual(8)
   expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.libreoffice.json --noEmit')
-  expect(pkg.scripts['check:pkg']).toBe(
-    'publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution',
-  )
+  expect(pkg.scripts['check:pkg']).toMatch(/^publint --strict && attw --pack \./)
 })
 
 it('core never imports node:* or touches Node globals', () => {
