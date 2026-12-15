@@ -208,6 +208,8 @@ export class ResultBuilder implements BlockSink {
   readonly #skippedLong = new Set<string>()
   /** More than MAX_SKIPPED parts were skipped: the warning that says so has been given. */
   #skippedMore = false
+  /** The result was handed over (handOver): its blocks and warnings are the builder's own, so nothing may change. */
+  #handedOver = false
   readonly #unsupported = new Map<string, Warning>()
   /** The FORMULA_RESULT_MISSING warning of each part, by partKey. */
   readonly #formulaMissing = new Map<string, Warning>()
@@ -237,6 +239,7 @@ export class ResultBuilder implements BlockSink {
   }
 
   add(block: TextBlock): AddResult {
+    this.#open()
     if (this.#stopped) return 'stopped'
     const made = this.#admit(block)
     if (typeof made === 'string') return made
@@ -256,6 +259,7 @@ export class ResultBuilder implements BlockSink {
    * to its filled columns and that fits whole is added as it is. Tables without columnNumbers keep their full width.
    */
   addTable(t: TableInput): AddResult {
+    this.#open()
     if (this.#stopped) return 'stopped'
     if (!t.rows.some(rowHasText)) return 'empty'
     const rows = t.rawStrings === true ? t.rows : t.rows.map((row) => row.map(normalizeCell))
@@ -337,6 +341,7 @@ export class ResultBuilder implements BlockSink {
 
   /** Reserves a place at the current end of the output. Once the output has stopped, the place is past the cut. */
   placeholder(): BuilderSlot {
+    this.#open()
     const slot = new Slot(this, this.#entries.length)
     if (this.#stopped) slot.cut = true
     else this.#entries.push(slot)
@@ -364,6 +369,7 @@ export class ResultBuilder implements BlockSink {
    * Misuse throws a plain Error: the slot was rolled back, belongs to another sink, or was filled before.
    */
   fill(slot: BuilderSlot, blocks: readonly TextBlock[]): AddResult {
+    this.#open()
     const s = slot as unknown as Slot
     if (s.owner !== this || (!s.cut && this.#entries[s.index] !== s))
       throw new Error('This placeholder is not in the output: it was rolled back or belongs to another sink')
@@ -394,6 +400,7 @@ export class ResultBuilder implements BlockSink {
   }
 
   warnUnsupported(part: string, kind: WarningKind, count = 1): void {
+    this.#open()
     // The kind comes first: it never holds '\n', so the key is unambiguous whatever the part name holds.
     const key = `${kind}\n${partKey(part)}`
     const known = this.#unsupported.get(key)
@@ -411,6 +418,7 @@ export class ResultBuilder implements BlockSink {
    * summed. It never makes the result partial (spec §7.1).
    */
   warnFormulaResultMissing(part: string, count = 1): void {
+    this.#open()
     const key = partKey(part)
     const known = this.#formulaMissing.get(key)
     if (known !== undefined) {
@@ -428,11 +436,13 @@ export class ResultBuilder implements BlockSink {
   }
 
   countHidden(kind: HiddenKind, n = 1): void {
+    this.#open()
     this.#hidden[kind] += n
   }
 
   /** Captures the entries (placeholders included), the output counters and the hidden counts. */
   mark(): BuilderMark {
+    this.#open()
     const state: MarkState = {
       owner: this,
       id: ++this.#marks,
@@ -457,6 +467,7 @@ export class ResultBuilder implements BlockSink {
    *   placeholder is allowed while `m` is never rolled back.
    */
   rollback(m: BuilderMark): void {
+    this.#open()
     const state = m as unknown as MarkState
     if (state.owner !== this) throw new Error('This mark belongs to another builder')
     const voided = this.#voided
@@ -485,6 +496,7 @@ export class ResultBuilder implements BlockSink {
 
   /** Whether a block was added since `m`, placed by fill() included; empty or unfilled placeholders do not count. */
   hasBlocksSince(m: BuilderMark): boolean {
+    this.#open()
     const entries = this.#entries
     for (let i = (m as unknown as MarkState).entries; i < entries.length; i++) {
       const entry = entries[i]
@@ -495,6 +507,7 @@ export class ResultBuilder implements BlockSink {
 
   /** Sets the `path` of every non-heading block added since `m` (placed by fill() included) to `path`, capped. */
   setPathSince(m: BuilderMark, path: readonly string[]): void {
+    this.#open()
     const capped = capPath(path)
     eachBlock(this.#entries, (m as unknown as MarkState).entries, (block) => {
       if (block.kind !== 'heading') block.path = capped.slice()
@@ -509,6 +522,7 @@ export class ResultBuilder implements BlockSink {
    * part, says that more were skipped.
    */
   skipPart(part: string, reason: string): void {
+    this.#open()
     this.#lost = true
     if (this.#skippedMore) return
     const name = partKey(part)
@@ -539,6 +553,7 @@ export class ResultBuilder implements BlockSink {
    * whose recording was cut, see src/xml/recorder.ts), so that it is not lost silently.
    */
   stop(limit: OutputLimit): 'stopped' {
+    this.#open()
     if (this.#stopped) return 'stopped'
     if (this.#failOnLimit) this.#fail(limit)
     return this.#truncate(limit)
@@ -546,6 +561,7 @@ export class ResultBuilder implements BlockSink {
 
   /** Counts one unit in the output: a slide (pptx) or a sheet (xlsx). */
   countUnit(): void {
+    this.#open()
     this.#units++
   }
 
@@ -555,9 +571,43 @@ export class ResultBuilder implements BlockSink {
    * the output counters are out of step with the blocks, which would void the output limits.
    */
   finish(metadata: Metadata, conversion?: Conversion, inputFormat?: InputFormat): ExtractSuccess {
+    this.#open()
     const blocks: Block[] = []
     // Copies: setPathSince sets the path of a stored block. Their arrays are never changed in place.
     eachBlock(this.#entries, 0, (block) => blocks.push({ ...block }))
+    // Copies: warnUnsupported sums into its warning in place.
+    const warnings = this.#warnings.map((warning) => ({ ...warning }))
+    return this.#result(blocks, warnings, metadata, conversion, inputFormat)
+  }
+
+  /**
+   * The result of finish, built without copying: its blocks and warnings are the objects the builder stored (the
+   * entries array itself when it holds no placeholder), so the output is never held twice. The builder then ends:
+   * every later call but `stopped`, `limits` and `isCut` throws a plain Error. Throws as finish does when the output
+   * counters are out of step.
+   */
+  handOver(metadata: Metadata, conversion?: Conversion, inputFormat?: InputFormat): ExtractSuccess {
+    this.#open()
+    const entries = this.#entries
+    let blocks: Block[]
+    if (entries.some((entry) => entry instanceof Slot)) {
+      const placed: Block[] = []
+      eachBlock(entries, 0, (block) => placed.push(block))
+      blocks = placed
+    } else blocks = entries as Block[]
+    const result = this.#result(blocks, this.#warnings, metadata, conversion, inputFormat)
+    this.#handedOver = true
+    return result
+  }
+
+  /** The successful result of `blocks` (in output order) and `warnings`; see finish. */
+  #result(
+    blocks: Block[],
+    warnings: Warning[],
+    metadata: Metadata,
+    conversion: Conversion | undefined,
+    inputFormat: InputFormat | undefined,
+  ): ExtractSuccess {
     const text = blocks.map((block) => block.text).join('\n\n')
     if (blocks.length !== this.#blocks || text.length !== this.#chars)
       throw new Error(
@@ -587,12 +637,16 @@ export class ResultBuilder implements BlockSink {
       stats,
       hidden,
       metadata,
-      // Copies: warnUnsupported sums into its warning in place.
-      warnings: this.#warnings.map((warning) => ({ ...warning })),
+      warnings,
       version: EXTRACTOR_VERSION,
     }
     if (conversion !== undefined) result.conversion = conversion
     return result
+  }
+
+  /** Throws once the result was handed over (handOver): the builder cannot change what it handed over. */
+  #open(): void {
+    if (this.#handedOver) throw new Error('The result was handed over: the builder cannot be used any more')
   }
 
   /** The block `block` becomes, charged to the budget; 'empty' or 'stopped' (truncate mode) when it is not added. */

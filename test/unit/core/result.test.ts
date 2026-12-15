@@ -783,3 +783,39 @@ it('stop cuts the output at a limit as an add that does not fit would; once stop
     }),
   )
 })
+
+it('handOver gives the stored blocks themselves and ends the builder', () => {
+  const b = builder()
+  b.add(p('a'))
+  const slot = b.placeholder()
+  b.add(p('c'))
+  b.fill(slot, [p('b')])
+  const r = b.handOver({ title: 'T' }, undefined, 'pptx')
+  expect([r.status, r.text, r.stats, r.metadata, r.inputFormat]).toEqual([
+    'ok',
+    'a\n\nb\n\nc',
+    { blocks: 3, chars: 7, slides: 0 },
+    { title: 'T' },
+    'pptx',
+  ])
+  for (const call of [
+    () => b.add(p('d')),
+    () => b.finish({}),
+    () => b.handOver({}),
+    () => b.mark(),
+    () => b.skipPart('x', 'y'),
+  ])
+    expect(call).toThrow('The result was handed over')
+})
+it('handOver and finish give equal results', () => {
+  const make = () => {
+    const b = builder({ limits: { maxBlocks: 2 } })
+    b.add(p('a'))
+    b.warnUnsupported('ppt/slides/slide1.xml', 'chart')
+    b.skipPart('ppt/slides/slide2.xml', 'Malformed XML')
+    b.add(p('b'))
+    b.add(p('c'))
+    return b
+  }
+  expect(make().handOver({})).toEqual(make().finish({}))
+})

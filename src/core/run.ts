@@ -241,7 +241,7 @@ class Run {
       // The output budget is full: a normal end.
       if (!(err instanceof StopReading)) throw err
     }
-    return out.finish(metadata, this.#conversion, this.#inputFormat)
+    return out.handOver(metadata, this.#conversion, this.#inputFormat)
   }
 
   /**

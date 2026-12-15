@@ -110,6 +110,19 @@ it('a skipped part named by megabytes of characters is remembered and shown in a
   expect(grown).toBeLessThan(2 * MiB)
 })
 
+it('handOver copies no block: handing 200,000 blocks over costs about their text', () => {
+  const b = new ResultBuilder('pptx', resolveOptions({}))
+  for (let i = 0; i < 200_000; i++)
+    b.add({ kind: 'paragraph', text: `paragraph number ${i % 10}`, path: [], source: src })
+  let r: unknown
+  expect(
+    peakBytes(() => {
+      r = b.handOver({})
+    }),
+  ).toBeLessThan(10 * MiB)
+  expect(r).toBeDefined()
+})
+
 it('thousands of distinct skipped parts with long names: the first 1,000 are named, in bounded memory', () => {
   // 5,000 missing parts named by 1,100 characters that differ only at their end. Each name was shown in two-byte
   // characters (its ellipsis) and remembered by a key of as many: about 4 KiB each, 21 MiB in all.
