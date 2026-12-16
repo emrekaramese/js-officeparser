@@ -76,11 +76,11 @@
 - An extraction no longer leaves its OOXML package alive until the next one. The package gave its relationships a
   function of its own to look parts up, and optimized code could keep that function, and through it the package with
   the parts and relationships text it had read (some 8 to 15 MB for a deck of thousands of relationships).
-- Where `performance.now()` stands still during CPU work, as on Cloudflare Workers, a DOCX or XLSX file gives the event
-  loop a turn about as often as a PPTX or XLSB file, so an `AbortSignal.timeout` fires in the middle of its parse. The
-  steps of an XML part were counted by the chunks it came in, and about a second of parsing passed between two turns:
-  a shorter DOCX or XLSX file was read to its end. An XLSB file counts a step every 512 records, where it counted one
-  every 1,024, so it gives a turn about as often as the others.
+- Where `performance.now()` stands still during CPU work, as on Cloudflare Workers, DOCX, XLSX and XLSB files give the
+  event loop a turn about equally often, so an `AbortSignal.timeout` fires in the middle of their parse. The steps of an
+  XML part were counted by the chunks it came in, and about a second of parsing passed between two turns: a shorter
+  DOCX or XLSX file was read to its end. An XLSB file counted a step every 1,024 records, about twice the work of a
+  step of an XML part; it counts one every 512.
 
 ## 2.5.0
 
