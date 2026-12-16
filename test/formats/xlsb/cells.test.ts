@@ -843,8 +843,19 @@ it('writes a minus before a negative number whose section shows its sign only by
   await expectParity(spec)
 })
 it('counts a dash of any kind, parentheses around the number and CR or DR as the sign of a negative section, as XLSX does', async () => {
-  // Plan 16 decision 22.
-  const codes = ['0;"\u2212"0', '0;0" CR"', '#,##0;#,##0" dr"', '0;"$"(0)', '0;0" (approx.)"', '0;0" CRATES"', '0;_-0']
+  // Plan 16 decisions 22 and 27.
+  const codes = [
+    '0;"\u2212"0',
+    '0;0" CR"',
+    '#,##0;#,##0" dr"',
+    '0;"$"(0)',
+    '0;0" (approx.)"',
+    '0;0" CRATES"',
+    '0;_-0',
+    '0;"(USD) "0" (approx.)"',
+    '0;"(a)"0',
+    '0;(0)',
+  ]
   const values = codes.map(() => -5)
   const spec: XlsbSpec = {
     numFmts: codes.map((code, i) => [164 + i, code] as const),
@@ -853,7 +864,7 @@ it('counts a dash of any kind, parentheses around the number and CR or DR as the
   }
   const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
   expect([t(r).text.split('\t'), t(r).rows]).toEqual([
-    ['\u22125', '5 CR', '5 dr', '$(5)', '-5 (approx.)', '-5 CRATES', '-5'],
+    ['\u22125', '5 CR', '5 dr', '$(5)', '-5 (approx.)', '-5 CRATES', '-5', '-(USD) 5 (approx.)', '-(a)5', '(5)'],
     [values],
   ])
   await expectParity(spec)

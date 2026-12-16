@@ -227,19 +227,42 @@ const DASH = /[-\u2012-\u2015\u2212\uFE63\uFF0D]/
 const CREDIT_OR_DEBIT = /(?<![\p{L}\p{M}\p{N}])(?:cr|dr)(?![\p{L}\p{M}\p{N}])/iu
 
 /**
- * Whether a negative section writes the number's sign itself (Plan 16 decision 22): one of the characters of DASH in
- * its fixed text, parentheses around the number (a '(' before the digits and a ')' after them), or CR or DR as a
- * word. Alignment, fill and locale items (`_-`, `*-`, `[$-409]`) are not part of the fixed text.
+ * Whether a negative section writes the number's sign itself (Plan 16 decisions 22 and 27): one of the characters of
+ * DASH in its fixed text, parentheses that enclose the number, or CR or DR as a word. Alignment, fill and locale items
+ * (`_-`, `*-`, `[$-409]`) are not part of the fixed text.
  */
 function showsSign(s: NumSection): boolean {
   const { prefix, suffix } = s
   return (
     DASH.test(prefix) ||
     DASH.test(suffix) ||
-    (prefix.includes('(') && suffix.includes(')')) ||
+    enclosesNumber(prefix, suffix) ||
     CREDIT_OR_DEBIT.test(prefix) ||
     CREDIT_OR_DEBIT.test(suffix)
   )
+}
+
+/**
+ * Whether the parentheses of a section enclose its number: the text before the digits leaves a '(' open (no ')' after
+ * it closes it there), and the text after them has a ')' that no '(' before it in that text opens. Text in
+ * parentheses on either side, as in `"(USD) "0" (approx.)"`, does not.
+ */
+function enclosesNumber(prefix: string, suffix: string): boolean {
+  let open = 0
+  for (const c of prefix) {
+    if (c === '(') open++
+    else if (c === ')' && open > 0) open--
+  }
+  if (open === 0) return false
+  open = 0
+  for (const c of suffix) {
+    if (c === '(') open++
+    else if (c === ')') {
+      if (open === 0) return true
+      open--
+    }
+  }
+  return false
 }
 
 /**

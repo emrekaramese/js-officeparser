@@ -67,8 +67,9 @@
   `rows` keep the number. The separators are always `,` and `.`. A negative number whose section writes no sign of its
   own (`0.00;[Red]0.00`, `#,##0;#,##0`) is written with a `-` before it (`-1234.10`), where Excel shows the sign only
   by a color, if at all. A hyphen-minus, a minus sign or a dash (`-`, `−`, `‒`, `–`, `—`, `―`, `﹣`, `－`),
-  parentheses around the number, and `CR` or `DR` as a word are a section's own sign (`0;0" CR"` writes `5 CR`); text
-  in parentheses after the number is not (`0;0" (approx.)"` writes `-5 (approx.)`).
+  parentheses around the number (a `(` before it that no `)` closes there, and a `)` after it that no `(` there
+  opens), and `CR` or `DR` as a word are a section's own sign (`0;0" CR"` writes `5 CR`); text in parentheses is not
+  (`0;"(USD) "0" (approx.)"` writes `-(USD) 5 (approx.)`).
 
 ### Fixed
 

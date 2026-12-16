@@ -396,7 +396,7 @@ describe('parsePattern and patternText (XP-3)', () => {
       '\u20131,234',
       '[\u2212]5',
     ])
-    // Parentheses around the number: a '(' before the digits and a ')' after them, anywhere in each text.
+    // Parentheses around the number: a '(' before the digits left open and a ')' after them not opened (decision 27).
     expect([
       shown('0;"$"(0)', -5),
       shown('0;(0)" USD"', -5),
@@ -439,6 +439,31 @@ describe('parsePattern and patternText (XP-3)', () => {
       '-5',
       '-\u20105',
     ])
+  })
+
+  it('counts parentheses as the sign only when a ( left open before the number meets a ) not opened after it', () => {
+    // Plan 16 decision 27. Parentheses that close before the digits or open after them are text, even on both sides.
+    expect([
+      shown('0;"(USD) "0" (approx.)"', -5),
+      shown('0;"(a)"0', -5),
+      shown('0;0"(b)"', -5),
+      shown('0;"(a)"0"(b)"', -5),
+      shown('0;")"0"("', -5),
+    ]).toEqual(['-(USD) 5 (approx.)', '-(a)5', '-5(b)', '-(a)5(b)', '-)5('])
+    // A ( that the text before the digits leaves open and a ) that the text after them has not opened enclose the
+    // number, whatever else the two texts hold.
+    expect([
+      shown('#,##0;(#,##0)', -1234),
+      shown('0;(0)', -5),
+      shown('0;"$"(0)', -5),
+      shown('0;(0)" USD"', -5),
+      shown('0;(0" USD)"', -5),
+      shown('0;"(USD "0")"', -5),
+      shown('0;"(a)("0")"', -5),
+      shown('0;"("0"(b))"', -5),
+      shown('0;"(("0"))"', -5),
+      shown('_(* #,##0_);_(* (#,##0);_(* "-"_)', -1234),
+    ]).toEqual(['(1,234)', '(5)', '$(5)', '(5) USD', '(5 USD)', '(USD 5)', '(a)(5)', '(5(b))', '((5))', '(1,234)'])
   })
 
   it('reads ? as #: a digit only where there is one', () => {

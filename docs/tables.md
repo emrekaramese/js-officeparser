@@ -77,28 +77,29 @@ its reader saw. Colors write nothing, and neither do the spaces and the fill tha
 `* ` in an accounting format). When the section for negative numbers writes no sign of its own, as the second sections
 of `0.00;[Red]0.00` and `#,##0;#,##0`, `text` writes a `-` before the number, where Excel shows the sign only by a
 color, if at all. A sign of its own is a hyphen-minus, a minus sign or a dash (`-`, `−`, `‒`, `–`, `—`, `―`, `﹣`, `－`),
-parentheses around the number (a `(` before the digits and a `)` after them), or `CR` or `DR` as a word in any case;
-text in parentheses after the number, as in `0;0" (approx.)"`, is not. Dates and times are ISO text and percentages are
-written like `56%`.
+parentheses around the number (a `(` before the digits that no `)` closes before them, and a `)` after them that no `(`
+after them opens), or `CR` or `DR` as a word in any case; text in parentheses, as in `0;"(USD) "0" (approx.)"`, is not.
+Dates and times are ISO text and percentages are written like `56%`.
 
-| Format code           | Number           | Text               |
-| --------------------- | ---------------- | ------------------ |
-| `0.00`                | 1234.5           | `1234.50`          |
-| `#,##0`               | 1234567          | `1,234,567`        |
-| `#,##0.00\ "TL"`      | 1234.5           | `1,234.50 TL`      |
-| `"₺"#,##0.00`         | 99.9             | `₺99.90`           |
-| `[$€-407] #,##0.00`   | 1234.5           | `€ 1,234.50`       |
-| `00000`               | 501              | `00501`            |
-| `#,##0.00;(#,##0.00)` | -1234.5          | `(1,234.50)`       |
-| `0.00;[Red]0.00`      | -1234.1          | `-1234.10`         |
-| `#,##0;#,##0`         | -1234            | `-1,234`           |
-| `0;"−"0`              | -5               | `−5`               |
-| `0;0" CR"`            | -5               | `5 CR`             |
-| `0;0" (approx.)"`     | -5               | `-5 (approx.)`     |
-| `0.0" kg"`            | 12.5             | `12.5 kg`          |
-| `# ?/?`               | 0.5              | `0.5`              |
-| `_("$"* #,##0.00_)`   | 1234.5           | `$1,234.50`        |
-| `#,##0`               | 1000000000000000 | `1000000000000000` |
+| Format code               | Number           | Text                 |
+| ------------------------- | ---------------- | -------------------- |
+| `0.00`                    | 1234.5           | `1234.50`            |
+| `#,##0`                   | 1234567          | `1,234,567`          |
+| `#,##0.00\ "TL"`          | 1234.5           | `1,234.50 TL`        |
+| `"₺"#,##0.00`             | 99.9             | `₺99.90`             |
+| `[$€-407] #,##0.00`       | 1234.5           | `€ 1,234.50`         |
+| `00000`                   | 501              | `00501`              |
+| `#,##0.00;(#,##0.00)`     | -1234.5          | `(1,234.50)`         |
+| `0.00;[Red]0.00`          | -1234.1          | `-1234.10`           |
+| `#,##0;#,##0`             | -1234            | `-1,234`             |
+| `0;"−"0`                  | -5               | `−5`                 |
+| `0;0" CR"`                | -5               | `5 CR`               |
+| `0;0" (approx.)"`         | -5               | `-5 (approx.)`       |
+| `0;"(USD) "0" (approx.)"` | -5               | `-(USD) 5 (approx.)` |
+| `0.0" kg"`                | 12.5             | `12.5 kg`            |
+| `# ?/?`                   | 0.5              | `0.5`                |
+| `_("$"* #,##0.00_)`       | 1234.5           | `$1,234.50`          |
+| `#,##0`                   | 1000000000000000 | `1000000000000000`   |
 
 A number whose format uses anything else is written as the plain number, with up to 15 significant digits: fractions,
 scientific notation, conditions such as `[>=100]`, a comma that scales the number (`#,##0,`), optional decimals
