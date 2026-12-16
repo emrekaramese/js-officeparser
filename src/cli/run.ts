@@ -416,21 +416,22 @@ function isOneOf<T extends string>(value: string, values: readonly T[]): value i
 }
 
 /**
- * --format=json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece. The JSON
- * is not bounded by the output limits, because every block repeats its path and source: a small deck inside every
- * default limit can give more JSON than an engine can hold in one string. Each piece waits while stdout is backed up,
- * so the memory used stays about one block, not the result. Once stdout has failed or `signal` is aborted, nothing
+ * --format=json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece,
+ * each piece with U+007F to U+009F escaped too (jsonSafe: the same JSON value, and no C1 control reaches a terminal).
+ * The JSON is not bounded by the output limits, because every block repeats its path and source: a small deck inside
+ * every default limit can give more JSON than an engine can hold in one string. Each piece waits while stdout is backed
+ * up, so the memory used stays about one block, not the result. Once stdout has failed or `signal` is aborted, nothing
  * more is serialized, and false is returned.
  */
 async function printJson(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<boolean> {
-  for (const piece of jsonPieces(result)) if (!(await write(io, piece, signal))) return false
+  for (const piece of jsonPieces(result)) if (!(await write(io, jsonSafe(piece), signal))) return false
   return true
 }
 
 /**
  * --format=jsonl: exactly what `JSON.stringify({ file, result })` gives, and a line break, written piece by piece as
- * printJson writes: the head, each top-level field of the result, and each block on its own. False once stdout has
- * failed or `signal` is aborted.
+ * printJson writes (U+007F to U+009F escaped too): the head, each top-level field of the result, and each block on its
+ * own. False once stdout has failed or `signal` is aborted.
  */
 async function printJsonLine(
   file: string,
@@ -438,7 +439,7 @@ async function printJsonLine(
   io: CliIo,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  for (const piece of jsonLinePieces(file, result)) if (!(await write(io, piece, signal))) return false
+  for (const piece of jsonLinePieces(file, result)) if (!(await write(io, jsonSafe(piece), signal))) return false
   return true
 }
 
@@ -498,7 +499,8 @@ function indent(json: string, pad: string): string {
 }
 
 /**
- * Text mode: `header` and the text on stdout; each warning, the hidden-content note or the error on its own stderr
+ * Text mode: `header` and the text on stdout, with control characters but tab and line feed as U+FFFD (terminalSafe:
+ * a document cannot drive the terminal); each warning, the hidden-content note or the error on its own stderr
  * line, after `label` (a failed result's warnings follow its error, worded for the command line by failureMessage, and
  * it writes nothing on stdout). The text is a single write, so a failed stdout leaves nothing more to stop; the stderr
  * lines still follow, unless `signal` is aborted. False once stdout has failed or `signal` is aborted.
@@ -516,12 +518,23 @@ async function printText(
     for (const warning of result.warnings) io.stderr(warningLine(warning, label))
     return true
   }
-  const open = await write(io, `${header}${result.text}\n`, signal)
+  const open = await write(io, terminalSafe(`${header}${result.text}\n`), signal)
   if (signal?.aborted) return false
   for (const warning of result.warnings) io.stderr(warningLine(warning, label))
   const note = hiddenNote(result.hidden, label)
   if (note !== undefined) io.stderr(note)
   return open
+}
+
+/** `text` with every control character but tab and line feed as U+FFFD: what text mode writes to stdout. */
+export function terminalSafe(text: string): string {
+  // \p{Cc} is U+0000–U+001F and U+007F–U+009F.
+  return text.replace(/[^\P{Cc}\t\n]/gu, '\ufffd')
+}
+
+/** `json` with U+007F–U+009F written as \u007f…\u009f: what the JSON formats write to stdout. Lossless. */
+export function jsonSafe(json: string): string {
+  return json.replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
 function warningLine(w: Warning, label: string): string {

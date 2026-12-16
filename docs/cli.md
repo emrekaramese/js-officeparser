@@ -37,7 +37,8 @@ js-officeparser --help | --version
 
 - **Output.** The text goes to stdout, so it can be piped. Warnings, errors and the note on left-out hidden content
   (for example `note: 1 hidden slide skipped; use --hidden`) go to stderr. With `--format=json` or `--format=jsonl`,
-  the warnings and the `hidden` summary are part of the JSON on stdout instead.
+  the warnings and the `hidden` summary are part of the JSON on stdout instead. Control characters in the text of a
+  document, other than tabs and line breaks, are written as U+FFFD in text mode; the JSON formats escape them.
 - **Several files.** The files are read in the order given. In text mode the text of each file follows a line
   `==> name <==`, and each line on stderr names its file. A file that fails does not stop the ones after it.
 - **Limits.** The default limits apply to each file; `--limits` changes them, and `--timeout` bounds the time a file may

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveOptions } from '../../../src/api/options.ts'
 import { packageVersion } from '../../../src/cli/package-version.ts'
-import { type CliIo, runCli } from '../../../src/cli/run.ts'
+import { type CliIo, jsonSafe, runCli, terminalSafe } from '../../../src/cli/run.ts'
 import { DEFAULT_LIMITS, EDGE_LIMITS, EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc, minimalDocx, tt } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
@@ -244,6 +244,31 @@ it('reads stdin once among the files', async () => {
   const twice = io({ '-': deck })
   expect(await runCli(['-', '-'], twice.io)).toBe(2)
   expect(twice.out.stderr).toBe(`error: "-" (stdin) can be given only once\n${HINT}`)
+})
+
+// D09
+it('terminalSafe writes every control character but tab and line feed as U+FFFD; jsonSafe escapes U+007F to U+009F', () => {
+  expect(terminalSafe('a\tb\nc\u0000d\u0008e\u000bf\u000dg\u001bh\u007fi\u0080j\u009fk l')).toBe(
+    'a\tb\nc\ufffdd\ufffde\ufffdf\ufffdg\ufffdh\ufffdi\ufffdj\ufffdk l',
+  )
+  const json = JSON.stringify({ text: 'x\u0001y\u007fz\u0085w\u009fv ' })
+  expect(jsonSafe(json)).toBe('{"text":"x\\u0001y\\u007fz\\u0085w\\u009fv "}')
+  expect(JSON.parse(jsonSafe(json))).toEqual(JSON.parse(json))
+})
+it('a document with control characters prints U+FFFD in text mode and escapes them in JSON and JSON lines (D09)', async () => {
+  // XML 1.0 allows U+007F to U+009F; the reader keeps them in the text.
+  const doc = buildDocx({ body: w.p('<w:r><w:t>a&#x9B;b&#x7F;c</w:t></w:r>') })
+  const text = io({ 'c.docx': doc })
+  expect(await runCli(['c.docx'], text.io)).toBe(0)
+  expect(text.out).toEqual({ stdout: 'a\ufffdb\ufffdc\n', stderr: '' })
+  for (const format of ['json', 'jsonl'] as const) {
+    const x = io({ 'c.docx': doc })
+    expect(await runCli([`--format=${format}`, 'c.docx'], x.io), format).toBe(0)
+    expect(x.out.stdout, format).not.toMatch(/[\u007f-\u009f]/)
+    expect(x.out.stdout, format).toContain('a\\u009bb\\u007fc')
+    const parsed = JSON.parse(x.out.stdout)
+    expect((format === 'json' ? parsed : parsed.result).text, format).toBe('a\u009bb\u007fc')
+  }
 })
 
 // Beyond the brief: the exact stderr of each failure kind, stdout kept clean, and the one-line guarantee.

@@ -16,6 +16,8 @@
   file needs it.
 - The `UNSUPPORTED_FORMAT` message for a file without a native reader says which format to convert it to and no longer
   names a converter.
+- Command line: text mode writes control characters from a document as U+FFFD (tabs and line breaks stay), and the JSON
+  formats escape U+007F to U+009F too.
 
 ### Output changes
 
