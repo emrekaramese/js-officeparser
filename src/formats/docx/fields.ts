@@ -50,7 +50,10 @@ interface Overflow {
 interface Field {
   /** The first INSTRUCTION_LENGTH characters of its instruction. */
   instruction: string
-  /** Its instruction past those characters, once it has some; undefined while it has none. */
+  /**
+   * Its instruction past those characters (one fewer when the 255th is the first half of a surrogate pair), once it
+   * has some; undefined while it has none.
+   */
   overflow: Overflow | undefined
   /** Whether it is in its result (after its separate), else in its instruction. */
   result: boolean
@@ -105,6 +108,13 @@ function isSpace(c: number): boolean {
     c === 0x3000 ||
     c === 0xfeff
   )
+}
+
+/** Whether `at` falls between the two halves of a surrogate pair of `text`. */
+function splitsPair(text: string, at: number): boolean {
+  const high = text.charCodeAt(at - 1)
+  const low = text.charCodeAt(at)
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
 }
 
 /** The number of characters of white space (isSpace) at the end of `text`. */
@@ -283,14 +293,20 @@ export class FieldStack {
   instruction(text: string): void {
     const field = this.#fields.at(-1)
     if (field === undefined) return
-    const room = INSTRUCTION_LENGTH - field.instruction.length
-    if (room > 0) {
-      field.instruction = detach(field.instruction + text.slice(0, room))
-      this.#update(field)
-      if (text.length <= room) return
+    let from = 0
+    if (field.overflow === undefined) {
+      const room = INSTRUCTION_LENGTH - field.instruction.length
+      // The cut never splits a surrogate pair (half of one is not text): it then ends before the pair, one short.
+      const end = room < text.length && splitsPair(text, room) ? room - 1 : room
+      if (end > 0) {
+        field.instruction = detach(field.instruction + text.slice(0, end))
+        this.#update(field)
+      }
+      if (text.length <= end) return
+      from = end
     }
     field.overflow ??= overflowOf(field.instruction)
-    follow(field.overflow, text, Math.max(0, room))
+    follow(field.overflow, text, from)
   }
 
   /** Puts the innermost open field in its result; none: nothing. */

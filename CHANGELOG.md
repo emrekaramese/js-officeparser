@@ -16,7 +16,8 @@
 - DOCX: the display text of a `MACROBUTTON` field is still cut where its instruction passes 255 characters, but the
   characters cut are now reported in a `CONTENT_SKIPPED` warning of kind `'field'` (one per part, their number in
   `count`), and the result is partial; where a field that never ends hides the field, they count with what it hides.
-  The message of that warning names both of its causes.
+  The message of that warning names both of its causes. The cut no longer splits a character outside the Basic
+  Multilingual Plane: such a character at the limit is cut whole, where the text ended in half of it before.
 
 ### Fixed
 

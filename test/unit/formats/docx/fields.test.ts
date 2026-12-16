@@ -197,6 +197,10 @@ it('counts the characters of a MACROBUTTON display text that the instruction lim
   expect(end(` MACROBUTTON M${' '.repeat(250)}`, 'xyz ')).toEqual(['', 3])
   expect(end(` MACROBUTTON ${'n'.repeat(250)}`, 'n x')).toEqual(['', 1])
   expect(end(` MACROBUTTON ${' '.repeat(245)}`, ' name text')).toEqual(['', 4])
+  // A surrogate pair the limit would split is left out whole: its two halves are cut, never one.
+  expect(end(` MACROBUTTON M ${'a'.repeat(239)}😀b`)).toEqual(['a'.repeat(239), 3])
+  expect(end(` MACROBUTTON M ${'a'.repeat(239)}`, '😀b')).toEqual(['a'.repeat(239), 3])
+  expect(end(` MACROBUTTON M ${'a'.repeat(238)}😀b`)).toEqual([`${'a'.repeat(238)}😀`, 1])
   // What fits is not cut; other fields show no instruction, whatever its length.
   expect(end(` MACROBUTTON M ${'a'.repeat(240)}`)).toEqual(['a'.repeat(240), 0])
   expect(end(` HYPERLINK "https://example.com/${'p'.repeat(400)}" `)).toEqual(['', 0])
@@ -219,7 +223,7 @@ it('a MACROBUTTON field shows what the whole instruction would, up to its first 
   const shown = (instruction: string) => /^\s*MACROBUTTON\s+\S+\s+(\S[\s\S]*?)\s*$/i.exec(instruction)?.[1] ?? ''
   const piece = fc.constantFrom(
     ...[' ', '\t', '\n', '\r\n', '\v', '\f', '\u00a0', '\u1680', '\u2003', '\u2028', '\u202f', '\u3000', '\ufeff'],
-    ...['\u0085', '\u180e', '\u200b', 'a', 'bc', '"', '\\', 'MACROBUTTON', 'x'.repeat(40), ' '.repeat(40)],
+    ...['\u0085', '\u180e', '\u200b', 'a', 'bc', '"', '\\', 'MACROBUTTON', 'x'.repeat(40), ' '.repeat(40), '😀'],
   )
   fc.assert(
     fc.property(
@@ -243,7 +247,10 @@ it('a MACROBUTTON field shows what the whole instruction would, up to its first 
           from = end
         }
         const text = f.end()
-        expect(text).toBe(shown(instruction.slice(0, 255)))
+        // The first 255 characters, or 254 when the 255th is the first half of a surrogate pair.
+        const high = instruction.charCodeAt(254)
+        const kept = high >= 0xd800 && high <= 0xdbff ? 254 : 255
+        expect(text).toBe(shown(instruction.slice(0, kept)))
         expect(f.cut).toBe(shown(instruction).length - text.length)
       },
     ),

@@ -350,6 +350,9 @@ it('a MACROBUTTON display text cut at the instruction limit is reported; a short
     body: w.p(f(` MACROBUTTON A ${'a'.repeat(250)}`)) + w.p(f(` MACROBUTTON B ${'b'.repeat(260)}`)),
   })
   expect([two.status, two.warnings]).toEqual(['partial', [FIELD('word/document.xml', 10 + 20)]])
+  // A character outside the BMP that the limit would split is cut whole: the text never ends in half of it.
+  const pair = await read({ body: w.p(f(` MACROBUTTON NoMacro ${'x'.repeat(233)}😀y`)) })
+  expect([pair.text, pair.warnings]).toEqual(['x'.repeat(233), [FIELD('word/document.xml', 3)]])
   const short = await read({ body: w.p(f(` MACROBUTTON NoMacro ${'x'.repeat(200)}`)) })
   expect([short.status, short.text, short.warnings]).toEqual(['ok', 'x'.repeat(200), []])
   const others = await read({
