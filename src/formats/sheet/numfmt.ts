@@ -224,12 +224,12 @@ const SIGNED = /[-()]/
  * XP-3: the text of `n` by its section of `pattern`; undefined when the plain number is to be written instead: for a
  * number that is not finite or whose absolute value is 1e15 or more, for a section without placeholders, and for a
  * text without a digit. A negative number takes the negative section, or the positive one after a '-'; a negative
- * section that writes neither a '-' nor a parenthesis shows the sign only by its color, which the text does not have,
- * so it is written after a '-' too (decision 20; Excel shows no sign there). Zero takes the zero section, or the
- * positive one. The number is rounded half away from zero on its 15
- * significant digits (fixedDecimal) to the section's decimals. The integer digits are written after a '0' for each
- * '0' placeholder they leave free on the left (a 0 integer part has no digit of its own), grouped in threes with ','
- * when the section groups; the decimals follow a '.'.
+ * section that writes neither a '-' nor a parenthesis is written after a '-' too, since Excel shows the sign there
+ * only by a color, if at all, and the text has no color (Plan 16 decision 20). Zero takes the zero section, or the
+ * positive one. The number is rounded half away from zero on its 15 significant digits (fixedDecimal) to the
+ * section's decimals. The integer digits are written after a '0' for each '0' placeholder they leave free on the left
+ * (a 0 integer part has no digit of its own), grouped in threes with ',' when the section groups; the decimals follow
+ * a '.'.
  */
 export function patternText(n: number, pattern: NumPattern): string | undefined {
   if (!(Math.abs(n) < 1e15)) return undefined
