@@ -446,7 +446,7 @@ it('merges, runs and repeated rows give the cells a plain grid gives, at the row
     }),
     { numRuns: 500 },
   )
-})
+}, 60_000) // 500 runs: about 7 s on a fast machine, three times that on a CI runner
 it('a run marks each column it covers, and repeated rows share them', () => {
   const run = setup()
   run.sb.cells(1, 2, 3, 'r', 'r')
