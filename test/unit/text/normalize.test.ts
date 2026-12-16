@@ -2,7 +2,7 @@ import fc from 'fast-check'
 import {
   CELL_SEPARATORS,
   cellLine,
-  extraBreaks,
+  extraChars,
   hasText,
   NESTED_SEPARATOR,
   normalizeCellText,
@@ -496,20 +496,29 @@ it('normalizeCellText keeps the line breaks before the first kept character, and
   expect(normalizeCellText(normalizeCellText('\n\nx  y'))).toBe('\n\nx y')
 })
 
-it('extraBreaks counts the line breaks of a cell value that its line in the table text does not show', () => {
-  // Before the first character all of them; in a run between two characters all but the one tableLine makes a space;
-  // after the last (a raw value in rows keeps them) all of them. A CRLF is one; NEL, LS and PS are one each.
-  expect(extraBreaks('\n\nGross Income\nTax')).toBe(2)
-  expect(extraBreaks('a\n\n\nb c')).toBe(2)
-  expect(extraBreaks(` \r\n a \r\n${LSEP} ${NEL}b\r\n\n`)).toBe(5)
-  expect([extraBreaks(''), extraBreaks('a b'), extraBreaks('\n\n')]).toEqual([0, 0, 2])
-  // A value normalizeCellText gives: its length less that of its line.
-  const piece = fc.constantFrom('a', 'b c', ' ', '\t', ZWSP, '\n', '\r', '\r\n', NEL, LSEP, PSEP)
+it('extraChars counts the characters of a cell value that its line in the table text does not show', () => {
+  // A value normalizeCellText gives: the line breaks before its first character, and all but the one cellLine makes a
+  // space in each run between two characters.
+  expect(extraChars('\n\nGross Income\nTax')).toBe(2)
+  expect(extraChars('a\n\n\nb c')).toBe(2)
+  // A raw value (TableInput.rawStrings) keeps the rest too: blanks and deleted characters around and between its
+  // characters, the LF of a CRLF, the line breaks after its last character.
+  expect(extraChars(` \r\n a \r\n${LSEP} ${NEL}b\r\n\n`)).toBe(12)
+  const far = [`a${' '.repeat(90)}b`, `c${'\t'.repeat(90)}d`, `e${ZWSP.repeat(60)}f`, `g${SHY}${NBSP}h`]
+  expect(far.map(extraChars)).toEqual([89, 89, 60, 1])
+  expect([extraChars(''), extraChars('a b'), extraChars('\n\n'), extraChars(' \t ')]).toEqual([0, 0, 2, 3])
+  // Any value: its length less that of its line. For a value normalizeCellText gives, that is its line breaks less one
+  // for each run of them after its first character (it has none after its last).
+  const blanks = [' ', '\t', ZWSP, SHY, NBSP]
+  const piece = fc.constantFrom('a', 'b c', '\u{1F600}', ...blanks, '\n', '\r', '\r\n', NEL, LSEP, PSEP)
   fc.assert(
     fc.property(fc.array(piece, { maxLength: 30 }), (pieces) => {
       const raw = pieces.join('')
+      expect(extraChars(raw)).toBe(raw.length - cellLine(raw).length)
       const value = normalizeCellText(raw)
-      expect(extraBreaks(value)).toBe(value.length - cellLine(raw).length)
+      const breaks = value.split('\n').length - 1
+      const runs = value.replace(/^\n+/, '').match(/\n+/g)?.length ?? 0
+      expect([extraChars(value), value.length - cellLine(raw).length]).toEqual([breaks - runs, breaks - runs])
     }),
     { numRuns: 20_000 },
   )

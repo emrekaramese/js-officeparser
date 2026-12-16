@@ -750,3 +750,40 @@ it('a row cut in its middle gives no shared-string count, as XLSX', async () => 
   ])
   await expectParity(spec, { limits: { maxCells: 1 } })
 })
+it('counts all that a raw value holds past its line towards maxOutputChars, all sheets together, as XLSX', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  const spaces = `a${' '.repeat(90)}b`
+  const tabs = `c${'\t'.repeat(90)}d`
+  const sheet = (name: string, first: string, second: string) => ({
+    name,
+    rows: [
+      { r: 1, cells: [{ c: 1, t: 'st' as const, v: first }] },
+      { r: 2, cells: [{ c: 1, t: 'st' as const, v: second }] },
+    ],
+  })
+  const spec: XlsbSpec = { sheets: Array.from({ length: 10 }, (_, i) => sheet(`S${i}`, spaces, tabs)) }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), limit))
+  const chars = r.blocks.reduce(
+    (n, b) => n + (b.kind === 'table' ? b.rows.flat().reduce<number>((m, c) => m + String(c ?? '').length, 0) : 0),
+    0,
+  )
+  expect([r.status, r.text, r.warnings.map((w) => [w.code, w.limit]), chars]).toEqual([
+    'partial',
+    'S0\n\na b',
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+    92,
+  ])
+  await expectParity(spec, limit)
+  for (const second of [`c${' '.repeat(60)}d`, `e${'\u200b'.repeat(60)}f`]) {
+    const one: XlsbSpec = { sheets: [sheet('S', `a${' '.repeat(60)}b`, second)] }
+    const cut = asSuccess(await readXlsbFile(buildXlsb(one), limit))
+    expect([cut.status, cut.text, cut.warnings.map((w) => w.limit)], second).toEqual([
+      'partial',
+      'S\n\na b',
+      ['maxOutputChars'],
+    ])
+    await expectParity(one, limit)
+  }
+  const whole = asSuccess(await readXlsbFile(buildXlsb(spec)))
+  expect([whole.status, whole.blocks.filter((b) => b.kind === 'table').length]).toEqual(['ok', 10])
+})

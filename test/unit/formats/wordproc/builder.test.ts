@@ -2,7 +2,7 @@ import { resolveOptions } from '../../../../src/api/options.ts'
 import type { ExtractOptions, ExtractSuccess } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { WordprocBuilder } from '../../../../src/formats/wordproc/builder.ts'
-import { extraBreaks, TextBuffer } from '../../../../src/text/normalize.ts'
+import { extraChars, TextBuffer } from '../../../../src/text/normalize.ts'
 import { bigString, MiB, retainedBytes } from '../../../helpers/heap.ts'
 
 const P = { kind: 'paragraph' } as const
@@ -1456,10 +1456,10 @@ it('outputs whole a document whose limits are just what it needs, and reports an
     const full = run(calls)
     if (full.status !== 'ok' || full.blocks.length === 0) continue
     checked++
-    // What it needs: its text and the line breaks its tables hold in rows beyond it (extraBreaks, decision 13).
+    // What it needs: its text and the line breaks its tables hold in rows beyond it (extraChars, decision 13).
     let chars = full.text.length
     for (const b of full.blocks)
-      if (b.kind === 'table') for (const c of b.rows.flat()) if (typeof c === 'string') chars += extraBreaks(c)
+      if (b.kind === 'table') for (const c of b.rows.flat()) if (typeof c === 'string') chars += extraChars(c)
     const blocks = full.blocks.length
     const exact = run(calls, { limits: { maxOutputChars: chars, maxBlocks: blocks } })
     expect([exact.status, exact.text]).toEqual(['ok', full.text])

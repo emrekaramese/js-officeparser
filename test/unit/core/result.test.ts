@@ -1088,6 +1088,26 @@ it('counts the line breaks a table keeps in rows beyond its text towards maxOutp
   expect(evicted.fill(slot, [p('x'.repeat(9))])).toBe('stopped')
   expect(evicted.finish({}).text).toBe('x'.repeat(9))
 })
+it('counts all that a raw table value holds past its line towards maxOutputChars: blanks and deleted characters too', () => {
+  // 'a    b ' is 'a b' in the text and 4 characters more in rows; '\tc\u200b\u200bd\r\n' is 'cd' and 5 more: 15 in all.
+  const rows = [['a    b '], ['\tc\u200b\u200bd\r\n']]
+  const table = (rawStrings: boolean) => ({ rows: rows.map((row) => row.slice()), path: [], source: src, rawStrings })
+  const at = (maxOutputChars: number, rawStrings = true) => {
+    const b = builder({ limits: { maxOutputChars } })
+    return [b.addTable(table(rawStrings)), b.finish({}).text]
+  }
+  expect([at(15), at(14), at(7), at(6)]).toEqual([
+    ['added', 'a b\ncd'],
+    ['stopped', 'a b'],
+    ['stopped', 'a b'],
+    ['stopped', ''],
+  ])
+  // Normalized, the values are 'a b' and 'cd': only their text counts.
+  expect([at(6, false), at(5, false)]).toEqual([
+    ['added', 'a b\ncd'],
+    ['stopped', 'a b'],
+  ])
+})
 
 it('writes a table row by the tableText option and counts the characters it writes', () => {
   const written = (['tab', 'pipe', 'csv'] as const).map((tableText) => {

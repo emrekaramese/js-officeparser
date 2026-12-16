@@ -18,6 +18,11 @@
   `count`), and the result is partial; where a field that never ends hides the field, they count with what it hides.
   The message of that warning names both of its causes. The cut no longer splits a character outside the Basic
   Multilingual Plane: such a character at the limit is cut whole, where the text ended in half of it before.
+- XLSX and XLSB: all that a cell's value keeps in `rows` beyond its line in `text` counts towards `maxOutputChars`, for
+  all tables together: the blanks, tabs and deleted characters of a cell's own text (an inline string or a formula
+  result, which `rows` keeps as written), as well as the line breaks that already counted. At a `maxOutputChars` of
+  100, ten sheets with two such values of 92 characters each gave 1,380 characters in `rows`; such a table is now cut
+  at a row (`OUTPUT_TRUNCATED` with `limit: 'maxOutputChars'`).
 
 ### Fixed
 

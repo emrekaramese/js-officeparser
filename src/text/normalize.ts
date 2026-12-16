@@ -91,32 +91,29 @@ export function normalizeCellText(raw: string): string {
 }
 
 /**
- * The line breaks of a cell's value in `rows` that its line in the table text (cellLine) does not show: all of them, a
- * CRLF counting as one, but one in each run between two kept characters, which cellLine makes the one space the text
- * has. For a value normalizeCellText gives, that is its length less that of its line: the line breaks before its first
- * kept character, and k - 1 for each run of k line breaks after it. A raw value (TableInput.rawStrings) has those after
- * its last kept character too, which `rows` keeps. ResultBuilder.addTable counts them towards maxOutputChars with the
- * text. One pass over the code units.
+ * The characters of a cell's value in `rows` that its line in the table text (cellLine) does not show: its length less
+ * that of its line. For a value normalizeCellText gives, those are line breaks: the ones before its first kept
+ * character, and k - 1 for each run of k line breaks after it (cellLine makes the run one space). A raw value
+ * (TableInput.rawStrings: XLSX and XLSB) has the rest of what normalizing drops too: blanks and deleted characters, the
+ * LF of a CRLF, what comes before its first kept character and after its last. ResultBuilder.addTable counts them
+ * towards maxOutputChars with the text. One pass over the code units, with no string made.
  */
-export function extraBreaks(cell: string): number {
-  let breaks = 0
-  /** A kept character has come; a line break has come since the last one. */
+export function extraChars(cell: string): number {
+  /** The length of the line: its kept characters, and one space between two of them with a blank or a line break. */
+  let line = 0
+  /** A kept character has come; a blank or a line break has come since the last one. */
   let started = false
-  let run = false
+  let gap = false
   for (let i = 0; i < cell.length; i++) {
     const c = cell.charCodeAt(i)
     if (isKept(c)) {
-      // cellLine makes a run between two kept characters the one space the text counts.
-      if (started && run) breaks--
+      if (started && gap) line++
+      line++
       started = true
-      run = false
-    } else if (c === CR || isLineBreak(c)) {
-      breaks++
-      run = true
-      if (c === CR && cell.charCodeAt(i + 1) === LF) i++
-    }
+      gap = false
+    } else if (!isDeleted(c)) gap = true
   }
-  return breaks
+  return cell.length - line
 }
 
 /**
@@ -268,7 +265,7 @@ const SOFT_HYPHEN = String.fromCharCode(0xad)
  * What a TextBuffer holds, which sets how its line breaks count towards the output: 'block', the text of a block,
  * where normalizeText keeps each line break between two characters; 'cell', the text of a table cell, whose line in
  * the table text makes those line breaks one space (cellLine) while its value in `rows` keeps them all (the output
- * limit counts those its line does not show where the table is added: extraBreaks); 'line', the text of a cell that is
+ * limit counts those its line does not show where the table is added: extraChars); 'line', the text of a cell that is
  * only ever shown as its line (a cell of a table flattened into text), which holds each run of line breaks between two
  * characters as the one space it becomes.
  */
@@ -280,7 +277,7 @@ export type TextKind = 'block' | 'cell' | 'line'
  * (a cell's line breaks excepted: `rows` keeps them all). A cell's output length here is that of its line, the lower
  * bound a reader knows while it holds the cell: the text of a cell can end up in a table flattened into one line, so
  * counting its line breaks here would cut text an output can show. ResultBuilder.addTable counts the line breaks its
- * line does not show (extraBreaks) towards the output limit when the table is added; what is held of them while the
+ * line does not show (extraChars) towards the output limit when the table is added; what is held of them while the
  * cell is read is bounded by the input. normalizeText and cellLine give the same result for the text it holds as for
  * the text appended, also when it is joined with other text before or after it, so texts joined from paragraphs (a
  * title, a cell) are held the same way, unless no output could show the result:

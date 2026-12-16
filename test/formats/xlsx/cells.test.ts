@@ -730,3 +730,40 @@ it('counts the line breaks a cell keeps in rows beyond its text towards maxOutpu
   const m = await book({ sheets: [{ name: 'S', rows: [[s], [s], [s]] }] }, limit)
   expect([m.text, m.warnings.map((w) => w.limit)]).toEqual(['S\n\na b\na b', ['maxOutputChars']])
 })
+
+/** The characters of the string cells of the tables of `r` in rows. */
+const rowChars = (r: { blocks: readonly { kind: string; rows?: readonly (readonly unknown[])[] }[] }) =>
+  r.blocks.reduce(
+    (n, b) => n + (b.rows ?? []).flat().reduce<number>((m, c) => m + (typeof c === 'string' ? c.length : 0), 0),
+    0,
+  )
+it('counts all that a raw value holds past its line (blanks, tabs, deleted characters) towards maxOutputChars, all sheets together', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  const raw = (text: string) => ({ t: 'inlineStr', is: `<t xml:space="preserve">${text}</t>` })
+  const spaces = `a${' '.repeat(90)}b`
+  const tabs = `c${'\t'.repeat(90)}d`
+  // Each sheet's two values are 'a b' and 'c d' in the text and 89 characters more each in rows. They held 1,380
+  // characters in rows at a limit of 100, as no output limit counted those characters across the sheets.
+  const sheets = Array.from({ length: 10 }, (_, i) => ({ name: `S${i}`, rows: [[raw(spaces)], [raw(tabs)]] }))
+  const r = await book({ sheets }, limit)
+  expect([r.status, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+  ])
+  expect(rowChars(r)).toBeLessThanOrEqual(100)
+  // 'S0\n\na b' and the 89 characters 'a b' leaves out of its value take 96 of 100; 'c d' would need 4 + 89 more.
+  expect([r.text, r.blocks.map((b) => b.kind === 'table' && b.rows)]).toEqual(['S0\n\na b', [false, [[spaces]]]])
+  // One sheet: 'S\n\na b\nc d' is 10 characters, the two values hold 118 more; deleted characters count as blanks do.
+  const deleted = `e${'\u200b'.repeat(60)}f`
+  for (const second of [`c${' '.repeat(60)}d`, deleted]) {
+    const one = await book({ sheets: [{ name: 'S', rows: [[raw(`a${' '.repeat(60)}b`)], [raw(second)]] }] }, limit)
+    expect([one.status, one.text, one.warnings.map((w) => w.limit)], second).toEqual([
+      'partial',
+      'S\n\na b',
+      ['maxOutputChars'],
+    ])
+  }
+  // Within the limits nothing changes: every value is whole in rows.
+  const whole = await book({ sheets })
+  expect([whole.status, rowChars(whole)]).toEqual(['ok', 10 * 2 * 92])
+})
