@@ -271,6 +271,17 @@ it('ships one minified ES module for browsers, the docs and the security policy,
     expect(limits[path]?.limit, path).toMatch(/^\d+ kB$/)
     expect(Number.parseInt(limits[path]?.limit ?? '', 10), path).toBeLessThan(130)
   }
+  // The ceilings Plan 16 task 12 wrote (measured, rounded up to a whole kB, plus 1 kB). They rise only with the
+  // developer's approval, which changes this list in the same commit.
+  expect(Object.fromEntries(Object.entries(limits).map(([path, e]) => [path, e.limit]))).toEqual({
+    'dist/index.js': '130 kB',
+    'dist/js-officeparser.min.js': '130 kB',
+    'dist/docx.js': '50 kB',
+    'dist/pptx.js': '37 kB',
+    'dist/xlsx.js': '45 kB',
+    'dist/cli.js': '6 kB',
+    'dist/libreoffice.js': '6 kB',
+  })
   for (const entry of Object.values(limits)) expect(entry.gzip).toBe(true)
   const config = readFileSync('tsdown.config.ts', 'utf8')
   expect(config).toContain("'js-officeparser.min': 'src/index.ts'")
