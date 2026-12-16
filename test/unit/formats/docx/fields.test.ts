@@ -200,6 +200,8 @@ it('counts the characters of a MACROBUTTON display text that the instruction lim
   // A surrogate pair the limit would split is left out whole: its two halves are cut, never one.
   expect(end(` MACROBUTTON M ${'a'.repeat(239)}😀b`)).toEqual(['a'.repeat(239), 3])
   expect(end(` MACROBUTTON M ${'a'.repeat(239)}`, '😀b')).toEqual(['a'.repeat(239), 3])
+  // So is a pair whose halves come in two pieces, the first ending at the limit.
+  expect(end(` MACROBUTTON M ${'a'.repeat(239)}\ud83d`, '\ude00b')).toEqual(['a'.repeat(239), 3])
   expect(end(` MACROBUTTON M ${'a'.repeat(238)}😀b`)).toEqual([`${'a'.repeat(238)}😀`, 1])
   // What fits is not cut; other fields show no instruction, whatever its length.
   expect(end(` MACROBUTTON M ${'a'.repeat(240)}`)).toEqual(['a'.repeat(240), 0])

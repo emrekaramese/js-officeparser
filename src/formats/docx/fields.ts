@@ -110,11 +110,10 @@ function isSpace(c: number): boolean {
   )
 }
 
-/** Whether `at` falls between the two halves of a surrogate pair of `text`. */
-function splitsPair(text: string, at: number): boolean {
-  const high = text.charCodeAt(at - 1)
-  const low = text.charCodeAt(at)
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
+/** Whether the character of `text` at `at` is the first half of a surrogate pair (a high surrogate). */
+function isHighSurrogate(text: string, at: number): boolean {
+  const c = text.charCodeAt(at)
+  return c >= 0xd800 && c <= 0xdbff
 }
 
 /** The number of characters of white space (isSpace) at the end of `text`. */
@@ -296,8 +295,9 @@ export class FieldStack {
     let from = 0
     if (field.overflow === undefined) {
       const room = INSTRUCTION_LENGTH - field.instruction.length
-      // The cut never splits a surrogate pair (half of one is not text): it then ends before the pair, one short.
-      const end = room < text.length && splitsPair(text, room) ? room - 1 : room
+      // The cut never splits a surrogate pair (half of one is not text): the kept characters never end in the first
+      // half of one, even when its second half is in the next piece; they then end before the pair, one short.
+      const end = room > 0 && room <= text.length && isHighSurrogate(text, room - 1) ? room - 1 : room
       if (end > 0) {
         field.instruction = detach(field.instruction + text.slice(0, end))
         this.#update(field)
