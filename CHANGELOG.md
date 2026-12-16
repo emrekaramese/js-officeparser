@@ -5,6 +5,12 @@
 ### Added
 
 - `tableText` option: `'tab'`, `'pipe'` or `'csv'` sets how the cells of a table row are joined in `text`.
+- Command line: several files in one run, `--format=text|json|jsonl`, `--table-text`, `--limits=default|edge|none`,
+  `--timeout=<ms>`, `--strict` (exit code 3 for a partial result) and `--`.
+
+### Changed
+
+- Command line: a usage error prints its reason and a pointer to `--help` instead of the whole usage.
 
 ### Output changes
 

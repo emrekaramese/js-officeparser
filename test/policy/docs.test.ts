@@ -146,25 +146,30 @@ it('the options table of the README gives the default of tableText', () => {
   expect(row?.[1]).toBe(`\`'${DEFAULT_TABLE_TEXT}'\``)
 })
 
-it('gives the synopsis of --help, with a row for each of its options', async () => {
+it('docs/cli.md gives the synopsis of --help and a row for each option', async () => {
   let help = ''
   const fail = async (): Promise<never> => {
     throw new Error('not read for --help')
   }
-  const stdout = (s: string) => {
-    help += s
+  const io = {
+    stdout: (s: string) => {
+      help += s
+    },
+    stderr: () => {},
+    readFile: fail,
+    readStdin: fail,
+    readVersion: fail,
   }
-  const io = { stdout, stderr: () => {}, readFile: fail, readStdin: fail, readVersion: fail }
   expect(await runCli(['--help'], io)).toBe(0)
-  const synopsis = help.split('\n', 2).map((l) => l.replace(/^(Usage: | {7})/, ''))
+  const [first = '', second = ''] = help.split('\n', 2).map((l) => l.replace(/^(Usage: | {7})/, ''))
   const cli = page('cli')
-  expect(codeBlock(cli, 'text')).toBe(`${synopsis.join('\n')}\n`)
-  const options = synopsis[0]?.match(/--[a-z-]+(?:=error|\[=path\])?/g) ?? []
-  expect(options).toContain('--no-footnotes')
-  expect(options).toContain('--libreoffice[=path]')
-  // `[=path]` must match itself, not a character class.
-  const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  for (const option of options) expect(cli).toMatch(new RegExp(`^\\| \`${literal(option)}\` +\\| `, 'm'))
+  expect(codeBlock(cli, 'text')).toBe(`${first}\n${second}\n`)
+  const options = [...help.matchAll(/^ {2}(--(?:[a-z][a-z-]*)?)[=[ ]/gm)].map((m) => m[1] as string)
+  expect(options).toEqual(
+    expect.arrayContaining(['--format', '--table-text', '--limits', '--timeout', '--strict', '--']),
+  )
+  const rows = tableRows(cli).map(([option]) => option)
+  for (const option of options) expect(rows, option).toContain(`\`${option}\``)
 })
 
 describe('docs/libreoffice.md', () => {

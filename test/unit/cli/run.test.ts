@@ -1,9 +1,10 @@
 import { getEventListeners } from 'node:events'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { resolveOptions } from '../../../src/api/options.ts'
 import { packageVersion } from '../../../src/cli/package-version.ts'
 import { type CliIo, runCli } from '../../../src/cli/run.ts'
-import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
+import { DEFAULT_LIMITS, EDGE_LIMITS, EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 import { enc, minimalDocx, tt } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import {
@@ -108,6 +109,143 @@ it('A1: the file name never decides the format', async () => {
   expect(x.out.stdout).toBe('Merhaba\n')
 })
 
+// Several files, the output formats, the limits and the timeout.
+
+const sheet = buildXlsx({
+  sheets: [
+    {
+      name: 'S',
+      rows: [
+        ['a', 1],
+        ['b | c', 2],
+      ],
+    },
+  ],
+})
+const HINT = 'Run "js-officeparser --help" for the options.\n'
+
+it('reads several files in order, each under a header line', async () => {
+  const x = io({ 'a.pptx': deck, 'b.xlsx': sheet })
+  expect(await runCli(['a.pptx', 'b.xlsx'], x.io)).toBe(0)
+  expect(x.out.stdout).toBe('==> a.pptx <==\nMerhaba\n\n==> b.xlsx <==\nS\n\na\t1\nb | c\t2\n')
+  expect(x.out.stderr).toBe('note: a.pptx: 1 hidden slide skipped; use --hidden\n')
+})
+it('--table-text chooses how table cells are joined, and the usage names the default', async () => {
+  const text = async (...flags: string[]) => {
+    const x = io({ 'b.xlsx': sheet })
+    expect(await runCli(['b.xlsx', ...flags], x.io)).toBe(0)
+    return x.out.stdout
+  }
+  expect(await text()).toBe('S\n\na\t1\nb | c\t2\n')
+  expect(await text('--table-text=tab')).toBe('S\n\na\t1\nb | c\t2\n')
+  expect(await text('--table-text=pipe')).toBe('S\n\na | 1\nb \\| c | 2\n')
+  expect(await text('--table-text=csv')).toBe('S\n\na,1\nb | c,2\n')
+  expect(await usage()).toContain(`(default: ${resolveOptions(undefined).tableText})`)
+})
+it('--format=jsonl prints one line per file: the file and its result', async () => {
+  const x = io({ 'a.pptx': deck, 'bad.bin': enc('nope') })
+  expect(await runCli(['--format=jsonl', 'a.pptx', 'bad.bin'], x.io)).toBe(1)
+  expect(x.out.stdout).toBe(
+    `${JSON.stringify({ file: 'a.pptx', result: await extract(deck) })}\n` +
+      `${JSON.stringify({ file: 'bad.bin', result: await extract(enc('nope')) })}\n`,
+  )
+  expect(x.out.stderr).toBe('')
+})
+it('--format=json is --json, and takes one file', async () => {
+  const a = io({ 'a.pptx': deck })
+  const b = io({ 'a.pptx': deck })
+  expect([await runCli(['--format=json', 'a.pptx'], a.io), await runCli(['a.pptx', '--json'], b.io)]).toEqual([0, 0])
+  expect(a.out.stdout).toBe(`${JSON.stringify(await extract(deck), null, 2)}\n`)
+  expect(b.out.stdout).toBe(a.out.stdout)
+  const two = io({ 'a.pptx': deck, 'b.xlsx': sheet })
+  expect(await runCli(['--format=json', 'a.pptx', 'b.xlsx'], two.io)).toBe(2)
+  expect(two.out).toEqual({
+    stdout: '',
+    stderr: `error: --format=json takes one file; use --format=jsonl for several\n${HINT}`,
+  })
+})
+it.each([
+  ['--format=xml', '--format accepts text, json or jsonl (got "xml")'],
+  ['--table-text=tsv', '--table-text accepts tab, pipe or csv (got "tsv")'],
+  ['--limits=small', '--limits accepts default, edge or none (got "small")'],
+  ['--timeout=0', '--timeout needs a whole number of milliseconds, 1 or more (got "0")'],
+  ['--timeout=1.5', '--timeout needs a whole number of milliseconds, 1 or more (got "1.5")'],
+  ['--timeout=', '--timeout needs a whole number of milliseconds, 1 or more (got "")'],
+  ['--format', 'unknown option --format'],
+])('%s is a usage error that names what the option takes', async (arg, reason) => {
+  const x = io({ 'a.pptx': deck })
+  expect(await runCli(['a.pptx', arg], x.io)).toBe(2)
+  expect(x.out).toEqual({ stdout: '', stderr: `error: ${reason}\n${HINT}` })
+})
+it('--limits sets the limits of every file, and how much of a file is read', async () => {
+  for (const [flag, max] of [
+    [undefined, DEFAULT_LIMITS.maxInputBytes],
+    ['--limits=default', DEFAULT_LIMITS.maxInputBytes],
+    ['--limits=edge', EDGE_LIMITS.maxInputBytes],
+    ['--limits=none', Number.POSITIVE_INFINITY],
+  ] as const) {
+    const x = io({ 'a.pptx': deck })
+    const readFile = vi.fn(x.io.readFile)
+    expect(await runCli(flag === undefined ? ['a.pptx'] : ['a.pptx', flag], { ...x.io, readFile })).toBe(0)
+    expect(readFile).toHaveBeenCalledWith('a.pptx', max)
+  }
+  // The limits reach extract: 40 paragraphs of 60,000 characters pass the 2,000,000 characters of EDGE_LIMITS.
+  const big = buildPptx({ slides: [{ shapes: shape.textBox(Array.from({ length: 40 }, () => 'x'.repeat(60_000))) }] })
+  const edge = io({ 'big.pptx': big })
+  expect(await runCli(['big.pptx', '--limits=edge', '--strict'], edge.io)).toBe(3)
+  expect(edge.out.stderr).toContain('warning: OUTPUT_TRUNCATED ')
+  const none = io({ 'big.pptx': big })
+  expect(await runCli(['big.pptx', '--limits=none', '--strict'], none.io)).toBe(0)
+})
+it('--timeout gives up on a file that takes too long and goes on with the next', async () => {
+  const x = io({ 'a.pptx': deck, 'b.pptx': deck })
+  let calls = 0
+  const timeout = vi.fn((_ms: number) =>
+    calls++ === 0 ? AbortSignal.abort(new DOMException('timed out', 'TimeoutError')) : new AbortController().signal,
+  )
+  expect(await runCli(['--timeout=50', 'a.pptx', 'b.pptx'], { ...x.io, timeout })).toBe(1)
+  expect(timeout.mock.calls).toEqual([[50], [50]])
+  expect(x.out.stdout).toBe('==> b.pptx <==\nMerhaba\n')
+  expect(x.out.stderr).toBe(
+    'error: a.pptx: timed out after 50 ms\nnote: b.pptx: 1 hidden slide skipped; use --hidden\n',
+  )
+})
+it('--strict exits 3 for a partial result; with several files 2 wins over 1, and 1 over 3', async () => {
+  const three = buildPptx({ slides: [{ shapes: shape.textBox(['a', 'b', 'c']) }] })
+  const files = { 'ok.pptx': deck, 'part.pptx': three, 'bad.bin': enc('nope') }
+  const run = async (...argv: string[]) => runCli(argv, io(files).io, { limits: { maxBlocks: 2 } })
+  expect(await run('part.pptx')).toBe(0)
+  expect(await run('part.pptx', '--strict')).toBe(3)
+  expect(await run('--strict', 'ok.pptx', 'part.pptx')).toBe(3)
+  expect(await run('--strict', 'part.pptx', 'bad.bin')).toBe(1)
+  expect(await run('--strict', 'part.pptx', 'bad.bin', 'missing.pptx')).toBe(2)
+})
+// Review Focus 5
+it('-- ends the options: a file whose name starts with a dash, and the same file twice', async () => {
+  const x = io({ '-n.pptx': deck })
+  expect(await runCli(['--hidden', '--', '-n.pptx', '-n.pptx'], x.io)).toBe(0)
+  expect(x.out.stdout).toBe('==> -n.pptx <==\nMerhaba\n\ngizli\n\n==> -n.pptx <==\nMerhaba\n\ngizli\n')
+  const y = io({ '-n.pptx': deck })
+  expect(await runCli(['-n.pptx'], y.io)).toBe(2)
+  expect(y.out.stderr).toBe(`error: unknown option -n.pptx\n${HINT}`)
+})
+it('a file that cannot be read does not stop the files after it', async () => {
+  const x = io({ 'a.pptx': deck, 'b.xlsx': sheet })
+  expect(await runCli(['a.pptx', 'missing.pptx', 'b.xlsx'], x.io)).toBe(2)
+  expect(x.out.stdout).toBe('==> a.pptx <==\nMerhaba\n\n==> b.xlsx <==\nS\n\na\t1\nb | c\t2\n')
+  expect(x.out.stderr).toBe(
+    'note: a.pptx: 1 hidden slide skipped; use --hidden\nerror: cannot read missing.pptx: ENOENT\n',
+  )
+})
+it('reads stdin once among the files', async () => {
+  const x = io({ '-': deck, 'b.xlsx': sheet })
+  expect(await runCli(['-', 'b.xlsx'], x.io)).toBe(0)
+  expect(x.out.stdout).toBe('==> stdin <==\nMerhaba\n\n==> b.xlsx <==\nS\n\na\t1\nb | c\t2\n')
+  const twice = io({ '-': deck })
+  expect(await runCli(['-', '-'], twice.io)).toBe(2)
+  expect(twice.out.stderr).toBe(`error: "-" (stdin) can be given only once\n${HINT}`)
+})
+
 // Beyond the brief: the exact stderr of each failure kind, stdout kept clean, and the one-line guarantee.
 
 /** The usage text, as --help prints it. */
@@ -117,48 +255,52 @@ async function usage(): Promise<string> {
   return x.out.stdout
 }
 
-it('a usage error prints the reason and the usage on stderr, nothing on stdout', async () => {
-  const text = await usage()
-  for (const argv of [[], ['a.pptx', '--bogus'], ['a.pptx', 'b.pptx'], ['--on-output-limit=truncate', 'a.pptx']]) {
+it('a usage error prints the reason and a pointer to --help, nothing on stdout', async () => {
+  for (const argv of [[], ['a.pptx', '--bogus'], ['--on-output-limit=truncate', 'a.pptx']]) {
     const x = io({ 'a.pptx': deck, 'b.pptx': deck })
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(2)
     expect(x.out.stdout).toBe('')
-    expect(x.out.stderr).toMatch(/^error: [^\n]+\nUsage: js-officeparser <file\|-> /)
-    expect(x.out.stderr.slice(x.out.stderr.indexOf('\n') + 1)).toBe(text)
+    expect(x.out.stderr).toMatch(/^error: [^\n]+\nRun "js-officeparser --help" for the options\.\n$/)
   }
 })
 it('--on-output-limit with a value other than error names the option and the value it accepts', async () => {
-  const text = await usage()
   for (const value of ['truncate', 'ERROR', '']) {
     const x = io({ 'a.pptx': deck })
     expect(await runCli(['a.pptx', `--on-output-limit=${value}`], x.io), value).toBe(2)
     expect(x.out).toEqual({
       stdout: '',
-      stderr: `error: --on-output-limit accepts only "error" (got "${value}")\n${text}`,
+      stderr: `error: --on-output-limit accepts only "error" (got "${value}")\n${HINT}`,
     })
   }
 })
-/** The 2.4.0 usage text (roadmap §7, Plans 2 to 5), line by line. */
-const USAGE_2_4 =
-  'Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]\n' +
+/** The usage text (Plan 16, Görev 10), line by line. */
+const USAGE =
+  'Usage: js-officeparser [options] <file|->...\n' +
   '       js-officeparser --help | --version\n' +
   '\n' +
-  'Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.\n' +
+  'Prints the text of DOCX, XLSX, XLSB and PPTX files. "-" reads one file from stdin.\n' +
   '\n' +
-  '  --json                   print the whole result as JSON\n' +
-  '  --hidden                 include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)\n' +
-  '  --comments               Word documents: include comments\n' +
-  '  --no-footnotes           leave out DOCX footnotes and endnotes\n' +
-  '  --no-notes               leave out PPTX speaker notes\n' +
-  '  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers\n' +
-  '  --on-output-limit=error  fail instead of truncating when an output limit is reached\n' +
-  '  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used for files without a native reader and for files the native reader finds corrupt)\n' +
-  '  -h, --help               print this help\n' +
-  '  --version                print the package version\n' +
+  '  --format=text|json|jsonl    text (default); json: the whole result of one file; jsonl: one JSON line per file\n' +
+  '  --json                      the same as --format=json\n' +
+  '  --table-text=tab|pipe|csv   how the cells of a table row are joined in the text (default: tab)\n' +
+  '  --hidden                    include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)\n' +
+  '  --comments                  Word documents: include comments\n' +
+  '  --no-footnotes              leave out DOCX footnotes and endnotes\n' +
+  '  --no-notes                  leave out PPTX speaker notes\n' +
+  '  --no-headers-footers        leave out DOCX headers and footers and PPTX slide footers\n' +
+  '  --limits=default|edge|none  the limits of each file: the default ones, the lower EDGE_LIMITS, or none\n' +
+  '  --timeout=<ms>              give up on a file after this many milliseconds; it counts as a document error\n' +
+  '  --on-output-limit=error     fail instead of truncating when an output limit is reached\n' +
+  '  --strict                    exit 3 when a file was read only in part (status "partial")\n' +
+  '  --libreoffice[=path]        convert legacy and OpenDocument files with LibreOffice: those without a native reader, and those the native reader finds corrupt (needs LibreOffice installed)\n' +
+  '  --                          treat every argument after it as a file\n' +
+  '  -h, --help                  print this help\n' +
+  '  --version                   print the package version\n' +
   '\n' +
-  'Exit codes: 0 success, 1 document error, 2 usage or I/O error.\n'
-it('the usage is the 2.4.0 text', async () => {
-  expect(await usage()).toBe(USAGE_2_4)
+  'Exit codes: 0 success, 1 document error or timeout, 2 usage or I/O error, 3 partial result with --strict.\n' +
+  'With several files: 2 if any had a usage or I/O error, else 1 if any had a document error, else 3 or 0.\n'
+it('the usage is the text below', async () => {
+  expect(await usage()).toBe(USAGE)
 })
 const book = buildXlsx({
   sheets: [
@@ -182,7 +324,7 @@ it('--hidden adds the hidden sheet and row of an XLSX file', async () => {
 })
 it('the usage names the three formats it reads', async () => {
   expect(await usage()).toContain(
-    '\nPrints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.\n',
+    '\nPrints the text of DOCX, XLSX, XLSB and PPTX files. "-" reads one file from stdin.\n',
   )
   expect(await usage()).not.toMatch(/2\.2\.0/)
 })
@@ -206,7 +348,7 @@ it('--comments adds DOCX comments; --no-footnotes leaves out footnotes and endno
 it('--help and -h print the usage on stdout and exit 0, with or without a file', async () => {
   const text = await usage()
   expect(text).toMatch(
-    /^Usage: js-officeparser <file\|-> [\s\S]*\nExit codes: 0 success, 1 document error, 2 usage or I\/O error\.\n$/,
+    /^Usage: js-officeparser \[options\] <file\|->\.\.\.\n[\s\S]*\nExit codes: 0 success, [^\n]+\n[^\n]+\n$/,
   )
   for (const argv of [['--help'], ['-h'], ['a.pptx', '--help'], ['-h', '--json'], ['--version', '-h']]) {
     const x = io({ 'a.pptx': deck })
@@ -246,20 +388,18 @@ it('--version exits 2 with one error line when package.json cannot be read', asy
   )
 })
 it('an invalid argument wins over --help and --version', async () => {
-  const text = await usage()
   for (const argv of [
     ['--help', '--bogus'],
     ['--bogus', '-h'],
     ['a.pptx', '--version', '--bogus'],
-    ['--help', 'a.pptx', 'b.pptx'],
     ['-h', '--on-output-limit=truncate'],
     ['--help', '--libreoffice='],
   ]) {
     const x = io({ 'a.pptx': deck, 'b.pptx': deck })
     expect(await runCli(argv, x.io), JSON.stringify(argv)).toBe(2)
     expect(x.out.stdout).toBe('')
-    expect(x.out.stderr).toMatch(/^error: [^\n]+\nUsage: /)
-    expect(x.out.stderr.slice(x.out.stderr.indexOf('\n') + 1)).toBe(text)
+    expect(x.out.stderr).toMatch(/^error: [^\n]+\n/)
+    expect(x.out.stderr.slice(x.out.stderr.indexOf('\n') + 1)).toBe(HINT)
   }
 })
 it('an unreadable input exits 2 with one error line naming it', async () => {
@@ -499,7 +639,7 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
   it('--libreoffice= with an empty path is a usage error', async () => {
     const { out, io: x } = io({ 'a.doc': doc() })
     expect(await runCli(['a.doc', '--libreoffice='], x)).toBe(2)
-    expect(out.stderr).toMatch(/^error: --libreoffice= needs a path\nUsage: /)
+    expect(out.stderr).toBe(`error: --libreoffice= needs a path\n${HINT}`)
   })
   it('treats an io without locateLibreOffice as LibreOffice not found', async () => {
     const { out, io: x } = io({ 'a.doc': doc() }, null)

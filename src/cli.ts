@@ -27,8 +27,8 @@ const io: CliIo = {
   stderr: (s) => {
     process.stderr.write(s)
   },
-  readFile: (path) => readBounded(createReadStream(path)),
-  readStdin: () => readBounded(process.stdin),
+  readFile: (path, maxBytes) => readBounded(createReadStream(path), maxBytes),
+  readStdin: (maxBytes) => readBounded(process.stdin, maxBytes),
   // This file is dist/cli.js once built: package.json is one level up, in the repository and in the packed tarball.
   readVersion: () => packageVersion(import.meta.url),
   locateLibreOffice: (path) =>

@@ -1,9 +1,17 @@
-import type { ExtractOptions, ExtractResult, HiddenKind, HiddenSummary, Warning } from '../api/types'
-import { extract } from '../index'
+import type {
+  ExtractOptions,
+  ExtractResult,
+  HiddenKind,
+  HiddenSummary,
+  Limits,
+  TableTextFormat,
+  Warning,
+} from '../api/types'
+import { DEFAULT_LIMITS, EDGE_LIMITS, extract } from '../index'
 import { libreOffice } from '../libreoffice'
 
-// The js-officeparser command (spec §6, CLI). It reads the file itself and hands its bytes to the root extract; the
-// file name never decides the format. stdout carries only the text or the JSON result, so it can be piped; warnings,
+// The js-officeparser command (spec §6, CLI). It reads each file itself and hands its bytes to the root extract; the
+// file name never decides the format. stdout carries only the text or the JSON results, so it can be piped; warnings,
 // the hidden-content note and errors go to stderr.
 
 /** What the command reads and writes; src/cli.ts gives the Node streams and files, tests give fakes. */
@@ -15,43 +23,69 @@ export interface CliIo {
    */
   stdout(s: string): void | boolean | Promise<void> | Promise<boolean>
   stderr(s: string): void
-  readFile(path: string): Promise<Uint8Array>
-  readStdin(): Promise<Uint8Array>
+  /** Reads the file at `path`; past `maxBytes` it may stop early (extract then rejects the input as too large). */
+  readFile(path: string, maxBytes?: number): Promise<Uint8Array>
+  /** Reads stdin to its end; past `maxBytes` it may stop early, as readFile. */
+  readStdin(maxBytes?: number): Promise<Uint8Array>
   /** The npm package version (package.json `version`), for --version; not the result's `version` field. */
   readVersion(): Promise<string>
   /** The soffice to run for --libreoffice[=path]; undefined when none is found. Missing means none is ever found. */
   locateLibreOffice?(path: string | undefined): Promise<string | undefined>
+  /** A signal that aborts after `ms` milliseconds; AbortSignal.timeout when absent. */
+  timeout?(ms: number): AbortSignal
 }
 
 /**
- * Exit codes (spec §6, CLI): success (ok, partial or empty), a document error, a usage error, a read error (LibreOffice
- * not found included), and an interrupt (base.signal aborted), the code a shell reports for SIGINT. src/cli.ts dies by
- * the signal itself instead, where it can.
+ * Exit codes (spec §6, CLI): success (ok, partial or empty), a document error or a timeout, a usage error, a read error
+ * (LibreOffice not found included), a partial result with --strict, and an interrupt (base.signal aborted), the code a
+ * shell reports for SIGINT. src/cli.ts dies by the signal itself instead, where it can. With several files the worst
+ * one wins: a usage or read error, then a document error, then a partial result.
  */
 const EXIT_OK = 0
 const EXIT_DOCUMENT_ERROR = 1
 const EXIT_USAGE = 2
 const EXIT_IO = 2
+const EXIT_PARTIAL = 3
 const EXIT_INTERRUPTED = 130
 
-const USAGE = `Usage: js-officeparser <file|-> [--json] [--hidden] [--comments] [--no-footnotes] [--no-notes] [--no-headers-footers] [--on-output-limit=error] [--libreoffice[=path]]
+const USAGE = `Usage: js-officeparser [options] <file|->...
        js-officeparser --help | --version
 
-Prints the text of a DOCX, XLSX, XLSB or PPTX file. "-" reads the file from stdin.
+Prints the text of DOCX, XLSX, XLSB and PPTX files. "-" reads one file from stdin.
 
-  --json                   print the whole result as JSON
-  --hidden                 include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)
-  --comments               Word documents: include comments
-  --no-footnotes           leave out DOCX footnotes and endnotes
-  --no-notes               leave out PPTX speaker notes
-  --no-headers-footers     leave out DOCX headers and footers and PPTX slide footers
-  --on-output-limit=error  fail instead of truncating when an output limit is reached
-  --libreoffice[=path]     convert legacy and OpenDocument files with LibreOffice (needs LibreOffice installed; used for files without a native reader and for files the native reader finds corrupt)
-  -h, --help               print this help
-  --version                print the package version
+  --format=text|json|jsonl    text (default); json: the whole result of one file; jsonl: one JSON line per file
+  --json                      the same as --format=json
+  --table-text=tab|pipe|csv   how the cells of a table row are joined in the text (default: tab)
+  --hidden                    include hidden text, slides and shapes (XLSX, XLSB: sheets, rows, columns)
+  --comments                  Word documents: include comments
+  --no-footnotes              leave out DOCX footnotes and endnotes
+  --no-notes                  leave out PPTX speaker notes
+  --no-headers-footers        leave out DOCX headers and footers and PPTX slide footers
+  --limits=default|edge|none  the limits of each file: the default ones, the lower EDGE_LIMITS, or none
+  --timeout=<ms>              give up on a file after this many milliseconds; it counts as a document error
+  --on-output-limit=error     fail instead of truncating when an output limit is reached
+  --strict                    exit 3 when a file was read only in part (status "partial")
+  --libreoffice[=path]        convert legacy and OpenDocument files with LibreOffice: those without a native reader, and those the native reader finds corrupt (needs LibreOffice installed)
+  --                          treat every argument after it as a file
+  -h, --help                  print this help
+  --version                   print the package version
 
-Exit codes: 0 success, 1 document error, 2 usage or I/O error.
+Exit codes: 0 success, 1 document error or timeout, 2 usage or I/O error, 3 partial result with --strict.
+With several files: 2 if any had a usage or I/O error, else 1 if any had a document error, else 3 or 0.
 `
+
+/** What a usage error prints after its reason, instead of the whole usage. */
+const HINT = 'Run "js-officeparser --help" for the options.\n'
+
+/** The largest --timeout: the largest delay a timer takes. */
+const MAX_TIMEOUT = 2_147_483_647
+
+type OutputFormat = 'text' | 'json' | 'jsonl'
+type LimitsName = 'default' | 'edge' | 'none'
+
+const FORMATS: readonly OutputFormat[] = ['text', 'json', 'jsonl']
+const TABLE_TEXTS: readonly TableTextFormat[] = ['tab', 'pipe', 'csv']
+const LIMITS: readonly LimitsName[] = ['default', 'edge', 'none']
 
 /** The hidden-content kinds in the order the note names them, with their singular nouns. */
 const HIDDEN_NOUNS: ReadonlyArray<readonly [HiddenKind, string]> = [
@@ -64,26 +98,34 @@ const HIDDEN_NOUNS: ReadonlyArray<readonly [HiddenKind, string]> = [
 ]
 
 /**
- * A parsed command line: help, the version, or an extraction (the file, '-' for stdin; the output mode; the options;
- * with --libreoffice, the soffice path given, undefined to look for one).
+ * A parsed command line: help, the version, or an extraction (the files in order, '-' for stdin; the output format; the
+ * limits of each file, its timeout and whether a partial result fails; the options; with --libreoffice, the soffice
+ * path given, undefined to look for one).
  */
 type Command =
   | { action: 'help' }
   | { action: 'version' }
   | {
       action: 'extract'
-      file: string
-      json: boolean
+      files: string[]
+      format: OutputFormat
+      limits: LimitsName
+      timeout: number | undefined
+      strict: boolean
       options: ExtractOptions
       libreoffice: { path: string | undefined } | undefined
     }
 
 /**
  * Runs the command for `argv` (the arguments after the script name) and resolves to its exit code. `base.limits` is
- * for tests only (small limits); `base.signal` is given by src/cli.ts, which aborts it on SIGINT, SIGTERM or SIGHUP
- * when --libreoffice is given. Once it is aborted, runCli writes nothing more, stops waiting for a backed-up stdout and
- * resolves to 130. Rejects only on a bug: every document problem is a failed result (exit 1), every usage or read
- * problem exit 2.
+ * for tests only (small limits, laid over those of --limits); `base.signal` is given by src/cli.ts, which aborts it on
+ * SIGINT, SIGTERM or SIGHUP when --libreoffice is given. Once it is aborted, runCli writes nothing more, stops waiting
+ * for a backed-up stdout and resolves to 130. Rejects only on a bug: every document problem is a failed result, every
+ * usage or read problem exit 2.
+ *
+ * The files are read in the order given, one at a time; a file that cannot be read, fails or times out does not stop
+ * the ones after it. With several files, text mode writes the text of each file that was read under a line
+ * `==> name <==`, and each stderr line names its file.
  */
 export async function runCli(
   argv: string[],
@@ -93,7 +135,7 @@ export async function runCli(
   const interrupted = (): boolean => base?.signal?.aborted === true
   const command = parse(argv)
   if (typeof command === 'string') {
-    io.stderr(`error: ${oneLine(command)}\n${USAGE}`)
+    io.stderr(`error: ${oneLine(command)}\n${HINT}`)
     return EXIT_USAGE
   }
   if (command.action === 'help') {
@@ -111,44 +153,86 @@ export async function runCli(
     await write(io, `${version}\n`)
     return EXIT_OK
   }
-  let bytes: Uint8Array
-  try {
-    bytes = command.file === '-' ? await io.readStdin() : await io.readFile(command.file)
-  } catch (err) {
-    // src/cli.ts destroys stdin on an interrupt, so a read of stdin fails then.
-    if (interrupted()) return EXIT_INTERRUPTED
-    const name = command.file === '-' ? 'stdin' : command.file
-    io.stderr(`error: cannot read ${oneLine(name)}: ${oneLine(messageOf(err))}\n`)
-    return EXIT_IO
-  }
-  if (command.libreoffice !== undefined) {
-    const { path } = command.libreoffice
-    const located = await io.locateLibreOffice?.(path)
-    if (interrupted()) return EXIT_INTERRUPTED
-    if (located === undefined) {
-      io.stderr(
-        path === undefined
-          ? 'error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n'
-          : `error: LibreOffice was not found at ${oneLine(path)}\n`,
-      )
-      return EXIT_IO
+  const { files, format, timeout } = command
+  const limits: Limits = { ...limitsOf(command.limits), ...base?.limits }
+  const signal = base?.signal
+  const several = files.length > 1
+  let ioError = false
+  let documentError = false
+  let partial = false
+  /** The text sections written so far (several files in text mode): each after the first starts with a blank line. */
+  let sections = 0
+  let located = false
+  for (const file of files) {
+    const name = file === '-' ? 'stdin' : oneLine(file)
+    const label = several ? `${name}: ` : ''
+    let bytes: Uint8Array
+    try {
+      bytes = file === '-' ? await io.readStdin(limits.maxInputBytes) : await io.readFile(file, limits.maxInputBytes)
+    } catch (err) {
+      // src/cli.ts destroys stdin on an interrupt, so a read of stdin fails then.
+      if (interrupted()) return EXIT_INTERRUPTED
+      io.stderr(`error: cannot read ${name}: ${oneLine(messageOf(err))}\n`)
+      ioError = true
+      continue
     }
-    command.options.convert = libreOffice({ path: located, mode: 'fallback' })
-  }
-  let result: ExtractResult
-  try {
-    result = await extract(bytes, { ...base, ...command.options })
-  } catch (err) {
-    // An abort rejects extract with signal.reason; anything else is a bug.
+    if (command.libreoffice !== undefined && !located) {
+      const { path } = command.libreoffice
+      const soffice = await io.locateLibreOffice?.(path)
+      if (interrupted()) return EXIT_INTERRUPTED
+      if (soffice === undefined) {
+        io.stderr(
+          path === undefined
+            ? 'error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n'
+            : `error: LibreOffice was not found at ${oneLine(path)}\n`,
+        )
+        return EXIT_IO
+      }
+      command.options.convert = libreOffice({ path: soffice, mode: 'fallback' })
+      located = true
+    }
+    const timer = timeout === undefined ? undefined : (io.timeout?.(timeout) ?? AbortSignal.timeout(timeout))
+    const stop = timer === undefined ? signal : signal === undefined ? timer : AbortSignal.any([signal, timer])
+    let result: ExtractResult
+    try {
+      result = await extract(bytes, { ...command.options, limits, ...(stop === undefined ? {} : { signal: stop }) })
+    } catch (err) {
+      // An abort rejects extract with the signal's reason; anything else is a bug.
+      if (interrupted()) return EXIT_INTERRUPTED
+      if (timer?.aborted === true) {
+        io.stderr(`error: ${label}timed out after ${timeout} ms\n`)
+        documentError = true
+        continue
+      }
+      throw err
+    }
     if (interrupted()) return EXIT_INTERRUPTED
-    throw err
+    let open: boolean
+    if (format === 'json') open = await printJson(result, io, signal)
+    else if (format === 'jsonl') open = await printJsonLine(file, result, io, signal)
+    else {
+      const header = several ? `${sections > 0 ? '\n' : ''}==> ${name} <==\n` : ''
+      if (result.status !== 'error') sections++
+      open = await printText(result, io, signal, label, header)
+    }
+    if (interrupted()) return EXIT_INTERRUPTED
+    if (result.status === 'error') documentError = true
+    else if (result.status === 'partial') partial = true
+    // Nothing more can be written once stdout has failed.
+    if (!open) break
   }
-  if (interrupted()) return EXIT_INTERRUPTED
-  const { signal } = base ?? {}
-  if (command.json) await printJson(result, io, signal)
-  else await printText(result, io, signal)
-  if (interrupted()) return EXIT_INTERRUPTED
-  return result.status === 'error' ? EXIT_DOCUMENT_ERROR : EXIT_OK
+  if (ioError) return EXIT_IO
+  if (documentError) return EXIT_DOCUMENT_ERROR
+  return command.strict && partial ? EXIT_PARTIAL : EXIT_OK
+}
+
+/** The limits of --limits: DEFAULT_LIMITS, EDGE_LIMITS, or each key of DEFAULT_LIMITS Infinity. */
+function limitsOf(name: LimitsName): Limits {
+  if (name === 'default') return DEFAULT_LIMITS
+  if (name === 'edge') return EDGE_LIMITS
+  const none = { ...DEFAULT_LIMITS }
+  for (const key of Object.keys(none) as (keyof Limits)[]) none[key] = Number.POSITIVE_INFINITY
+  return none
 }
 
 /**
@@ -171,21 +255,42 @@ async function write(io: CliIo, s: string, signal?: AbortSignal): Promise<boolea
 }
 
 /**
- * The command `argv` asks for, or why it is not a valid command line. An invalid argument wins over --help and
- * --version; --help and --version win over a missing file.
+ * The command `argv` asks for, or why it is not a valid command line. The arguments are read from left to right:
+ * after `--` each one is a file; before it, one that starts with `-` (but `-` itself) is an option. An invalid argument
+ * wins over --help and --version; --help and --version win over a missing file and over --format=json with several.
  */
 function parse(argv: readonly string[]): Command | string {
-  let file: string | undefined
-  let json = false
+  const files: string[] = []
+  let format: OutputFormat = 'text'
+  let tableText: TableTextFormat | undefined
+  let limits: LimitsName = 'default'
+  let timeout: number | undefined
+  let strict = false
   let help = false
   let version = false
+  let stdin = false
+  let options = true
   const include = { notes: true, footnotes: true, headersFooters: true, comments: false, hidden: false }
   let failOnOutputLimit = false
   let libreoffice: { path: string | undefined } | undefined
   for (const arg of argv) {
+    if (!options || arg === '-' || !arg.startsWith('-')) {
+      if (arg === '-') {
+        if (stdin) return '"-" (stdin) can be given only once'
+        stdin = true
+      }
+      files.push(arg)
+      continue
+    }
     switch (arg) {
+      case '--':
+        options = false
+        break
       case '--json':
-        json = true
+        format = 'json'
+        break
+      case '--strict':
+        strict = true
         break
       case '--hidden':
         include.hidden = true
@@ -215,37 +320,103 @@ function parse(argv: readonly string[]): Command | string {
       case '--version':
         version = true
         break
-      default:
-        if (arg.startsWith('--on-output-limit='))
-          return `--on-output-limit accepts only "error" (got "${arg.slice('--on-output-limit='.length)}")`
-        if (arg.startsWith('--libreoffice=')) {
-          const path = arg.slice('--libreoffice='.length)
-          if (path === '') return '--libreoffice= needs a path'
-          libreoffice = { path }
-          break
+      default: {
+        // An option that takes a value is written --name=value; without the `=` it is not known.
+        const at = arg.indexOf('=')
+        const value = arg.slice(at + 1)
+        switch (at === -1 ? '' : arg.slice(0, at)) {
+          case '--format':
+            if (!isOneOf(value, FORMATS)) return `--format accepts text, json or jsonl (got "${value}")`
+            format = value
+            break
+          case '--table-text':
+            if (!isOneOf(value, TABLE_TEXTS)) return `--table-text accepts tab, pipe or csv (got "${value}")`
+            tableText = value
+            break
+          case '--limits':
+            if (!isOneOf(value, LIMITS)) return `--limits accepts default, edge or none (got "${value}")`
+            limits = value
+            break
+          case '--timeout':
+            if (!/^[1-9]\d*$/.test(value) || Number(value) > MAX_TIMEOUT)
+              return `--timeout needs a whole number of milliseconds, 1 or more (got "${value}")`
+            timeout = Number(value)
+            break
+          case '--on-output-limit':
+            return `--on-output-limit accepts only "error" (got "${value}")`
+          case '--libreoffice':
+            if (value === '') return '--libreoffice= needs a path'
+            libreoffice = { path: value }
+            break
+          default:
+            return `unknown option ${arg}`
         }
-        if (arg.startsWith('-') && arg !== '-') return `unknown option ${arg}`
-        if (file !== undefined) return `unexpected argument ${arg}; give a single file`
-        file = arg
+      }
     }
   }
   if (help) return { action: 'help' }
   if (version) return { action: 'version' }
-  if (file === undefined) return 'no file given (use - to read from stdin)'
-  const options: ExtractOptions = { include }
-  if (failOnOutputLimit) options.onOutputLimit = 'error'
-  return { action: 'extract', file, json, options, libreoffice }
+  if (files.length === 0) return 'no file given (use - to read from stdin)'
+  if (format === 'json' && files.length > 1) return '--format=json takes one file; use --format=jsonl for several'
+  const extractOptions: ExtractOptions = { include }
+  if (tableText !== undefined) extractOptions.tableText = tableText
+  if (failOnOutputLimit) extractOptions.onOutputLimit = 'error'
+  return { action: 'extract', files, format, limits, timeout, strict, options: extractOptions, libreoffice }
+}
+
+function isOneOf<T extends string>(value: string, values: readonly T[]): value is T {
+  return (values as readonly string[]).includes(value)
 }
 
 /**
- * --json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece. The JSON
+ * --format=json: exactly what `JSON.stringify(result, null, 2)` gives, and a line break, but written piece by piece. The JSON
  * is not bounded by the output limits, because every block repeats its path and source: a small deck inside every
  * default limit can give more JSON than an engine can hold in one string. Each piece waits while stdout is backed up,
  * so the memory used stays about one block, not the result. Once stdout has failed or `signal` is aborted, nothing
- * more is serialized.
+ * more is serialized, and false is returned.
  */
-async function printJson(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<void> {
-  for (const piece of jsonPieces(result)) if (!(await write(io, piece, signal))) return
+async function printJson(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<boolean> {
+  for (const piece of jsonPieces(result)) if (!(await write(io, piece, signal))) return false
+  return true
+}
+
+/**
+ * --format=jsonl: exactly what `JSON.stringify({ file, result })` gives, and a line break, written piece by piece as
+ * printJson writes: the head, each top-level field of the result, and each block on its own. False once stdout has
+ * failed or `signal` is aborted.
+ */
+async function printJsonLine(
+  file: string,
+  result: ExtractResult,
+  io: CliIo,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  for (const piece of jsonLinePieces(file, result)) if (!(await write(io, piece, signal))) return false
+  return true
+}
+
+/** The JSON line of `file` and its `result` (see printJsonLine), made one piece at a time. */
+function* jsonLinePieces(file: string, result: ExtractResult): Generator<string, void, undefined> {
+  yield `{"file":${JSON.stringify(file)},"result":{`
+  let separator = ''
+  for (const [key, value] of Object.entries(result)) {
+    if (key === 'blocks' && Array.isArray(value) && value.length > 0) {
+      yield `${separator}"blocks":[`
+      let itemSeparator = ''
+      for (const block of value) {
+        yield `${itemSeparator}${JSON.stringify(block)}`
+        itemSeparator = ','
+      }
+      yield ']'
+    } else {
+      // JSON.stringify leaves out a field whose value has no JSON form, such as undefined.
+      const json: string | undefined = JSON.stringify(value)
+      if (json === undefined) continue
+      yield `${separator}${JSON.stringify(key)}:${json}`
+    }
+    separator = ','
+  }
+  yield '}}\n'
 }
 
 /** The JSON of `result` (see printJson), made one piece at a time: each top-level field, and each block on its own. */
@@ -280,39 +451,48 @@ function indent(json: string, pad: string): string {
 }
 
 /**
- * Text mode: the text on stdout; each warning, the hidden-content note or the error on its own stderr line (a failed
- * result's warnings follow its error). The text is a single write, so a failed stdout leaves nothing more to stop; the
- * stderr lines still follow, unless `signal` is aborted.
+ * Text mode: `header` and the text on stdout; each warning, the hidden-content note or the error on its own stderr
+ * line, after `label` (a failed result's warnings follow its error, and it writes nothing on stdout). The text is a
+ * single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow, unless `signal` is
+ * aborted. False once stdout has failed or `signal` is aborted.
  */
-async function printText(result: ExtractResult, io: CliIo, signal: AbortSignal | undefined): Promise<void> {
+async function printText(
+  result: ExtractResult,
+  io: CliIo,
+  signal: AbortSignal | undefined,
+  label: string,
+  header: string,
+): Promise<boolean> {
   if (result.status === 'error') {
-    io.stderr(`error: ${result.error.code}: ${oneLine(result.error.message)}\n`)
-    for (const warning of result.warnings) io.stderr(warningLine(warning))
-    return
+    io.stderr(`error: ${label}${result.error.code}: ${oneLine(result.error.message)}\n`)
+    for (const warning of result.warnings) io.stderr(warningLine(warning, label))
+    return true
   }
-  await write(io, `${result.text}\n`, signal)
-  if (signal?.aborted) return
-  for (const warning of result.warnings) io.stderr(warningLine(warning))
-  const note = hiddenNote(result.hidden)
+  const open = await write(io, `${header}${result.text}\n`, signal)
+  if (signal?.aborted) return false
+  for (const warning of result.warnings) io.stderr(warningLine(warning, label))
+  const note = hiddenNote(result.hidden, label)
   if (note !== undefined) io.stderr(note)
+  return open
 }
 
-function warningLine(w: Warning): string {
+function warningLine(w: Warning, label: string): string {
   const part = w.part === undefined ? '' : ` ${oneLine(w.part)}`
-  return `warning: ${w.code}${part} ${oneLine(w.message)}\n`
+  return `warning: ${label}${w.code}${part} ${oneLine(w.message)}\n`
 }
 
 /**
- * The note on hidden content left out (spec §6, CLI), e.g. `note: 1 hidden slide, 2 hidden shapes skipped; …`. When
- * the output was truncated the file was not scanned to its end, so each count is a lower bound: `at least 1 hidden …`.
+ * The note on hidden content left out (spec §6, CLI), e.g. `note: 1 hidden slide, 2 hidden shapes skipped; …`, after
+ * `label`. When the output was truncated the file was not scanned to its end, so each count is a lower bound:
+ * `at least 1 hidden …`.
  */
-function hiddenNote(hidden: HiddenSummary): string | undefined {
+function hiddenNote(hidden: HiddenSummary, label: string): string | undefined {
   if (!hidden.found || hidden.included) return undefined
   const atLeast = hidden.complete ? '' : 'at least '
   const counts = HIDDEN_NOUNS.filter(([kind]) => hidden[kind] > 0).map(
     ([kind, noun]) => `${atLeast}${hidden[kind]} hidden ${noun}${hidden[kind] === 1 ? '' : 's'}`,
   )
-  return `note: ${counts.join(', ')} skipped; use --hidden\n`
+  return `note: ${label}${counts.join(', ')} skipped; use --hidden\n`
 }
 
 /**
