@@ -226,6 +226,8 @@ it('a MACROBUTTON field shows what the whole instruction would, up to its first 
   const piece = fc.constantFrom(
     ...[' ', '\t', '\n', '\r\n', '\v', '\f', '\u00a0', '\u1680', '\u2003', '\u2028', '\u202f', '\u3000', '\ufeff'],
     ...['\u0085', '\u180e', '\u200b', 'a', 'bc', '"', '\\', 'MACROBUTTON', 'x'.repeat(40), ' '.repeat(40), '😀'],
+    // The halves of a surrogate pair on their own, so that one of them can be the 255th character.
+    ...['\ud83d', '\ude00'],
   )
   fc.assert(
     fc.property(
@@ -237,7 +239,8 @@ it('a MACROBUTTON field shows what the whole instruction would, up to its first 
         ...[' ', 'n', 'n '].map((s) => ` MACROBUTTON ${s.repeat(240)}`),
       ),
       fc.array(piece, { maxLength: 150, size: 'max' }),
-      fc.array(fc.nat({ max: 600 }), { maxLength: 6 }),
+      // Where the instruction is split into pieces: anywhere, and often around the limit.
+      fc.array(fc.oneof(fc.nat({ max: 600 }), fc.integer({ min: 250, max: 260 })), { maxLength: 6 }),
       (type, pieces, at) => {
         const instruction = type + pieces.join('')
         const ends = [...new Set(at.map((i) => Math.min(i, instruction.length)))].sort((a, b) => a - b)

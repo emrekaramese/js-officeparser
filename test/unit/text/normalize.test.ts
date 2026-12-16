@@ -509,8 +509,11 @@ it('extraChars counts the characters of a cell value that its line in the table 
   expect([extraChars(''), extraChars('a b'), extraChars('\n\n'), extraChars(' \t ')]).toEqual([0, 0, 2, 3])
   // Any value: its length less that of its line. For a value normalizeCellText gives, that is its line breaks less one
   // for each run of them after its first character (it has none after its last).
-  const blanks = [' ', '\t', ZWSP, SHY, NBSP]
-  const piece = fc.constantFrom('a', 'b c', '\u{1F600}', ...blanks, '\n', '\r', '\r\n', NEL, LSEP, PSEP)
+  const blanks = [' ', '\t', '\v', '\f', NBSP, EMSP, IDSP]
+  const deleted = [char(0), SHY, ZWSP, WJ, BOM]
+  // Kept: a joiner, a C1 control character, a pair and its halves on their own.
+  const kept = ['a', 'b c', ZWNJ, char(0x84), '\u{1F600}', char(0xd83d), char(0xde00)]
+  const piece = fc.constantFrom(...kept, ...blanks, ...deleted, '\n', '\r', '\r\n', NEL, LSEP, PSEP)
   fc.assert(
     fc.property(fc.array(piece, { maxLength: 30 }), (pieces) => {
       const raw = pieces.join('')
