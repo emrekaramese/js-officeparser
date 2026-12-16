@@ -116,14 +116,19 @@ it('a row follows its vertical merges at the positions a row the output can hold
   const far = '<w:gridBefore w:val="1500"/>'
   const top = '<w:vMerge w:val="restart"/>'
   const inner = w.tbl(w.tr(tc('top', top), far) + w.tr(tc('below', '<w:vMerge/>'), far), 1501)
-  const flat = async (opts?: ExtractOptions) => {
-    const r = await read({ body: w.tbl(w.tr(w.tc(inner + w.para(''))), 1) }, opts)
+  // In a text box the table is flattened too.
+  const textbox = `<v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox>`
+  const box = `<w:pict><v:shape id="s1" type="#_x0000_t202">${textbox}</v:shape></w:pict>`
+  const flat = async (body: string, opts?: ExtractOptions) => {
+    const r = await read({ body }, opts)
     return [r.status, r.warnings, r.text.includes('top'), r.text.includes('below')]
   }
-  expect(await flat()).toEqual(['ok', [], true, false])
-  expect(await flat({ limits: { maxCells: 100 } })).toEqual(['ok', [], true, true])
-  // At the grid of a table, a row with a cell past those positions is wider than maxCells allows: the table is cut
-  // there, with a warning, so nothing is dropped without one, covered or not.
+  for (const body of [w.tbl(w.tr(w.tc(inner + w.para(''))), 1), w.p(`${w.r('kutu ')}<w:r>${box}</w:r>`)]) {
+    expect(await flat(body)).toEqual(['ok', [], true, false])
+    expect(await flat(body, { limits: { maxCells: 100 } })).toEqual(['ok', [], true, true])
+  }
+  // At the grid of a table, a row with a cell past those positions is wider than maxCells allows: the output stops
+  // before the table, with a warning (its first row already does not fit), so nothing is dropped without one.
   const rows = w.tr(tc('a', span(1500)) + tc('top', top)) + w.tr(tc('b', span(1500)) + tc('below', '<w:vMerge/>'))
   const r = await read({ body: w.para('before') + w.tbl(rows, 1501) + w.para('after') }, { limits: { maxCells: 100 } })
   expect([r.status, r.text, r.warnings.map((x) => [x.code, x.limit])]).toEqual([

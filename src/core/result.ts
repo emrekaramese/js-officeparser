@@ -969,10 +969,10 @@ const MERGED_COLUMNS = 1024
 /**
  * The columns of a table row, from the first, whose vertical merges a table reader follows (a PPTX `rowSpan`, a DOCX
  * `w:vMerge`): max(floor(maxCells) + 1, MERGED_COLUMNS). A row that has a cell past floor(maxCells) + 1 columns is
- * wider than any row addTable can output, so that table is cut, with a warning, at its first row (a table flattened
- * into a DOCX cell's text excepted: it is not cut by maxCells). Past those columns a cell that a merge from above would
- * cover is read as a cell of its own, and what a row holds of its merges is bounded by the output limit, not by the
- * cells it has.
+ * wider than any row addTable can output, so that table is cut, with a warning, at its first row (a DOCX table
+ * flattened into text, in a cell or a text box, excepted: it is not cut by maxCells). Past those columns a cell that a
+ * merge from above would cover is read as a cell of its own, and what a row holds of its merges is bounded by the
+ * output limit, not by the cells it has.
  */
 export function mergedColumns(maxCells: number): number {
   return Math.max(Math.floor(maxCells) + 1, MERGED_COLUMNS)

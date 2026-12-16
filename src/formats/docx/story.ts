@@ -1141,9 +1141,9 @@ export class StoryReader implements XmlHandler {
    * covered (its content is skipped) or read. A `w:vMerge` continuation covers only where the row read above opens or
    * continues a vertical merge at the cell's grid position (DOCX-22), at a position whose merges are followed
    * (mergedColumns, as PPTX's rowSpan): past them it is a cell of its own. A row with a cell there is wider than
-   * maxCells allows, so its table is cut with a warning; a table flattened into a cell's text writes the cell's text,
-   * which a merge would have covered. A cell read is the first one of the content of a `row` checkbox whose text is
-   * not read when that checkbox's state has not been given to a cell yet: it gets it.
+   * maxCells allows, so its table is cut with a warning at its first row; a table flattened into text (in a cell or a
+   * text box) writes the cell's text, which a merge would have covered. A cell read is the first one of the content of
+   * a `row` checkbox whose text is not read when that checkbox's state has not been given to a cell yet: it gets it.
    */
   #beginCell(cell: OpenCell): void {
     if (cell.deleted) {

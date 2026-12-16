@@ -39,8 +39,8 @@ a limit off.
   at the default limits (briefly up to about 200 MB while the list grows), even when it has little text. A DOCX or PPTX
   table follows its vertical merges in the first `maxCells` + 1 columns of a row, and at least in the first 1,024; past
   them, a cell that a merge from above would cover is read as a cell of its own. A row that wide does not fit
-  `maxCells`, so its table is cut there with a warning, except a table inside a cell of a DOCX table: that is written
-  into the cell's text, with the text of such a cell.
+  `maxCells`, so the output stops before its table, with a warning, unless it is a DOCX table flattened into text
+  (inside a cell of a table or inside a text box): that table is written with the text of such a cell.
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 
