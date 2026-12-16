@@ -15,7 +15,8 @@ a fix is available. If you cannot use GitHub's private reporting, open a public 
 security report, without any detail, and a private channel is arranged from there.
 
 Helpful details: the affected version, a minimal input file or a description of how to build one, the options passed
-to `extract` or `extractText`, and what you observed (crash, hang, excessive memory, wrong output).
+to `extract` or `extractText` or the command line you ran, the LibreOffice version for a report on
+`js-officeparser/libreoffice`, and what you observed (crash, hang, excessive memory, wrong output).
 
 ## What to expect
 
