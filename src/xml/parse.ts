@@ -42,10 +42,9 @@ export const PARSE_SLICE: number = 6 * 1024
 /**
  * Parses an XML part streamed in `chunks` and reports it to `handler` (spec §5.2). The part is decoded and tokenized
  * in slices of at most PARSE_SLICE bytes of each chunk, with a scheduler tick after each slice, and never held whole;
- * only the start of the first `mc:Choice` of an `mc:AlternateContent` is held,
- * until it is known whether that branch produces anything, and only up to a small bound (`MAX_HELD_BYTES`). Every
- * string given to `handler` or kept past the current chunk owns its memory (`detach`), so none keeps a decoded input
- * chunk alive.
+ * only the start of the first `mc:Choice` of an `mc:AlternateContent` is held, until it is known whether that branch
+ * produces anything, and only up to a small bound (`MAX_HELD_BYTES`). Every string given to `handler` or kept past the
+ * current chunk owns its memory (`detach`), so none keeps a decoded input chunk alive.
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
@@ -58,11 +57,11 @@ export const PARSE_SLICE: number = 6 * 1024
  * code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
- * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across slices is charged to `ctx.held`
- * (HELD.tagChar a character) until it ends, so one longer than about a third of `maxHeldBytes` throws `DocError`
- * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. A runtime whose TextDecoder lacks the decoder the part needs (UTF-16,
- * see createXmlDecoder) throws `DocError` UNSUPPORTED_RUNTIME with `part`. Errors from `handler`, `chunks` and the
- * scheduler (such as the signal's reason) pass through unchanged.
+ * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across chunks is charged to `ctx.held`
+ * (HELD.tagChar a character, where each chunk ends inside it; not where a slice does) until it ends, so one longer
+ * than about a third of `maxHeldBytes` throws `DocError` LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. A runtime whose
+ * TextDecoder lacks the decoder the part needs (UTF-16, see createXmlDecoder) throws `DocError` UNSUPPORTED_RUNTIME
+ * with `part`. Errors from `handler`, `chunks` and the scheduler (such as the signal's reason) pass through unchanged.
  *
  * What the decoder could not decode (a declared encoding the runtime lacks, bytes replaced with U+FFFD; see
  * createXmlDecoder) is reported to `ctx.decoding` as `part` when the parse ends, also when it fails.
@@ -75,18 +74,27 @@ export async function parseXml(
 ): Promise<void> {
   const decoder = createXmlDecoder()
   const reader = new PartReader(handler)
-  // What the tag carried across slices is charged to maxHeldBytes; given back when it ends or the part does.
+  // What the tag carried across chunks is charged to maxHeldBytes; given back when it ends or the part does. What it
+  // grows by within a chunk is charged only if the chunk ends inside it (chargeTag), as when a chunk was one write: the
+  // slices change no limit outcome.
   let tagHeld = 0
+  let tagGrown = 0
   const tag: TagBudget = {
     grow: (chars) => {
-      const bytes = HELD.tagChar * chars
-      tagHeld += bytes
-      reader.external(() => ctx.held.charge(part, bytes))
+      tagGrown += HELD.tagChar * chars
     },
     done: () => {
       ctx.held.release(tagHeld)
       tagHeld = 0
+      tagGrown = 0
     },
+  }
+  const chargeTag = (): void => {
+    if (tagGrown === 0) return
+    const bytes = tagGrown
+    tagGrown = 0
+    tagHeld += bytes
+    ctx.held.charge(part, bytes)
   }
   const tokenizer = new XmlTokenizer(
     reader,
@@ -113,13 +121,13 @@ export async function parseXml(
         const bytes = at === 0 && end === chunk.length ? chunk : chunk.subarray(at, end)
         run(() => tokenizer.write(decoder.decode(bytes, false)))
         at = end
+        if (at === chunk.length) chargeTag()
         await ctx.scheduler.tick()
       } while (at < chunk.length)
     }
-    run(() => {
-      tokenizer.write(decoder.decode(EMPTY_CHUNK, true))
-      tokenizer.end()
-    })
+    run(() => tokenizer.write(decoder.decode(EMPTY_CHUNK, true)))
+    chargeTag()
+    run(() => tokenizer.end())
   } finally {
     // A part that ends in an error inside a tag leaves nothing of it charged.
     ctx.held.release(tagHeld)

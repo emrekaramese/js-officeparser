@@ -916,6 +916,18 @@ describe('streaming', () => {
   it('keeps PARSE_SLICE small: a stored part of 64 KiB is parsed in several steps', () => {
     expect(PARSE_SLICE).toBeLessThanOrEqual(8 * 1024)
   })
+  it('charges a tag carried from one chunk to the next, not one carried from one slice to the next', async () => {
+    // The slices change no limit outcome: a tag of 30,000 characters (90,000 bytes held at HELD.tagChar) inside one
+    // 64 KiB chunk is read at a maxHeldBytes of 60,000, as before the chunks were sliced; the same bytes in chunks of
+    // 7 KiB carry it from chunk to chunk and pass the limit.
+    const bytes = enc(`<a><b v="${'x'.repeat(30_000)}"/></a>`)
+    expect(bytes.length).toBeLessThan(64 * 1024)
+    expect(bytes.length).toBeGreaterThan(4 * PARSE_SLICE)
+    const opts = { limits: { maxHeldBytes: 60_000 } }
+    expect(await runChunks([bytes], opts)).toBe('+:a +:b -b -a')
+    const err = await caught(runChunks(split(bytes, 7 * 1024), opts))
+    expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxHeldBytes', part: 'x.xml' })
+  })
   it('decodes UTF-16 parts', async () => {
     const utf16 = new Uint8Array(2 + doc.length * 2)
     utf16.set([0xff, 0xfe])
