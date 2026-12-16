@@ -16,10 +16,40 @@ const MACROBUTTON_TEXT = /^\s*MACROBUTTON\s+\S+\s+(\S[\s\S]*?)\s*$/i
 /** The first word of an instruction: its first run of characters other than white space. */
 const FIRST_WORD = /^\s*(\S+)/
 
+/**
+ * Where the first INSTRUCTION_LENGTH characters of a MACROBUTTON field's instruction end, by MACROBUTTON_TEXT: in the
+ * white space after its type, in its macro name, in the white space after that name, or in its display text. 'none':
+ * the field is not a MACROBUTTON one, or its instruction cannot show a display text.
+ */
+type MacroPart = 'none' | 'type-space' | 'name' | 'name-space' | 'text'
+
+/** The MacroPart a kept MACROBUTTON instruction ends in, but 'text', which is checked first (DISPLAY_STARTED). */
+const MACRO_PARTS: readonly (readonly [RegExp, MacroPart])[] = [
+  [/^\s*MACROBUTTON\s+\S+\s+$/i, 'name-space'],
+  [/^\s*MACROBUTTON\s+\S+$/i, 'name'],
+  [/^\s*MACROBUTTON\s+$/i, 'type-space'],
+]
+/** A MACROBUTTON instruction whose display text has started. */
+const DISPLAY_STARTED = /^\s*MACROBUTTON\s+\S+\s+\S/i
+/** The white space at the end of a text. */
+const TRAILING_SPACE = /\s*$/
+
+/** The characters past the kept instruction of a field, followed for the display text of a MACROBUTTON one. */
+interface Overflow {
+  /** Where the instruction is (MacroPart). */
+  part: MacroPart
+  /** The characters of the display text past the kept instruction, up to its last character other than white space. */
+  cut: number
+  /** The white space since the last character of the display text other than white space. */
+  space: number
+}
+
 /** An open field. */
 interface Field {
   /** The first INSTRUCTION_LENGTH characters of its instruction. */
   instruction: string
+  /** Its instruction past those characters, once it has some; undefined while it has none. */
+  overflow: Overflow | undefined
   /** Whether it is in its result (after its separate), else in its instruction. */
   result: boolean
   /** Whether it hides the text (see FieldStack.visible): in its instruction, or a form field. */
@@ -58,6 +88,70 @@ function symbolFieldText(instruction: string): string {
   return symbolChar(font?.[1] ?? font?.[2], value.toString(16))
 }
 
+/** Whether the UTF-16 code unit `c` is white space as `\s` matches it in a regular expression. */
+function isSpace(c: number): boolean {
+  if (c <= 0x20) return c === 0x20 || (c >= 0x09 && c <= 0x0d)
+  if (c < 0xa0) return false
+  return (
+    c === 0xa0 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000 ||
+    c === 0xfeff
+  )
+}
+
+/**
+ * The Overflow of a field whose kept instruction is `instruction` (INSTRUCTION_LENGTH characters), before any
+ * character past it: where it ends, for a MACROBUTTON field, and the white space at its end when that is in the display
+ * text (trimmed from the text the field shows, but text once a character other than white space follows).
+ */
+function overflowOf(instruction: string): Overflow {
+  let part: MacroPart = 'none'
+  let space = 0
+  if (typeOf(instruction) === 'MACROBUTTON') {
+    if (DISPLAY_STARTED.test(instruction)) {
+      part = 'text'
+      space = TRAILING_SPACE.exec(instruction)?.[0].length ?? 0
+    } else part = MACRO_PARTS.find(([pattern]) => pattern.test(instruction))?.[1] ?? 'none'
+  }
+  return { part, cut: 0, space }
+}
+
+/**
+ * Follows `text` from `from` on, characters past the kept instruction, through the parts of a MACROBUTTON instruction
+ * (MACROBUTTON_TEXT): counts the characters of its display text up to its last one other than white space.
+ */
+function follow(o: Overflow, text: string, from: number): void {
+  for (let i = from; i < text.length && o.part !== 'none'; i++) {
+    const space = isSpace(text.charCodeAt(i))
+    switch (o.part) {
+      case 'type-space':
+        if (!space) o.part = 'name'
+        break
+      case 'name':
+        if (space) o.part = 'name-space'
+        break
+      case 'name-space':
+        if (!space) {
+          o.part = 'text'
+          o.cut++
+        }
+        break
+      case 'text':
+        if (space) o.space++
+        else {
+          o.cut += o.space + 1
+          o.space = 0
+        }
+    }
+  }
+}
+
 /** Whether a field of type `type` is a form field whose value stands for its result (DOCX-26). */
 function isFormValue(type: string): boolean {
   return type === 'FORMCHECKBOX' || type === 'FORMDROPDOWN'
@@ -70,12 +164,15 @@ function isFormValue(type: string): boolean {
  * result: a checkbox `☒`/`☐`, a dropdown its selected entry.
  *
  * A SYMBOL field that has no result gives its character at its end, a MACROBUTTON field its display text (the
- * instruction after the macro name).
+ * instruction after the macro name). That text is cut where the instruction passes its first 255 characters: the
+ * characters past them are not held but followed, so that `cut` gives, after the field's end, how many characters of
+ * its display text were cut (StoryReader reports them).
  *
  * A field's type is the first word of the first 64 characters of its instruction (white space of any kind around it),
  * in any case. What is held is bounded: at most `maxDepth` fields, each with the first 255 characters of its
  * instruction and the entry it was given (StoryReader gives one bounded by the output limit). A step costs at most
- * those 255 characters; dropDown one copy of its entry. The fields of a text box are a FieldStack of their own
+ * those 255 characters, and the characters of its text past them in a MACROBUTTON field's instruction; dropDown one
+ * copy of its entry. The fields of a text box are a FieldStack of their own
  * (StoryReader): the fields open around the box (`outside`) count towards `maxDepth` too, so all the stacks open at
  * once hold at most `maxDepth` fields.
  *
@@ -93,6 +190,8 @@ export class FieldStack {
   #hiding = 0
   /** The index of the outermost open field that hides the text; -1 when none does. */
   #outer = -1
+  /** See `cut`. */
+  #cut = 0
 
   /**
    * `maxDepth`: limits.maxXmlDepth, the most fields open at once; `part`: the story part, for that error; `outside`:
@@ -112,6 +211,15 @@ export class FieldStack {
     let lost = 0
     for (const field of this.#fields) if (field.hides) lost += field.hidden
     return lost
+  }
+
+  /**
+   * The characters of the display text of the field the last `end` closed that its instruction limit cut: past the
+   * first 255 characters of the instruction of a MACROBUTTON field without a result, up to its last character other
+   * than white space. 0 for any other field, and when `end` closed none.
+   */
+  get cut(): number {
+    return this.#cut
   }
 
   /** The number of fields open at once in this stack and those around it. */
@@ -138,7 +246,15 @@ export class FieldStack {
         part: this.#part,
       })
     if (this.#hiding === 0) this.#outer = this.#fields.length
-    this.#fields.push({ instruction: '', result: false, hides: true, checked: false, entry: '', hidden: 0 })
+    this.#fields.push({
+      instruction: '',
+      overflow: undefined,
+      result: false,
+      hides: true,
+      checked: false,
+      entry: '',
+      hidden: 0,
+    })
     this.#hiding++
   }
 
@@ -151,12 +267,21 @@ export class FieldStack {
     if (field !== undefined) field.hidden += n
   }
 
-  /** Adds `text` to the instruction of the innermost open field, up to its first 255 characters; none: nothing. */
+  /**
+   * Adds `text` to the instruction of the innermost open field, up to its first 255 characters, and follows the
+   * characters past them (see `cut`); none: nothing.
+   */
   instruction(text: string): void {
     const field = this.#fields.at(-1)
-    if (field === undefined || field.instruction.length >= INSTRUCTION_LENGTH) return
-    field.instruction = detach(field.instruction + text.slice(0, INSTRUCTION_LENGTH - field.instruction.length))
-    this.#update(field)
+    if (field === undefined) return
+    const room = INSTRUCTION_LENGTH - field.instruction.length
+    if (room > 0) {
+      field.instruction = detach(field.instruction + text.slice(0, room))
+      this.#update(field)
+      if (text.length <= room) return
+    }
+    field.overflow ??= overflowOf(field.instruction)
+    follow(field.overflow, text, Math.max(0, room))
   }
 
   /** Puts the innermost open field in its result; none: nothing. */
@@ -171,9 +296,11 @@ export class FieldStack {
    * Closes the innermost open field and returns the text that stands for it: a FORMCHECKBOX `☒` or `☐` by the state
    * checkBox gave it (unchecked without one), a FORMDROPDOWN the entry dropDown gave it ('' without one); a field that
    * never came to its result, a SYMBOL its character and a MACROBUTTON its display text (the instruction after the
-   * macro name, trimmed; '' without one); any other field ''. Without an open field it does nothing and returns ''.
+   * macro name, trimmed; '' without one; see `cut`); any other field ''. Without an open field it does nothing and
+   * returns ''.
    */
   end(): string {
+    this.#cut = 0
     const field = this.#fields.pop()
     if (field === undefined) return ''
     if (field.hides && --this.#hiding === 0) this.#outer = -1
@@ -182,7 +309,10 @@ export class FieldStack {
     if (type === 'FORMDROPDOWN') return field.entry
     if (field.result) return ''
     if (type === 'SYMBOL') return symbolFieldText(field.instruction)
-    if (type === 'MACROBUTTON') return MACROBUTTON_TEXT.exec(field.instruction)?.[1] ?? ''
+    if (type === 'MACROBUTTON') {
+      this.#cut = field.overflow?.cut ?? 0
+      return MACROBUTTON_TEXT.exec(field.instruction)?.[1] ?? ''
+    }
     return ''
   }
 

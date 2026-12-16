@@ -13,6 +13,9 @@
   sheet.
 - DOCX tables: a vertically merged cell past the 1,024th grid column is read like the others: a continuation with no
   merge above it is a cell of its own there too. Its text was dropped without a warning.
+- DOCX: the display text of a `MACROBUTTON` field is still cut where its instruction passes 255 characters, but the
+  characters cut are now reported in a `CONTENT_SKIPPED` warning of kind `'field'` (one per part, their number in
+  `count`), and the result is partial. The message of that warning names both of its causes.
 
 ### Fixed
 

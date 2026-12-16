@@ -179,3 +179,37 @@ it('a SYMBOL or MACROBUTTON field without a result gives the text it shows; the 
   f.separate()
   expect(f.end()).toBe('')
 })
+it('counts the characters of a MACROBUTTON display text that the instruction limit cuts, and none of other fields', () => {
+  const end = (...instruction: string[]) => {
+    const f = new FieldStack(8, 'p')
+    f.begin()
+    for (const part of instruction) f.instruction(part)
+    return [f.end(), f.cut]
+  }
+  // ' MACROBUTTON M ' is 15 characters: 240 of the 300 are kept and 60 cut.
+  expect(end(` MACROBUTTON M ${'a'.repeat(300)}`)).toEqual(['a'.repeat(240), 60])
+  expect(end(' MACROBUTTON M ', 'a'.repeat(200), 'b'.repeat(100))).toEqual([`${'a'.repeat(200)}${'b'.repeat(40)}`, 60])
+  // White space at the end is trimmed, kept or not; between two characters it is text, the kept part's included.
+  expect(end(` MACROBUTTON M ${'a'.repeat(240)}`, ' \t ')).toEqual(['a'.repeat(240), 0])
+  expect(end(` MACROBUTTON M ${'a'.repeat(238)}  `, ' b ')).toEqual(['a'.repeat(238), 4])
+  // The display text, or the macro name, reaching past the limit.
+  expect(end(` MACROBUTTON M${' '.repeat(250)}`, 'xyz ')).toEqual(['', 3])
+  expect(end(` MACROBUTTON ${'n'.repeat(250)}`, 'n x')).toEqual(['', 1])
+  expect(end(` MACROBUTTON ${' '.repeat(245)}`, ' name text')).toEqual(['', 4])
+  // What fits is not cut; other fields show no instruction, whatever its length.
+  expect(end(` MACROBUTTON M ${'a'.repeat(240)}`)).toEqual(['a'.repeat(240), 0])
+  expect(end(` HYPERLINK "https://example.com/${'p'.repeat(400)}" `)).toEqual(['', 0])
+  expect(end(` TOC \\o "1-3" ${'\\h '.repeat(150)}`)).toEqual(['', 0])
+  // With a result, the result is shown: nothing is cut. A field that ends after it starts from nothing again.
+  const f = new FieldStack(8, 'p')
+  f.begin()
+  f.instruction(` MACROBUTTON M ${'a'.repeat(300)}`)
+  f.separate()
+  expect([f.end(), f.cut]).toEqual(['', 0])
+  f.begin()
+  f.instruction(` MACROBUTTON M ${'a'.repeat(300)}`)
+  f.begin()
+  expect([f.end(), f.cut]).toEqual(['', 0])
+  expect([f.end(), f.cut]).toEqual(['a'.repeat(240), 60])
+  expect([f.end(), f.cut]).toEqual(['', 0])
+})

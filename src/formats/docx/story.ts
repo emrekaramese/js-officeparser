@@ -1180,19 +1180,20 @@ export class StoryReader implements XmlHandler {
    * Writes `text`, which a text event of the innermost open paragraph gives, to its text where text is written
    * (#writes). When it is hidden text (`hidden`, else #runHidden), it marks the paragraph as holding hidden text if it
    * has a character the output keeps (hasText), whether include.hidden is on or not; and it is written only with
-   * include.hidden.
+   * include.hidden. Returns whether it was written.
    */
-  #write(text: string, hidden?: boolean): void {
+  #write(text: string, hidden?: boolean): boolean {
     if (!this.#writes()) {
       this.#hide(text.length)
-      return
+      return false
     }
     const paragraph = this.#paragraphs.at(-1) as OpenParagraph
     if (hidden ?? this.#runHidden(paragraph)) {
       if (!paragraph.hidden && hasText(text)) paragraph.hidden = true
-      if (!this.#env.includeHidden) return
+      if (!this.#env.includeHidden) return false
     }
     paragraph.text.append(text)
+    return true
   }
 
   /**
@@ -1733,7 +1734,12 @@ export class StoryReader implements XmlHandler {
     return buffer.take()
   }
 
-  /** A `w:fldChar` at `depth` in a paragraph, of type `type`; its content is a property container. */
+  /**
+   * A `w:fldChar` at `depth` in a paragraph, of type `type`; its content is a property container. At a field's end, the
+   * text that stands for it is written; the characters of it that its instruction limit cut (FieldStack.cut) are
+   * reported (env.skipped, kind 'field') when it is written, and only then: hidden text without include.hidden, or text
+   * that fields or a control do not show, loses nothing.
+   */
   #fieldChar(type: string | undefined, depth: number): void {
     this.#propDepth = depth
     this.#properties = undefined
@@ -1744,7 +1750,8 @@ export class StoryReader implements XmlHandler {
     } else if (type === 'separate') this.#fields.separate()
     else if (type === 'end') {
       const text = this.#fields.end()
-      if (text !== '') this.#write(text)
+      const cut = this.#fields.cut
+      if ((text !== '' || cut > 0) && this.#write(text) && cut > 0) this.#env.skipped('field', cut)
     }
   }
 

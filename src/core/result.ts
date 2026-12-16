@@ -132,7 +132,8 @@ const UNSUPPORTED: Readonly<Record<WarningKind, string>> = {
 }
 
 const SKIPPED: Readonly<Record<SkippedKind, string>> = {
-  field: 'A field that never ends hides the text after it',
+  field:
+    'Text of fields is left out: the text after a field that never ends, or the display text of a MACROBUTTON field past the first 255 characters of its instruction',
   'cell-order': 'Cells that are out of row or column order are left out',
   'shared-string': 'Cells that name a shared string the workbook does not have are left empty',
 }

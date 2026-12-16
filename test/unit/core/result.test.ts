@@ -128,7 +128,13 @@ it('CONTENT_SKIPPED is one warning per (part, kind) with a summed count, and mak
       kind: 'shared-string',
       count: 4,
     },
-    { code: 'CONTENT_SKIPPED', message: 'A field that never ends hides the text after it', kind: 'field', count: 7 },
+    {
+      code: 'CONTENT_SKIPPED',
+      message:
+        'Text of fields is left out: the text after a field that never ends, or the display text of a MACROBUTTON field past the first 255 characters of its instruction',
+      kind: 'field',
+      count: 7,
+    },
   ])
   expect('part' in (r.warnings[2] as object)).toBe(false)
 })

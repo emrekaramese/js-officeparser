@@ -42,7 +42,8 @@ it('a TOC field spanning paragraphs keeps its entries and page numbers (Review F
 })
 const FIELD = (part: string, count: number) => ({
   code: 'CONTENT_SKIPPED',
-  message: 'A field that never ends hides the text after it',
+  message:
+    'Text of fields is left out: the text after a field that never ends, or the display text of a MACROBUTTON field past the first 255 characters of its instruction',
   part,
   kind: 'field',
   count,
@@ -334,4 +335,40 @@ it('a SYMBOL field gives its character and a MACROBUTTON field its display text 
   expect(await texts(w.p(outer))).toEqual(['b'])
   const withResult = fld('begin') + instr(' SYMBOL 176 ') + fld('separate') + w.r('sonuç') + fld('end')
   expect(await texts(w.p(withResult))).toEqual(['sonuç'])
+})
+it('a MACROBUTTON display text cut at the instruction limit is reported; a shorter one or another long field is not', async () => {
+  const f = (instruction: string, end = fld('end')) => fld('begin') + instr(instruction) + end
+  // ' MACROBUTTON NoMacro ' is 21 characters: 234 of the 300 are kept and 66 cut.
+  const long = await read({ body: w.p(f(` MACROBUTTON NoMacro ${'x'.repeat(300)}`)) })
+  expect([long.status, long.text, long.warnings]).toEqual([
+    'partial',
+    'x'.repeat(234),
+    [FIELD('word/document.xml', 66)],
+  ])
+  // One warning for the part: the characters of each field add up.
+  const two = await read({
+    body: w.p(f(` MACROBUTTON A ${'a'.repeat(250)}`)) + w.p(f(` MACROBUTTON B ${'b'.repeat(260)}`)),
+  })
+  expect([two.status, two.warnings]).toEqual(['partial', [FIELD('word/document.xml', 10 + 20)]])
+  const short = await read({ body: w.p(f(` MACROBUTTON NoMacro ${'x'.repeat(200)}`)) })
+  expect([short.status, short.text, short.warnings]).toEqual(['ok', 'x'.repeat(200), []])
+  const others = await read({
+    body: w.p(
+      f(` HYPERLINK "https://example.com/${'p'.repeat(400)}" `) +
+        f(` TOC \\o "1-3" ${'\\h '.repeat(150)}`) +
+        w.r('metin'),
+    ),
+  })
+  expect([others.status, others.text, others.warnings]).toEqual(['ok', 'metin', []])
+  // Hidden, it is not written, so nothing of it is lost; with include.hidden it is written, cut, and reported.
+  const hiddenEnd = '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>'
+  const body = w.para('önce') + w.p(f(` MACROBUTTON NoMacro ${'x'.repeat(300)}`, hiddenEnd))
+  const hidden = await read({ body })
+  expect([hidden.status, hidden.text, hidden.warnings]).toEqual(['ok', 'önce', []])
+  const shown = await read({ body }, { include: { hidden: true } })
+  expect([shown.status, shown.text, shown.warnings]).toEqual([
+    'partial',
+    `önce\n\n${'x'.repeat(234)}`,
+    [FIELD('word/document.xml', 66)],
+  ])
 })
