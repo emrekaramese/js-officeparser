@@ -151,10 +151,16 @@ it('the table of format, inputFormat and detectFormat matches what they give', a
   }
 })
 it('the options table has a row for every option', () => {
-  const options = tableRows(section(README, 'Options'))
-    .map(([option]) => option)
-    .join(' ')
-  for (const key of Object.keys(resolveOptions(undefined))) expect(options, key).toContain(`\`${key}`)
+  // Whole names, each in its own code span: `convert` is not found inside `convertFirst`.
+  const named = tableRows(section(README, 'Options')).flatMap(([option = '']) =>
+    [...option.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string),
+  )
+  const resolved = resolveOptions(undefined)
+  const options = Object.keys(resolved).flatMap((key) =>
+    key === 'include' ? Object.keys(resolved.include).map((sub) => `include.${sub}`) : [key],
+  )
+  for (const option of options) expect(named, option).toContain(option)
+  for (const name of named) expect(options, name).toContain(name)
 })
 it('the size table lists every import of size-limit within its limit, and says how it is measured', () => {
   const install = section(README, 'Install and size')
