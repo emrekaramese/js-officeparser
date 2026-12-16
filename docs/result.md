@@ -224,8 +224,7 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
   characters, then '…' when longer). A part skipped inside an embedded Word document (altChunk) is named
   `<embedded part>!/<its name inside it>`, for example `word/afchunk.docx!/word/diagrams/data1.xml`. The first 1,000
   such parts are named; one more `PART_SKIPPED` warning, without a `part`, says that more were skipped.
-- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See
-  [Versioning and changelog](../README.md#versioning-and-changelog).
+- **`version`**: `EXTRACTOR_VERSION`, the version of the output rules. See [Versioning](../README.md#versioning).
 - **`conversion`**: `{ from, to }` when the result was read from the file the converter returned; on a failed result,
   when the error is the converter's own or came from the file it returned; see [Converters](convert.md).
 

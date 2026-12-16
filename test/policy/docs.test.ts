@@ -142,7 +142,7 @@ it('docs/tables.md shows each number as its format code writes it', () => {
 
 it('the options table of the README gives the default of tableText', () => {
   const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  const row = tableRows(readme.slice(readme.indexOf('### Options'))).find(([option]) => option === '`tableText`')
+  const row = tableRows(section(readme, 'Options')).find(([option]) => option === '`tableText`')
   expect(row?.[1]).toBe(`\`'${DEFAULT_TABLE_TEXT}'\``)
 })
 

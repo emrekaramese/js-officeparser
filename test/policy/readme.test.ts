@@ -1,6 +1,10 @@
 // Invariants of the README and of docs/. What a page shows is checked by running it (docs.test.ts), not by pinning
 // its sentences.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { resolveOptions } from '../../src/api/options.ts'
+import { detectFormat, extract } from '../../src/index.ts'
+import { codeBlock, section, tableRows } from '../helpers/markdown.ts'
+import { buildXlsx } from '../helpers/xlsx.ts'
 
 const DOCS = new URL('../../docs/', import.meta.url)
 const README = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
@@ -73,4 +77,119 @@ it('links only to files the package ships', () => {
       expect(shipped, `${name} → ${link}`).toBe(true)
     }
   }
+})
+
+const real = (name: string): Uint8Array => readFileSync(new URL(`../fixtures/real/${name}`, import.meta.url))
+
+it('stays a first screen: at most 300 lines, and LibreOffice is not named in the first 60', () => {
+  const lines = README.split('\n')
+  expect(lines.length).toBeLessThanOrEqual(300)
+  expect(lines.slice(0, 60).join('\n')).not.toMatch(/libreoffice/i)
+})
+it('the first example prints what the README shows', async () => {
+  const workbook = buildXlsx({
+    styles: { numFmts: [[164, '#,##0.00" EUR"']], xfs: [0, 164, 9] },
+    sheets: [
+      {
+        name: 'Sales',
+        rows: [
+          ['Region', 'Revenue', 'Share'],
+          ['North', { v: '1250.5', s: 1 }, { v: '0.56', s: 2 }],
+          ['South', { v: '980', s: 1 }, { v: '0.44', s: 2 }],
+        ],
+      },
+    ],
+  })
+  const result = await extract(workbook)
+  expect(codeBlock(README, 'text')).toBe(`${result.status}\n${result.text}\n`)
+  expect(result.text).toBe('Sales\n\nRegion\tRevenue\tShare\nNorth\t1,250.50 EUR\t56%\nSouth\t980.00 EUR\t44%')
+})
+it('the table of what it reads says what extract does', async () => {
+  const samples: Record<string, string> = {
+    DOCX: 'sample.docx',
+    DOTX: 'libreoffice-features.dotx',
+    XLSX: 'libreoffice-features.xlsx',
+    XLSM: 'libreoffice-features.xlsm',
+    XLTX: 'libreoffice-features.xltx',
+    XLSB: 'testVarious.xlsb',
+    PPTX: 'sample.pptx',
+    DOC: 'legacy-word.doc',
+    XLS: 'legacy-calc.xls',
+    PPT: 'legacy-impress.ppt',
+    ODT: 'legacy-word.odt',
+    ODS: 'legacy-calc.ods',
+    ODP: 'legacy-impress.odp',
+    RTF: 'legacy-word.rtf',
+  }
+  const rows = tableRows(section(README, 'What it reads'))
+  const how = (name: string): string => rows.find(([files]) => files?.split(', ').includes(name))?.[1] ?? ''
+  for (const [name, file] of Object.entries(samples)) {
+    const result = await extract(real(file))
+    if (result.status !== 'error') expect(how(name), name).toMatch(/^natively/)
+    else {
+      expect(result.error.code, name).toBe('UNSUPPORTED_FORMAT')
+      expect(how(name), name).toMatch(/^through a converter/)
+    }
+  }
+  expect(how('PDF')).toMatch(/^not read/)
+  expect((await extract(new TextEncoder().encode('%PDF-1.4\n'))).status).toBe('error')
+})
+it('the table of format, inputFormat and detectFormat matches what they give', async () => {
+  const rows = tableRows(section(README, 'The result'))
+  for (const [name, file] of [
+    ['DOCX', 'sample.docx'],
+    ['DOTX', 'libreoffice-features.dotx'],
+    ['XLSM', 'libreoffice-features.xlsm'],
+    ['XLSB', 'testVarious.xlsb'],
+    ['PPTX', 'sample.pptx'],
+  ] as const) {
+    const result = await extract(real(file))
+    const row = rows.find(([files]) => files?.split(', ').includes(name))
+    expect(row?.[1], name).toBe(`\`'${result.format}'\``)
+    expect(row?.[2], name).toContain(`\`'${result.inputFormat}'\``)
+    expect(row?.[3], name).toBe(`\`'${await detectFormat(real(file))}'\``)
+  }
+})
+it('the options table has a row for every option', () => {
+  const options = tableRows(section(README, 'Options'))
+    .map(([option]) => option)
+    .join(' ')
+  for (const key of Object.keys(resolveOptions(undefined))) expect(options, key).toContain(`\`${key}`)
+})
+it('the size table lists every import of size-limit within its limit, and says how it is measured', () => {
+  const install = section(README, 'Install and size')
+  expect(install).toMatch(/minified and\s+gzipped/)
+  expect(install).toMatch(/\b\d+(\.\d+)? kB unpacked,\s+in\s+\d+\s+files\b/)
+  const rows = tableRows(install)
+  for (const entry of pkg['size-limit'] as Array<{ path: string; limit: string }>) {
+    if (entry.path === 'dist/cli.js') continue
+    const name =
+      entry.path === 'dist/index.js'
+        ? 'js-officeparser'
+        : entry.path === 'dist/js-officeparser.min.js'
+          ? entry.path
+          : `js-officeparser/${entry.path.slice('dist/'.length, -'.js'.length)}`
+    const row = rows.find(([cell]) => cell === `\`${name}\``)
+    expect(row, name).toBeDefined()
+    expect(Number.parseFloat(row?.[1] ?? ''), name).toBeLessThanOrEqual(Number.parseFloat(entry.limit))
+  }
+})
+it("the comparison is dated, names the other package's version and how an import is measured", () => {
+  const compare = section(README, 'How it compares')
+  expect(compare).toMatch(/Measured on \d{4}-\d{2}-\d{2}\s+against\s+officeparser\s+\d+\.\d+\.\d+\./)
+  expect(compare).toMatch(/minified and\s+gzipped/)
+  const rows = tableRows(compare)
+  expect(rows.find(([label]) => label === 'Runtime dependencies')?.[1]).toBe(
+    String(Object.keys(pkg.dependencies ?? {}).length),
+  )
+  // The Root import row is there when Bundlephobia answered.
+  const root = rows.find(([label]) => label === 'Root import')
+  if (root !== undefined)
+    expect(root[1]).toBe(
+      tableRows(section(README, 'Install and size')).find(([cell]) => cell === '`js-officeparser`')?.[1],
+    )
+  // The Node.js row is there when the other package states its engines.
+  const node = rows.find(([label]) => label === 'Node.js')
+  if (node !== undefined) expect(node[1]).toBe(`\`${pkg.engines.node}\``)
+  expect(compare).toMatch(/differ in scope/)
 })

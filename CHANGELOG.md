@@ -23,6 +23,8 @@
   formats escape U+007F to U+009F too.
 - The types of `js-officeparser/libreoffice` resolve with `moduleResolution: bundler` (they needed
   `customConditions: ["node"]`).
+- The README is a first screen: what is read, a measured comparison, when not to use the package and the result at a
+  glance. The reference moved to `docs/`, which ships in the package.
 
 ### Output changes
 

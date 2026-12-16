@@ -148,6 +148,11 @@ export interface ExtractOptions {
 export type ExtractResult = ExtractSuccess | ExtractFailure
 
 interface ResultBase {
+  /**
+   * On a successful result, the kind of blocks it holds ('docx', 'xlsx' or 'pptx'), which is not always the kind of
+   * file: an XLSB file gives 'xlsx'. On a failed result, the format that was found ('doc', 'pdf', 'zip', 'unknown', …).
+   * `inputFormat` names the file itself.
+   */
   format: DetectedFormat
   /**
    * The kind of file that was read, from its content; absent for pdf, zip, cfb, unknown and encrypted OOXML. Names the
@@ -168,6 +173,7 @@ export interface ExtractSuccess extends ResultBase {
    * empty: there is no text, and no warning says that content is missing.
    */
   status: 'ok' | 'partial' | 'empty'
+  /** The kind of blocks this result holds; see ResultBase.format. */
   format: OfficeFormat
   /** The plain texts of the blocks joined with '\n\n'. */
   text: string
