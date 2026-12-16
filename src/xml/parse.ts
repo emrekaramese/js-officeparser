@@ -31,8 +31,18 @@ export interface XmlHandler {
 const EMPTY_CHUNK = new Uint8Array(0)
 
 /**
+ * The most bytes of a chunk that are decoded and tokenized between two scheduler ticks, so that the ticks follow the
+ * work of parsing rather than the size of the chunks that come in (a stored part comes in slices of 64 KiB, a
+ * DecompressionStream in what sizes it gives). Where performance.now() stands still during CPU work, as in Cloudflare
+ * Workers, the scheduler yields only every FROZEN_CLOCK_TICKS ticks; at this size a DOCX or XLSX part then yields
+ * about as often as a PPTX deck or an XLSB sheet (Plan 16 decision 21).
+ */
+export const PARSE_SLICE: number = 6 * 1024
+
+/**
  * Parses an XML part streamed in `chunks` and reports it to `handler` (spec §5.2). The part is decoded and tokenized
- * chunk by chunk and never held whole; only the start of the first `mc:Choice` of an `mc:AlternateContent` is held,
+ * in slices of at most PARSE_SLICE bytes of each chunk, with a scheduler tick after each slice, and never held whole;
+ * only the start of the first `mc:Choice` of an `mc:AlternateContent` is held,
  * until it is known whether that branch produces anything, and only up to a small bound (`MAX_HELD_BYTES`). Every
  * string given to `handler` or kept past the current chunk owns its memory (`detach`), so none keeps a decoded input
  * chunk alive.
@@ -48,7 +58,7 @@ const EMPTY_CHUNK = new Uint8Array(0)
  * code units when it is longer (see XmlHandler.text).
  *
  * Malformed XML, including an undeclared prefix, throws `DocError` CORRUPT with `part`; nesting deeper than
- * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across chunks is charged to `ctx.held`
+ * `maxXmlDepth` throws `DocError` LIMIT_EXCEEDED with `part`. A tag carried across slices is charged to `ctx.held`
  * (HELD.tagChar a character) until it ends, so one longer than about a third of `maxHeldBytes` throws `DocError`
  * LIMIT_EXCEEDED (`maxHeldBytes`) with `part`. A runtime whose TextDecoder lacks the decoder the part needs (UTF-16,
  * see createXmlDecoder) throws `DocError` UNSUPPORTED_RUNTIME with `part`. Errors from `handler`, `chunks` and the
@@ -65,7 +75,7 @@ export async function parseXml(
 ): Promise<void> {
   const decoder = createXmlDecoder()
   const reader = new PartReader(handler)
-  // What the tag carried across chunks is charged to maxHeldBytes; given back when it ends or the part does.
+  // What the tag carried across slices is charged to maxHeldBytes; given back when it ends or the part does.
   let tagHeld = 0
   const tag: TagBudget = {
     grow: (chars) => {
@@ -93,8 +103,18 @@ export async function parseXml(
   }
   try {
     for await (const chunk of chunks) {
-      run(() => tokenizer.write(decoder.decode(chunk, false)))
-      await ctx.scheduler.tick()
+      // In slices of PARSE_SLICE bytes, each decoded and tokenized, then followed by a tick; one tick for an empty
+      // chunk too. The decoder and the tokenizer take their input split anywhere, so the elements and the text are the
+      // same (a long text may come in other pieces, see XmlHandler.text). The bytes are sliced rather than the text, so
+      // that the tokenizer reads flat strings, not views of a larger one.
+      let at = 0
+      do {
+        const end = Math.min(at + PARSE_SLICE, chunk.length)
+        const bytes = at === 0 && end === chunk.length ? chunk : chunk.subarray(at, end)
+        run(() => tokenizer.write(decoder.decode(bytes, false)))
+        at = end
+        await ctx.scheduler.tick()
+      } while (at < chunk.length)
     }
     run(() => {
       tokenizer.write(decoder.decode(EMPTY_CHUNK, true))
@@ -227,9 +247,9 @@ const NO_ATTRS: XmlAttrs = { get: () => undefined }
 /**
  * Text waiting to be sent is sent once it reaches this many UTF-16 code units, so the parser never holds a long text
  * whole (spec §5.2 memory model); the handler receives it in consecutive pieces of about this size and joins them.
- * Node's DecompressionStream gives chunks of this size, so long plain text from it passes on as it is decoded,
- * without another copy. Larger joined pieces measured worse on V8: with 64 Ki, one text of 100M characters needed
- * about 16 MB more heap.
+ * The tokenizer gives long plain text in pieces of at most a slice (PARSE_SLICE bytes), which are joined up to this
+ * size. Larger joined pieces measured worse on V8: with 64 Ki, one text of 100M characters needed about 16 MB more
+ * heap.
  */
 const MAX_PENDING_TEXT = 16 * 1024
 

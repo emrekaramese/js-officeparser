@@ -40,8 +40,12 @@ export const MIN_HELD_TEXT = 64
 /** The merge bound of the default limits: DEFAULT_LIMITS.maxCells + MAX_COLUMNS (see SheetBuilder.#visitBound). */
 const DEFAULT_VISITS = DEFAULT_LIMITS.maxCells + MAX_COLUMNS
 
-/** The table cells SheetBuilder.prepare builds between two turns of the event loop (at least). */
-const PREPARE_SLICE = 65_536
+/**
+ * The table cells SheetBuilder.prepare builds between two scheduler ticks (at least: a slice ends with a whole row).
+ * About the work of a slice of parsed XML (PARSE_SLICE): where performance.now() stands still during CPU work, as in
+ * Cloudflare Workers, the scheduler yields only every FROZEN_CLOCK_TICKS ticks (Plan 16 decision 21).
+ */
+export const PREPARE_SLICE = 512
 
 export interface SheetInfo {
   readonly name: string

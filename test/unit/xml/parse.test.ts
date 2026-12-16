@@ -2,7 +2,7 @@ import { DocError } from '../../../src/api/errors.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import { createCtx } from '../../../src/core/context.ts'
 import { canonicalNs, isKnownNs, NS } from '../../../src/xml/namespaces.ts'
-import { parseXml, unexpectedRoot, type XmlHandler } from '../../../src/xml/parse.ts'
+import { PARSE_SLICE, parseXml, unexpectedRoot, type XmlHandler } from '../../../src/xml/parse.ts'
 import { XmlSyntaxError, XmlTokenizer } from '../../../src/xml/tokenizer.ts'
 import { MiB, peakBytes, retainedBytes } from '../../helpers/heap.ts'
 
@@ -455,31 +455,48 @@ describe('the bound on a held Choice', () => {
   const comment = (chars: number) => `<!--${'c'.repeat(chars)}-->`
   const fallback = '</mc:Choice><mc:Fallback><p:t>old</p:t></mc:Fallback></mc:AlternateContent></p:a>'
   /**
-   * Feeds `chunks` one by one; returns the events seen before the last chunk is read, and all of them. Text longer
-   * than 16 characters is listed by its length, so that a failed comparison stays cheap.
+   * Feeds `chunks` one by one; returns the events seen before the last chunk is read, and all of them. Adjacent text is
+   * joined, as a handler does (a long text may come in several pieces, see XmlHandler.text); text longer than 16
+   * characters is listed by its length, so that a failed comparison stays cheap.
    */
   const runHeld = async (chunks: string[]) => {
     const ev: string[] = []
+    let text = ''
+    const shown = () => (text.length > 16 ? `<${text.length} chars>` : JSON.stringify(text))
+    const flush = () => {
+      if (text !== '') ev.push(shown())
+      text = ''
+    }
     const handler: XmlHandler = {
-      start: (n) => ev.push(`+${n.local}`),
-      end: (n) => ev.push(`-${n.local}`),
-      text: (t) => ev.push(t.length > 16 ? `<${t.length} chars>` : JSON.stringify(t)),
+      start: (n) => {
+        flush()
+        ev.push(`+${n.local}`)
+      },
+      end: (n) => {
+        flush()
+        ev.push(`-${n.local}`)
+      },
+      text: (t) => {
+        text += t
+      },
     }
     let before = ''
     async function* gen() {
       for (const [i, chunk] of chunks.entries()) {
-        if (i === chunks.length - 1) before = ev.join(' ')
+        if (i === chunks.length - 1) before = [...ev, ...(text === '' ? [] : [shown()])].join(' ')
         yield enc(chunk)
       }
     }
     await parseXml(gen(), handler, createCtx(resolveOptions({})), 'x.xml')
+    flush()
     return { before, all: ev.join(' ') }
   }
 
   it('streams an undecided Choice that outgrows the held-event bound, and drops its Fallback', async () => {
     const head = `<p:a ${P} ${MC}><mc:AlternateContent><mc:Choice><p:g>`
-    // Each in one chunk, so only the estimated size of the held events counts. An empty element is held as about
-    // 200 bytes: 20,000 of them pass the 1 MiB bound, as do 2 MiB of whitespace or of attribute values.
+    // Each in one chunk (parsed in slices of PARSE_SLICE bytes), so only the estimated size of the held events counts.
+    // An empty element is held as about 200 bytes: 20,000 of them pass the 1 MiB bound, as do 2 MiB of whitespace or of
+    // attribute values.
     const ws = ' '.repeat(2 * MiB)
     const value = 'v'.repeat(MiB / 2)
     const cases = [
@@ -843,6 +860,58 @@ describe('streaming', () => {
     const bytes = enc(doc)
     expect(await runChunks([bytes])).toBe(expected)
     for (const size of [1, 2, 3, 7, 64]) expect(await runChunks(split(bytes, size)), `size ${size}`).toBe(expected)
+  })
+  it('decodes and tokenizes a large chunk in slices of PARSE_SLICE bytes with a tick after each, to the same text', async () => {
+    // A stored part comes in chunks of 64 KiB: the steps the scheduler counts follow the work of parsing, not the size
+    // of the chunks (Plan 16 decision 21; with the clock standing still it yields only every FROZEN_CLOCK_TICKS ticks).
+    // The first four slice ends fall inside a four-byte character, a reference, an end tag and a CRLF.
+    let xml = `<p:sld ${P}><p:t>`
+    const padTo = (bytes: number) => {
+      xml += 'x'.repeat(bytes - enc(xml).length)
+    }
+    padTo(PARSE_SLICE - 2)
+    xml += '𝄞'
+    padTo(2 * PARSE_SLICE - 2)
+    xml += '&amp;'
+    padTo(3 * PARSE_SLICE - 3)
+    xml += '</p:t><p:t>'
+    padTo(4 * PARSE_SLICE - 1)
+    xml += '\r\n</p:t></p:sld>'
+    const bytes = enc(xml)
+    expect(Math.ceil(bytes.length / PARSE_SLICE)).toBe(5)
+    // Adjacent text is joined, as a handler does: a long text may come in other pieces (see XmlHandler.text).
+    const parse = async (chunks: Uint8Array[], ctx = createCtx(resolveOptions({}))) => {
+      const ev: string[] = []
+      let text = ''
+      const flush = () => {
+        if (text !== '') ev.push(JSON.stringify(text))
+        text = ''
+      }
+      const h: XmlHandler = {
+        start: (n) => {
+          flush()
+          ev.push(`+${n.ns}:${n.local}`)
+        },
+        end: (n) => {
+          flush()
+          ev.push(`-${n.local}`)
+        },
+        text: (t) => {
+          text += t
+        },
+      }
+      async function* gen() {
+        yield* chunks
+      }
+      await parseXml(gen(), h, ctx, 'x.xml')
+      return ev.join(' ')
+    }
+    const ctx = createCtx(resolveOptions({}))
+    const ticks = vi.spyOn(ctx.scheduler, 'tick')
+    const events = await parse([bytes], ctx)
+    expect(ticks).toHaveBeenCalledTimes(5)
+    expect(events).toBe(await parse(split(bytes, 7)))
+    expect(events).toMatch(/^\+p:sld \+p:t "x+𝄞x+&x+" -t \+p:t "x+\\n" -t -sld$/)
   })
   it('decodes UTF-16 parts', async () => {
     const utf16 = new Uint8Array(2 + doc.length * 2)

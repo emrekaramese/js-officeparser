@@ -3,7 +3,7 @@ import { DocError } from '../../../../src/api/errors.ts'
 import { resolveOptions } from '../../../../src/api/options.ts'
 import type { Block, Cell, ExtractOptions, ExtractSuccess, TableBlock } from '../../../../src/api/types.ts'
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
-import { SheetBuilder, type SheetInfo } from '../../../../src/formats/sheet/builder.ts'
+import { PREPARE_SLICE, SheetBuilder, type SheetInfo } from '../../../../src/formats/sheet/builder.ts'
 import { tt } from '../../../helpers/common.ts'
 
 const SALES: SheetInfo = { name: 'Satış', number: 2, hidden: false }
@@ -1758,6 +1758,19 @@ it('prepare builds the table in slices that give the event loop a turn; end() th
   b.sb.end()
   expect(ticks).toBeGreaterThanOrEqual(4)
   expect(b.out.finish({})).toEqual(a.out.finish({}))
+})
+it('prepare ticks once for every PREPARE_SLICE table cells, about the work of a slice of parsed XML', async () => {
+  // With the clock standing still the scheduler yields only every FROZEN_CLOCK_TICKS ticks, so a step of preparing a
+  // table is kept to about the work of a step of parsing its sheet (Plan 16 decision 21).
+  expect(PREPARE_SLICE).toBeLessThanOrEqual(1024)
+  const { sb } = setup()
+  for (let r = 1; r <= 30_000; r++) for (let c = 1; c <= 10; c++) sb.cells(r, c, 1, r, String(r))
+  let ticks = 0
+  await sb.prepare(async () => {
+    ticks++
+  })
+  // A slice ends after the row that reaches PREPARE_SLICE cells: whole rows of 10 cells.
+  expect(ticks).toBe(Math.ceil(30_000 / Math.ceil(PREPARE_SLICE / 10)))
 })
 it('prepare changes nothing for a sheet with merges, hidden rows and a cut', async () => {
   const fill = (sb: SheetBuilder) => {
