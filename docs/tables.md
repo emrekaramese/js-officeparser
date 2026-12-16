@@ -58,3 +58,37 @@ the Excel row and column of `rows[i][j]`; they skip what is left out: rows and c
 unless `include.hidden` is set, hidden ones. `maxCells` counts the rows × columns of the table as it is output, so a
 single cell far to the right adds one column, not the columns before it. In a table cut by an output limit, a column
 whose filled cells were all in the rows cut off can remain, empty.
+
+## Numbers
+
+In `rows` a number cell is the number stored in the file. In `text` it is written as its number format shows it, for
+the parts of a format that this package reads:
+
+- digit placeholders: `0` writes a digit always, `#` and `?` only when there is one, so `00000` writes 501 as `00501`;
+- the thousands separator of `#,##0`, written `,`;
+- fixed decimals such as `0.00`, written after a `.` and rounded half away from zero on the number's 15 significant
+  digits;
+- text around the digits: quoted text, a character after a backslash, a currency in brackets such as `[$€-407]`, and
+  currency symbols;
+- separate sections for negative numbers and for zero, as in `#,##0.00;(#,##0.00)`.
+
+The separators are always `,` and `.`, whatever language the workbook was saved in: a file does not say which
+separators its reader saw. Dates and times are ISO text and percentages are written like `56%`.
+
+| Format code           | Number  | Text          |
+| --------------------- | ------- | ------------- |
+| `0.00`                | 1234.5  | `1234.50`     |
+| `#,##0`               | 1234567 | `1,234,567`   |
+| `#,##0.00\ "TL"`      | 1234.5  | `1,234.50 TL` |
+| `"₺"#,##0.00`         | 99.9    | `₺99.90`      |
+| `[$€-407] #,##0.00`   | 1234.5  | `€ 1,234.50`  |
+| `00000`               | 501     | `00501`       |
+| `#,##0.00;(#,##0.00)` | -1234.5 | `(1,234.50)`  |
+| `0.0" kg"`            | 12.5    | `12.5 kg`     |
+| `# ?/?`               | 0.5     | `0.5`         |
+
+A number whose format uses anything else is written as the plain number, with up to 15 significant digits: fractions,
+scientific notation, conditions such as `[>=100]`, a comma that scales the number (`#,##0,`), optional decimals
+(`0.0#`), several groups of digits (`000-000`), durations (`[h]:mm`), and the built-in currency and accounting formats
+when the file does not write their code. A section without digits, such as `"-"` for zero, also gives the plain
+number, so that a value is never hidden.

@@ -1,7 +1,7 @@
 import { HELD, type HeldBudget } from '../../core/budget'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
-import { classifyNumFmt, type NumFmt } from '../sheet/numfmt'
+import { classifyNumFmt, type NumFmt, patternBudget } from '../sheet/numfmt'
 
 /** The largest xsd:unsignedInt, the type of a format id (ECMA-376 ST_NumFmtId). */
 const MAX_UNSIGNED_INT = 4_294_967_295
@@ -37,11 +37,13 @@ type Section = typeof NONE | typeof NUM_FMTS | typeof CELL_XFS
  * ignored, as Excel reads the id), and the custom formats `x:styleSheet/x:numFmts/x:numFmt`. Formats elsewhere (those
  * of `x:dxfs`) and the `x:xf` of `x:cellStyleXfs` are not read.
  *
- * A custom format is classified as it is read and its code is not kept: what is held is the shared NumFmt constant
- * for each id, so a long format code costs nothing once read. Of numFmts with the same id the last counts; one whose
- * id is not a format id, or that has no `formatCode`, is dropped. Each cell XF (HELD.cellFormat) and each custom
- * format of an id not read before (HELD.numberFormat) is charged to `held` before it is stored; `heldBytes` is what
- * the reader charged, for its caller to give back when the part is skipped. A state machine over the element depth.
+ * A custom format is classified as it is read and its code is not kept: what is held for each id is a shared NumFmt
+ * constant or, for a number whose code has a pattern (at most MAX_PATTERNS for the part, each text in it at most
+ * MAX_AFFIX characters), that pattern; a long format code costs nothing once read. Of numFmts with the same id the
+ * last counts; one whose id is not a format id, or that has no `formatCode`, is dropped. Each cell XF
+ * (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to `held` before it
+ * is stored; `heldBytes` is what the reader charged, for its caller to give back when the part is skipped. A state
+ * machine over the element depth.
  */
 export class StylesReader implements XmlHandler {
   readonly #part: string
@@ -49,6 +51,8 @@ export class StylesReader implements XmlHandler {
   #heldBytes = 0
   /** The format of each id read: the custom formats, then those formats() classified once. */
   readonly #byId = new Map<number, NumFmt>()
+  /** The patterns the custom formats of this part may still be given. */
+  readonly #patterns = patternBudget()
   /** The format id of each `x:cellXfs/x:xf`, in order. */
   readonly #ids: number[] = []
   #depth = 0
@@ -87,7 +91,7 @@ export class StylesReader implements XmlHandler {
         const code = attrs.get('formatCode')
         if (id !== undefined && code !== undefined) {
           if (!this.#byId.has(id)) this.#charge(HELD.numberFormat)
-          this.#byId.set(id, classifyNumFmt(id, code))
+          this.#byId.set(id, classifyNumFmt(id, code, this.#patterns))
         }
       }
     }

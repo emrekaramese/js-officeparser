@@ -192,13 +192,13 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     [Columns of a sheet](tables.md#columns-of-a-sheet). With `include: { hidden: true }`, the table also has
     `hiddenRows` and `hiddenColumns`, the Excel numbers of the hidden rows and columns it holds. Cells and merged ranges
     past row 1,048,576 or column XFD (16,384), which Excel cannot write, are dropped.
-  - An XLSX cell is a number (the stored double; `text` writes it with at most 15 significant digits), `true` or
-    `false` (`TRUE` and `FALSE` in `text`), a string (text, an error such as `#N/A`, or a date or time as ISO text:
-    `2024-01-15`, `2024-01-15T09:30:00` or `09:30:00`) or `null`. A percentage stays a number in `rows` and is
-    written as Excel shows it in `text` (`0.56` → `56%`). A string is the text of the cell. Text from the workbook's
-    shared-string table has its whitespace normalized (a run of spaces or tabs is one space, and each line is
-    trimmed); text written in the cell itself, such as an inline string or the text result of a formula, is kept as
-    the file has it. A line break inside a cell is "\n" in both.
+  - An XLSX cell is a number (the stored double; `text` writes it as its number format shows it, see
+    [Numbers](tables.md#numbers)), `true` or `false` (`TRUE` and `FALSE` in `text`), a string (text, an error such as
+    `#N/A`, or a date or time as ISO text: `2024-01-15`, `2024-01-15T09:30:00` or `09:30:00`) or `null`. A percentage
+    stays a number in `rows` and is written as Excel shows it in `text` (`0.56` → `56%`). A string is the text of the
+    cell. Text from the workbook's shared-string table has its whitespace normalized (a run of spaces or tabs is one
+    space, and each line is trimmed); text written in the cell itself, such as an inline string or the text result of a
+    formula, is kept as the file has it. A line break inside a cell is "\n" in both.
 - **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; in a PPTX file also `slides`, how many
   slides made it into the output, and in an XLSX file `sheets`, how many sheets did.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).

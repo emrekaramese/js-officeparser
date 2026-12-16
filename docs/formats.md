@@ -74,10 +74,8 @@ and a `PART_SKIPPED` warning that says so. `convertFirst: true` calls the conver
 - **Formulas are not evaluated.** An Excel cell with a formula gives the result saved with it. A formula saved without
   its result leaves the cell empty and gives a `FORMULA_RESULT_MISSING` warning. Files written by libraries such as
   openpyxl or ExcelJS often save formulas without their results.
-- **Number formats in Excel files.** Only date, time and percentage formats are applied: dates and times become ISO
-  text, and percentages are written as Excel shows them. Other formats, such as currency, thousands separators,
-  fractions, scientific notation and durations (`[h]:mm`), are not: the cell's text is the plain number (`1234.5`, not
-  `$1,234.50`).
+- **Number formats in Excel files.** Dates and times become ISO text, percentages are written like `56%`, and only
+  part of the other formats is applied; see [Numbers](tables.md#numbers).
 - **Rich-value cells in Excel files.** A picture in a cell, an `IMAGE()` formula or a linked data type gives the value
   saved in the cell (often `#VALUE!`) and an `UNSUPPORTED_CONTENT` warning with `kind: 'richvalue'`.
 - **No comments, notes or pivot tables in Excel files (XLSX and XLSB).** Cell comments and notes are not read

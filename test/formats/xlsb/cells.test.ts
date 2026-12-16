@@ -787,3 +787,31 @@ it('counts all that a raw value holds past its line towards maxOutputChars, all 
   const whole = asSuccess(await readXlsbFile(buildXlsb(spec)))
   expect([whole.status, whole.blocks.filter((b) => b.kind === 'table').length]).toEqual(['ok', 10])
 })
+
+it('writes numbers by their number format, as the XLSX reader does', async () => {
+  const spec: XlsbSpec = {
+    numFmts: [
+      [164, '#,##0.00\\ "TL"'],
+      [165, '00000'],
+    ],
+    xfs: [0, 164, 165, 3],
+    sheets: [
+      {
+        name: 'S',
+        rows: [
+          {
+            r: 1,
+            cells: [
+              { c: 1, t: 'real', v: 1234.5, s: 1 },
+              { c: 2, t: 'rk', v: 501, s: 2 },
+              { c: 3, t: 'real', v: 1234.5, s: 3 },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
+  expect([t(r).text, t(r).rows]).toEqual(['1,234.50 TL\t00501\t1,235', [[1234.5, 501, 1234.5]]])
+  await expectParity(spec)
+})

@@ -287,8 +287,8 @@ export interface TableBlock extends BlockBase {
 
 /**
  * docx/pptx: string | null.
- * xlsx: number → the raw double (rounded only in the text); date → ISO text; boolean;
- * error → text such as '#N/A'; empty → null.
+ * xlsx: number → the raw double (the text writes it as its number format shows it; see docs/tables.md);
+ * date → ISO text; boolean; error → text such as '#N/A'; empty → null.
  */
 export type Cell = string | number | boolean | null
 

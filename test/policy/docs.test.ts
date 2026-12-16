@@ -6,6 +6,7 @@ import { DEFAULT_LIMITS, EDGE_LIMITS, SECURITY_LIMIT_KEYS } from '../../src/api/
 import { DEFAULT_TABLE_TEXT } from '../../src/api/options.ts'
 import { runCli } from '../../src/cli/run.ts'
 import { NATURAL_TARGET } from '../../src/core/run.ts'
+import { classifyNumFmt, numberCell, patternBudget } from '../../src/formats/sheet/numfmt.ts'
 import type { ExtractOptions, ExtractResult } from '../../src/index.ts'
 import { detectFormat, extract } from '../../src/index.ts'
 import { resolveLibreOfficeOptions } from '../../src/libreoffice/options.ts'
@@ -128,6 +129,15 @@ it('docs/tables.md shows the same table in each table text format as extract wri
     const shown = codeBlock(tables.slice(tables.indexOf(`### ${tableText}\n`)), 'text')
     expect(shown, tableText).toBe(`${asSuccess(await extract(workbook, { tableText })).text}\n`)
   }
+})
+
+it('docs/tables.md shows each number as its format code writes it', () => {
+  const rows = tableRows(section(page('tables'), 'Numbers'))
+  expect(rows.length).toBeGreaterThanOrEqual(9)
+  for (const [code = '', n = '', text = ''] of rows)
+    expect(numberCell(Number(n), classifyNumFmt(164, code.slice(1, -1), patternBudget()), false).display, code).toBe(
+      text.slice(1, -1),
+    )
 })
 
 it('the options table of the README gives the default of tableText', () => {

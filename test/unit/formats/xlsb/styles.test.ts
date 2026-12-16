@@ -50,7 +50,7 @@ it('classifies a format by its id as XLSX does: a code written for the id decide
     xf(46),
     rec(618),
   )
-  expect(kinds(styles, 4)).toEqual([
+  expect(kinds(styles, 4)).toMatchObject([
     { kind: 'number', decimals: 0 },
     { kind: 'time', decimals: 0 },
     GENERAL,

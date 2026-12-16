@@ -1,10 +1,12 @@
 import {
   classifyNumFmt,
   GENERAL,
+  MAX_PATTERNS,
   type NumFmt,
   numberCell,
   numberText,
   parsePattern,
+  patternBudget,
   patternText,
   percentText,
   serialToIso,
@@ -45,7 +47,7 @@ describe('classifyNumFmt', () => {
     [46, 'duration', 0],
     [79, 'duration', 0],
   ] as const)('built-in id %i is %s (XLSX-05, X5)', (id, kind, decimals) => {
-    expect(classifyNumFmt(id, undefined)).toEqual({ kind, decimals })
+    expect(classifyNumFmt(id, undefined)).toMatchObject({ kind, decimals })
   })
   it('the code written for an id decides its kind, whatever the id; the table is for an id without a code', () => {
     expect([
@@ -437,4 +439,49 @@ describe('parsePattern and patternText (XP-3)', () => {
     })
     expect([Object.isFrozen(pattern), Object.isFrozen(pattern?.positive)]).toEqual([true, true])
   })
+})
+
+describe('classifyNumFmt with a pattern budget (XP-3)', () => {
+  it('gives a number format the pattern of the code the file wrote, while the budget lasts', () => {
+    const budget = patternBudget()
+    expect(budget).toEqual({ left: MAX_PATTERNS })
+    const fmt = classifyNumFmt(164, '#,##0.00', budget)
+    expect(fmt).toEqual({ kind: 'number', decimals: 0, pattern: parsePattern('#,##0.00') })
+    expect([Object.isFrozen(fmt), budget.left]).toEqual([true, MAX_PATTERNS - 1])
+    // Without a budget, and for a date, a percentage or a code that has no pattern, nothing is spent.
+    expect(classifyNumFmt(164, '#,##0.00')).toEqual({ kind: 'number', decimals: 0 })
+    for (const code of ['yyyy-mm-dd', '0.00%', '0.00E+00'])
+      expect(classifyNumFmt(164, code, budget).pattern).toBeUndefined()
+    expect(budget.left).toBe(MAX_PATTERNS - 1)
+  })
+  it('holds at most MAX_PATTERNS patterns for one styles part; a format past them shows the plain number', () => {
+    const budget = patternBudget()
+    let patterns = 0
+    for (let i = 0; i < 600; i++) if (classifyNumFmt(200 + i, `0" u${i}"`, budget).pattern !== undefined) patterns++
+    expect([MAX_PATTERNS, patterns, budget.left]).toEqual([512, 512, 0])
+  })
+  it('the built-in formats 1 to 4 have their patterns; currency and accounting ones have none without a code', () => {
+    expect([1, 2, 3, 4].map((id) => numberCell(1234.5, classifyNumFmt(id, undefined), false).display)).toEqual([
+      '1235',
+      '1234.50',
+      '1,235',
+      '1,234.50',
+    ])
+    for (const id of [0, 5, 6, 7, 8, 37, 38, 39, 40, 41, 42, 43, 44, 49])
+      expect(classifyNumFmt(id, undefined).pattern, String(id)).toBeUndefined()
+    const written = '_-* #,##0.00\\ "₺"_-;\\-* #,##0.00\\ "₺"_-;_-* "-"??\\ "₺"_-;_-@_-'
+    expect(numberCell(1234.5, classifyNumFmt(44, written, patternBudget()), false).display).toBe('1,234.50 ₺')
+  })
+})
+it('numberCell writes a number by its pattern and keeps the number as the value', () => {
+  const fmt = classifyNumFmt(164, '#,##0.00\\ "TL"', patternBudget())
+  expect([
+    numberCell(1234.5, fmt, false),
+    numberCell(1e15, fmt, false),
+    numberCell(0, classifyNumFmt(164, '#', patternBudget()), false),
+  ]).toEqual([
+    { value: 1234.5, display: '1,234.50 TL' },
+    { value: 1e15, display: '1000000000000000' },
+    { value: 0, display: '0' },
+  ])
 })

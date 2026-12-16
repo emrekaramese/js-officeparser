@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "mySheet1\n\nString\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t3.03\npercent\t20%\nfloat 2\t13.12131231\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6\n\ntest textbox\n\ntest WordArt",
+  "text": "mySheet1\n\nString\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t$3.03\npercent\t20%\nfloat 2\t13.12\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6\n\ntest textbox\n\ntest WordArt",
   "blocks": [
     {
       "kind": "heading",
@@ -17,7 +17,7 @@
     },
     {
       "kind": "table",
-      "text": "String\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t3.03\npercent\t20%\nfloat 2\t13.12131231\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6",
+      "text": "String\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t$3.03\npercent\t20%\nfloat 2\t13.12\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6",
       "path": [
         "mySheet1"
       ],

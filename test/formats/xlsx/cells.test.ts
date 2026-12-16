@@ -107,7 +107,7 @@ it('writes dates, times, percents and other formats by the cell style (XLSX-04�
       ],
     ],
     tt(
-      '2024-01-15 | 2024-01-15T12:00:00 | 18:00:00 | 2024-01-15 | 1.5 | 12.3% | 19% | 1234.5 | 2024-01-15 | 45306 | 45306',
+      '2024-01-15 | 2024-01-15T12:00:00 | 18:00:00 | 2024-01-15 | 1.5 | 12.3% | 19% | 1,234.50 ₺ | 2024-01-15 | 45306 | 45306',
     ),
   ])
 })
@@ -140,7 +140,7 @@ it('a custom format under an id of the built-in range is read by its code (Sheet
   })
   expect([t?.rows, t?.text]).toEqual([
     [['2017-03-09', 45.0005, 45000, 1234.5, '2017-03-09']],
-    tt('2017-03-09 | 45.0005 | 45000 | 1234.5 | 2017-03-09'),
+    tt('2017-03-09 | 45.001 | 45,000 | 1,234.50 ₺ | 2017-03-09'),
   ])
 })
 
@@ -769,4 +769,40 @@ it('counts all that a raw value holds past its line (blanks, tabs, deleted chara
   // Within the limits nothing changes: every value is whole in rows.
   const whole = await book({ sheets })
   expect([whole.status, rowChars(whole)]).toEqual(['ok', 10 * 2 * 92])
+})
+
+it('writes a number as its number format shows it; rows keep the number (XP-3)', async () => {
+  const numFmts: Array<[number, string]> = [
+    [164, '#,##0.00\\ "TL"'],
+    [165, '00000'],
+    [166, '0##########'],
+    [167, '#,##0.00 [$₺-41F]'],
+    [168, '"₺"#,##0.00'],
+    [169, '#,##0.00;(#,##0.00)'],
+    [170, '# ?/?'],
+    [171, '[h]:mm:ss'],
+  ]
+  const values = [1234.5, 501, 5321234567, 1234.5, 99.9, -1234.5, 0.5, 1.5]
+  const cells = [...values.map((v, i) => ({ v: String(v), s: i + 1 })), { v: '1234.5', s: 9 }, { v: '1234.5', s: 10 }]
+  const r = await book(
+    {
+      styles: { numFmts, xfs: [0, 164, 165, 166, 167, 168, 169, 170, 171, 3, 44] },
+      sheets: [{ name: 'S', rows: [cells] }],
+    },
+    { tableText: 'tab' },
+  )
+  const t = r.blocks.find((b) => b.kind === 'table')
+  expect(t?.kind === 'table' && t.rows).toEqual([[...values, 1234.5, 1234.5]])
+  expect(t?.text.split('\t')).toEqual([
+    '1,234.50 TL',
+    '00501',
+    '05321234567',
+    '1,234.50 ₺',
+    '₺99.90',
+    '(1,234.50)',
+    '0.5',
+    '1.5',
+    '1,235',
+    '1234.5',
+  ])
 })

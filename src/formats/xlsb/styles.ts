@@ -1,7 +1,7 @@
 import { DocError } from '../../api/errors'
 import { HELD } from '../../core/budget'
 import type { OpcPackage } from '../../opc/package'
-import { classifyNumFmt, GENERAL, type NumFmt } from '../sheet/numfmt'
+import { classifyNumFmt, GENERAL, type NumFmt, patternBudget } from '../sheet/numfmt'
 import { BRT, RecordBlock, type RecordData, readBinPart } from './records'
 
 /** The number formats of a workbook's cell styles. */
@@ -24,8 +24,9 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  *
  * `fmtOf(xf)` is classifyNumFmt of the XF's format id and the code of that id: a code written for the id decides, a
  * built-in id too, of two codes for one id the last counts, and an `xf` past the CellXFs is General. As in
- * StylesReader, a custom format is classified as it is read and its code is not kept, and each XF's format is found
- * once the part is read.
+ * StylesReader, a custom format is classified as it is read and its code is not kept (a number whose code has a
+ * pattern keeps the pattern, at most MAX_PATTERNS of them for the part), and each XF's format is found once the part
+ * is read.
  *
  * Each cell XF (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to
  * maxHeldBytes before it is stored: LIMIT_EXCEEDED past it. When the part fails with any other error, what it charged
@@ -39,6 +40,8 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
   const xfs = new RecordBlock(BRT.BEGIN_CELL_XFS, BRT.END_CELL_XFS, part)
   /** The format of each id: the custom formats, then the built-in ones classified once. */
   const byId = new Map<number, NumFmt>()
+  /** The patterns the custom formats of this part may still be given. */
+  const patterns = patternBudget()
   /** The format id of each cell XF, in order. */
   const ids: number[] = []
   const held = pkg.ctx.held
@@ -53,7 +56,7 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
     if (type !== BRT.FMT || !fmts.open) return
     const id = data.u16(0)
     if (!byId.has(id)) charge(HELD.numberFormat)
-    byId.set(id, classifyNumFmt(id, data.wideString(2).text))
+    byId.set(id, classifyNumFmt(id, data.wideString(2).text, patterns))
   }
   try {
     await readBinPart(

@@ -84,7 +84,7 @@ describe('beyond the brief', () => {
           '<numFmt numFmtId="170" formatCode="0.00%"/></numFmts>' +
           '<cellXfs><xf numFmtId="14"/><xf numFmtId="170"/></cellXfs></styleSheet>',
       ),
-    ).toEqual([f('number'), f('percent', 2)])
+    ).toMatchObject([f('number'), f('percent', 2)])
   })
 
   it('reads numFmts written after cellXfs, ignores elements outside the two paths and keeps the order', async () => {
