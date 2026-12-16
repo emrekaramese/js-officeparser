@@ -147,7 +147,7 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:lockfiles": "node scripts/smoke-lockfiles.mjs",
     "smoke:browser": "node scripts/browser-smoke.mjs",
-    "smoke:workerd": "node scripts/workerd-smoke.mjs",
+    "smoke:workerd": "JS_OFFICEPARSER_LONG_OUT=.tmp/workerd-long vitest run test/unit/scripts/workerd-long.test.ts && node scripts/workerd-smoke.mjs --long .tmp/workerd-long",
     "corpus:fetch": "node scripts/corpus-fetch.mjs",
     "corpus:run": "node scripts/corpus-run.mjs",
     "corpus:gate": "node scripts/corpus-gate.mjs",

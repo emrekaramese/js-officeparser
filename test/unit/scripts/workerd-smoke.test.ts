@@ -35,3 +35,18 @@ it("writes the worker's modules and bindings as Cap'n Proto text", () => {
     ].join('\n'),
   )
 })
+
+it('binds the long documents after the fixtures when it is given them', () => {
+  const o = { names: ['a.docx'], modules: ['index.js'], compatibilityDate: '2026-12-11' }
+  expect(configOf(o)).not.toContain('"LONG"')
+  expect(configOf({ ...o, long: [] })).toBe(configOf(o))
+  expect(configOf({ ...o, long: ['docx', 'xlsb'] })).toContain(
+    [
+      '    (name = "S0", text = embed "snapshots/a.docx.json"),',
+      '    (name = "LONG", json = "[\\"docx\\",\\"xlsb\\"]"),',
+      '    (name = "L0", data = embed "long/docx.bin"),',
+      '    (name = "L1", data = embed "long/xlsb.bin"),',
+      '  ],',
+    ].join('\n'),
+  )
+})

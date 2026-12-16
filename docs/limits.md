@@ -77,9 +77,9 @@ const result = await extract(file, { limits: EDGE_LIMITS, signal: AbortSignal.ti
   (`maxCells`) and joining the final text (`maxOutputChars`). On the adversarial inputs the longest gap is 60 ms with
   `EDGE_LIMITS` and 120 ms with `DEFAULT_LIMITS`.
 - **Cloudflare Workers.** `performance.now()` does not advance during CPU-only work there, so the library also gives the
-  event loop a turn after every 1,024 steps of work while the clock stands still. Whether an `AbortSignal.timeout` then
-  fires in the middle of a parse on Workers is not tested; the platform's CPU time limit and the byte and output limits
-  (`EDGE_LIMITS`) bound the work.
+  event loop a turn after every 1,024 steps of work while the clock stands still. An `AbortSignal.timeout` therefore
+  fires in the middle of a parse there too (tested in CI in workerd with `performance.now()` held still); the platform's
+  CPU time limit and the byte and output limits (`EDGE_LIMITS`) still bound the work.
 - **Node.js servers.** The most robust setup runs each extraction in a worker thread with a memory cap and a deadline.
   The thread is terminated when the deadline passes, even in the middle of CPU-bound work.
 

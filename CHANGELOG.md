@@ -10,6 +10,8 @@
 - `dist/js-officeparser.min.js`: the root entry point as one minified ES module, for a script tag or a CDN URL.
 - The package ships `docs/` and `SECURITY.md`; `SECURITY.md` states the supported versions, what to expect after a
   report and what is in scope.
+- CI checks in workerd, the Cloudflare Workers runtime, that an `AbortSignal.timeout` stops a long DOCX, XLSX, PPTX or
+  XLSB file in the middle of the parse, also with `performance.now()` held still as on Workers.
 
 ### Changed
 

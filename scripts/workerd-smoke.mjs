@@ -5,7 +5,14 @@
 // the worker's test handler, which reads each fixture from a Uint8Array, a Blob and a ReadableStream, and once more
 // with EDGE_LIMITS, and throws when a result differs from its snapshot.
 //
-//   node scripts/workerd-smoke.mjs [--root <dir>]
+//   node scripts/workerd-smoke.mjs [--root <dir>] [--long <dir>]
+//
+// With --long, <dir> holds <format>.bin for each of LONG_FORMATS: a document that takes at least 400 ms to read in
+// Node (test/unit/scripts/workerd-long.test.ts writes them; pnpm smoke:workerd does both). The worker reads each with
+// a 10 ms AbortSignal.timeout, once with the runtime's clock and once with performance.now() held still, and throws
+// unless both reads reject with a TimeoutError. Open-source workerd advances performance.now() during CPU work, so
+// only the second read takes the path of Cloudflare Workers, whose clock stands still: there only the turns the
+// library gives the event loop every FROZEN_CLOCK_TICKS steps let the timer fire before the end.
 //
 // This tests the runtime's APIs (DecompressionStream('deflate-raw'), Blob, streams, AbortSignal.timeout), not the
 // platform's memory and CPU limits: open-source workerd does not apply them.
@@ -18,9 +25,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const USAGE = 'usage: node scripts/workerd-smoke.mjs [--root <dir>]'
+const USAGE = 'usage: node scripts/workerd-smoke.mjs [--root <dir>] [--long <dir>]'
 const SNAPSHOTS = 'test/e2e/__snapshots__'
 const FIXTURES = 'test/fixtures/real'
+/** The formats of the long documents --long reads, in the order of SAMPLE_FORMATS (test/helpers/samples.ts). */
+const LONG_FORMATS = ['docx', 'xlsx', 'pptx', 'xlsb']
 /** dist/ files that import node:* and so cannot load in workerd. */
 const NODE_ONLY = new Set(['cli.js', 'libreoffice.js'])
 const TIMEOUT_MS = 120_000
@@ -41,8 +50,31 @@ export default {
       const edge = await extract(bytes, { limits: EDGE_LIMITS, signal: AbortSignal.timeout(30000) })
       if (shape(edge) !== want) failures.push(name + ' (EDGE_LIMITS)')
     }
+    // A long document of each format with a 10 ms timeout, read twice: with the runtime's clock, and with
+    // performance.now() held still. Open-source workerd advances its clock during CPU work; Cloudflare Workers does
+    // not, and there the timer fires only on the turns the library gives the event loop every FROZEN_CLOCK_TICKS steps.
+    const long = env.LONG ?? []
+    const read = (i) =>
+      extract(new Uint8Array(env['L' + i]), { signal: AbortSignal.timeout(10) }).then(
+        (r) => 'status ' + r.status,
+        (e) => (e?.name === 'TimeoutError' ? 'TimeoutError' : 'rejected with ' + String(e?.name ?? e)),
+      )
+    for (const [i, name] of long.entries()) {
+      const outcome = await read(i)
+      if (outcome !== 'TimeoutError') failures.push(name + ' (timeout: ' + outcome + ')')
+      const at = performance.now()
+      Object.defineProperty(performance, 'now', { value: () => at, configurable: true, writable: true })
+      try {
+        if (performance.now() !== at) failures.push(name + ' (performance.now() could not be held still)')
+        const held = await read(i)
+        if (held !== 'TimeoutError') failures.push(name + ', clock held still (timeout: ' + held + ')')
+      } finally {
+        delete performance.now
+      }
+    }
     if (failures.length > 0) throw new Error('workerd smoke: FAILED:\\n' + failures.join('\\n'))
     console.log('workerd smoke: ' + env.NAMES.length + ' files, all results match their snapshots')
+    if (long.length > 0) console.log('workerd smoke: ' + long.length + ' long documents time out after 10 ms')
   },
 }
 `
@@ -52,14 +84,16 @@ const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 /**
  * The Cap'n Proto config: one service whose worker is worker.mjs and the modules of dist/, with the fixture names
- * (NAMES), each fixture (F<i>) and each snapshot (S<i>) as bindings.
+ * (NAMES), each fixture (F<i>) and each snapshot (S<i>) as bindings; with `long`, after them the formats of the long
+ * documents (LONG) and each long document (L<i>, long/<format>.bin).
  *
- * @param {{ names: readonly string[], modules: readonly string[], compatibilityDate: string }} o `modules` are file
- *   names inside dist/
+ * @param {{ names: readonly string[], modules: readonly string[], compatibilityDate: string,
+ *   long?: readonly string[] }} o `modules` are file names inside dist/
  * @returns {string}
  */
 export function configOf(o) {
   const q = JSON.stringify
+  const long = o.long ?? []
   return [
     'using Workerd = import "/workerd/workerd.capnp";',
     '',
@@ -78,6 +112,12 @@ export function configOf(o) {
       `    (name = "F${i}", data = embed ${q(`fixtures/${name}`)}),`,
       `    (name = "S${i}", text = embed ${q(`snapshots/${name}.json`)}),`,
     ]),
+    ...(long.length === 0
+      ? []
+      : [
+          `    (name = "LONG", json = ${q(q(long))}),`,
+          ...long.map((f, i) => `    (name = "L${i}", data = embed ${q(`long/${f}.bin`)}),`),
+        ]),
     '  ],',
     `  compatibilityDate = ${q(o.compatibilityDate)},`,
     ');',
@@ -86,13 +126,22 @@ export function configOf(o) {
 }
 
 /**
+ * `--root <dir>` and `--long <dir>`, each at most once, in any order; undefined for anything else.
+ *
  * @param {string[]} args
- * @returns {{ root?: string } | undefined}
+ * @returns {{ root?: string, long?: string } | undefined}
  */
 function parse(args) {
-  if (args.length === 0) return {}
-  if (args.length === 2 && args[0] === '--root' && args[1] !== undefined) return { root: args[1] }
-  return undefined
+  /** @type {{ root?: string, long?: string }} */
+  const o = {}
+  for (let i = 0; i < args.length; i += 2) {
+    const [option, value] = [args[i], args[i + 1]]
+    if (value === undefined) return undefined
+    if (option === '--root' && o.root === undefined) o.root = value
+    else if (option === '--long' && o.long === undefined) o.long = value
+    else return undefined
+  }
+  return o
 }
 
 /**
@@ -112,6 +161,14 @@ export async function main(args, log = (line) => console.log(line)) {
     log('dist/index.js is missing; run pnpm build first')
     return 2
   }
+  const longDir = o.long === undefined ? undefined : resolve(o.long)
+  if (longDir !== undefined)
+    for (const f of LONG_FORMATS)
+      if (!existsSync(join(longDir, `${f}.bin`))) {
+        log(`${join(o.long ?? '', `${f}.bin`)} is missing; run pnpm smoke:workerd`)
+        return 2
+      }
+  const long = longDir === undefined ? [] : LONG_FORMATS
   /** @type {{ default: string, compatibilityDate: string }} */
   const workerd = createRequire(import.meta.url)('workerd')
 
@@ -125,14 +182,19 @@ export async function main(args, log = (line) => console.log(line)) {
 
   const dir = mkdtempSync(join(tmpdir(), 'js-officeparser-workerd-'))
   try {
-    for (const sub of ['dist', 'fixtures', 'snapshots']) mkdirSync(join(dir, sub))
+    for (const sub of ['dist', 'fixtures', 'snapshots', 'long']) mkdirSync(join(dir, sub))
     writeFileSync(join(dir, 'worker.mjs'), WORKER_SOURCE)
     for (const m of modules) copyFileSync(join(dist, m), join(dir, 'dist', m))
     for (const name of names) {
       copyFileSync(join(root, FIXTURES, name), join(dir, 'fixtures', name))
       copyFileSync(join(root, SNAPSHOTS, `${name}.json`), join(dir, 'snapshots', `${name}.json`))
     }
-    writeFileSync(join(dir, 'config.capnp'), configOf({ names, modules, compatibilityDate: workerd.compatibilityDate }))
+    if (longDir !== undefined)
+      for (const f of long) copyFileSync(join(longDir, `${f}.bin`), join(dir, 'long', `${f}.bin`))
+    writeFileSync(
+      join(dir, 'config.capnp'),
+      configOf({ names, modules, compatibilityDate: workerd.compatibilityDate, long }),
+    )
 
     // The filter is <const>:<service>:<entrypoint> for a .capnp config; a lone `config` would name a service.
     const run = spawnSync(workerd.default, ['test', 'config.capnp', 'config:*:*'], {
@@ -141,9 +203,11 @@ export async function main(args, log = (line) => console.log(line)) {
       timeout: TIMEOUT_MS,
     })
     const output = `${run.stdout ?? ''}${run.stderr ?? ''}${run.error === undefined ? '' : `\n${run.error.message}`}`
-    const passed = `workerd smoke: ${names.length} files, all results match their snapshots`
-    if (run.status === 0 && output.split(/\r?\n/).some((line) => line.includes(passed))) {
-      log(passed)
+    const passed = [`workerd smoke: ${names.length} files, all results match their snapshots`]
+    if (long.length > 0) passed.push(`workerd smoke: ${long.length} long documents time out after 10 ms`)
+    const lines = output.split(/\r?\n/)
+    if (run.status === 0 && passed.every((want) => lines.some((line) => line.includes(want)))) {
+      for (const line of passed) log(line)
       return 0
     }
     log(['workerd smoke: FAILED', output.slice(-TAIL_CHARS)].join('\n'))
