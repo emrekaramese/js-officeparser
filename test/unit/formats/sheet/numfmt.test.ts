@@ -4,6 +4,8 @@ import {
   type NumFmt,
   numberCell,
   numberText,
+  parsePattern,
+  patternText,
   percentText,
   serialToIso,
 } from '../../../../src/formats/sheet/numfmt.ts'
@@ -289,4 +291,150 @@ it('numberCell gives the rows value and the text form together (XLSX-22, -30, -3
     { value: 0.5, display: '0.5' },
     { value: -3, display: '-3' },
   ])
+})
+
+describe('parsePattern and patternText (XP-3)', () => {
+  const shown = (code: string, n: number): string | undefined => {
+    const pattern = parsePattern(code)
+    return pattern === undefined ? undefined : patternText(n, pattern)
+  }
+  const ACCOUNTING = '_-* #,##0.00\\ "₺"_-;\\-* #,##0.00\\ "₺"_-;_-* "-"??\\ "₺"_-;_-@_-'
+
+  it.each([
+    ['0', 1234.5, '1235'],
+    ['0', -0.4, '-0'],
+    ['0.00', 1234.5, '1234.50'],
+    ['#,##0', 1234567, '1,234,567'],
+    ['#,##0', 999.5, '1,000'],
+    ['#,##0', 0, '0'],
+    ['#,##0.00', 1234.5, '1,234.50'],
+    ['00000', 501, '00501'],
+    ['00000', 123456, '123456'],
+    ['00000', -42, '-00042'],
+    ['0##########', 5321234567, '05321234567'],
+    ['0##########', 12345, '012345'],
+    ['0,000', 5, '0,005'],
+    ['.00', 0.5, '.50'],
+    ['#,##0.00\\ "TL"', 1234.5, '1,234.50 TL'],
+    ['#,##0.00\\ "TL"', -5, '-5.00 TL'],
+    ['"₺"#,##0.00', 99.9, '₺99.90'],
+    ['"₺"#,##0.00', -99.9, '-₺99.90'],
+    ['#,##0.00 [$₺-41F]', 1234.5, '1,234.50 ₺'],
+    ['[$€-407] #,##0.00', 1234.5, '€ 1,234.50'],
+    ['[$-409]0.00', 1234.5, '1234.50'],
+    ['[Red]0.00', 1, '1.00'],
+    ['0.0" kg"', 12.25, '12.3 kg'],
+    ['0" %"', 19, '19 %'],
+    ['0.00 €', 1.5, '1.50 €'],
+    ['0.00_)', 1.5, '1.50'],
+    ['(0)', 5, '(5)'],
+  ] as const)('%j writes %d as %j', (code, n, text) => {
+    expect(shown(code, n)).toBe(text)
+  })
+
+  it('uses the section for negative numbers and for zero when the code has them', () => {
+    expect([shown('#,##0.00;[Red]-#,##0.00', -1234.5), shown('#,##0.00;(#,##0.00)', -1234.5)]).toEqual([
+      '-1,234.50',
+      '(1,234.50)',
+    ])
+    expect([shown('#,##0.00;(#,##0.00)', 1234.5), shown('#,##0.00;(#,##0.00)', 0)]).toEqual(['1,234.50', '0.00'])
+    expect([shown('+0;-0;0', 5), shown('+0;-0;0', -5), shown('+0;-0;0', 0)]).toEqual(['+5', '-5', '0'])
+    expect([shown(ACCOUNTING, 1234.5), shown(ACCOUNTING, -1234.5)]).toEqual(['1,234.50 ₺', '-1,234.50 ₺'])
+    expect(shown('"$"#,##0.00_);[Red]\\("$"#,##0.00\\)', -1234.5)).toBe('($1,234.50)')
+  })
+
+  // Review Focus 4
+  it('rounds as Excel does and never writes a number without a digit', () => {
+    expect([
+      shown('0.00', 1.005),
+      shown('0.00', 2.675),
+      shown('0.00', 0.005),
+      shown('0', 2.5),
+      shown('0', -2.5),
+    ]).toEqual(['1.01', '2.68', '0.01', '3', '-3'])
+    expect([shown('0.00', -0.001), shown('0.00', 1e-7)]).toEqual(['-0.00', '0.00'])
+    // Past the 15th significant digit the decimals are zeros, not the digits of the binary value.
+    expect(shown(`0.${'0'.repeat(14)}`, 1159.475)).toBe('1159.47500000000000')
+    // No digit to write: the caller writes the plain number.
+    for (const [code, n] of [
+      ['#', 0],
+      ['#,###', 0],
+      ['0;-0;;@', 0],
+      ['0.00;-0.00;"zero"', 0],
+      [ACCOUNTING, 0],
+      ['"x"', 1],
+      [';;;', 1],
+    ] as const)
+      expect(shown(code, n), code).toBeUndefined()
+    // Past 15 integer digits, and for a value that is not finite, the plain number is written.
+    expect(shown('#,##0.00', 999999999999999)).toBe('999,999,999,999,999.00')
+    for (const n of [1e15, Number.POSITIVE_INFINITY, Number.NaN]) expect(shown('#,##0.00', n)).toBeUndefined()
+  })
+
+  it.each([
+    'General',
+    '@',
+    '0.0#',
+    '#.##',
+    '#,##0,',
+    '#,##0,,"M"',
+    '0.00E+00',
+    '##0.0E+0',
+    '# ?/?',
+    '# ??/??',
+    '[>=100]"hi";"lo"',
+    '[<1000]0;0.0',
+    '000-000-0000',
+    '(###) ###-####',
+    '0%',
+    '[DBNum1]0',
+    '0 TL',
+    '0;0;0;@;0',
+    '[Red',
+    '0.0.0',
+    ',0',
+    '0.,0',
+    '0 0',
+    'General;[Red]-General',
+  ])('%j has no pattern', (code) => {
+    expect(parsePattern(code)).toBeUndefined()
+  })
+
+  it('reads quoted text, escapes and brackets whole: a ";" inside them does not end a section', () => {
+    expect([shown('0" a;b"', 5), shown('0\\;;(0)', 5), shown('0\\;;(0)', -5), shown('[$a;b]0', 5)]).toEqual([
+      '5 a;b',
+      '5;',
+      '(5)',
+      'a;b5',
+    ])
+    // An unclosed quote runs to the end of the code; a last '\', '_' or '*' gives nothing.
+    expect([shown('0" kg;0', 5), shown('0" kg;0', -5), shown('0\\', 5), shown('0_', 5), shown('0*', 5)]).toEqual([
+      '5 kg;0',
+      '-5 kg;0',
+      '5',
+      '5',
+      '5',
+    ])
+    // A '.' without a decimal after it has no pattern: Excel writes the point, the pattern could not.
+    expect([parsePattern('0.'), parsePattern('0." kg"')]).toEqual([undefined, undefined])
+  })
+
+  it('bounds what a pattern holds: 64 characters of text on a side, 64 integer placeholders, 30 decimals', () => {
+    expect(shown(`"${'a'.repeat(64)}"0`, 1)).toBe(`${'a'.repeat(64)}1`)
+    expect(parsePattern(`"${'a'.repeat(65)}"0`)).toBeUndefined()
+    expect(shown('0'.repeat(64), 1)).toBe(`${'0'.repeat(63)}1`)
+    expect(parsePattern('0'.repeat(65))).toBeUndefined()
+    expect(shown(`0.${'0'.repeat(30)}`, 1)).toBe(`1.${'0'.repeat(30)}`)
+    expect(parsePattern(`0.${'0'.repeat(31)}`)).toBeUndefined()
+  })
+
+  it('gives the frozen parts of a pattern', () => {
+    const pattern = parsePattern('#,##0.00\\ "TL";(0)')
+    expect(pattern).toEqual({
+      positive: { prefix: '', suffix: ' TL', integer: '###0', decimals: 2, grouping: true, digits: true },
+      negative: { prefix: '(', suffix: ')', integer: '0', decimals: 0, grouping: false, digits: true },
+      zero: undefined,
+    })
+    expect([Object.isFrozen(pattern), Object.isFrozen(pattern?.positive)]).toEqual([true, true])
+  })
 })

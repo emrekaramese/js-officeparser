@@ -1,4 +1,5 @@
 import type { Cell } from '../../api/types'
+import { detach } from '../../core/strings'
 
 // Number formats of spreadsheet cells (spec §8.1, §8.4): the kind of value a cell's format shows, and the value and
 // text a cell's number is written as. Shared by the spreadsheet formats.
@@ -16,7 +17,7 @@ const DATE: NumFmt = Object.freeze({ kind: 'date', decimals: 0 })
 const TIME: NumFmt = Object.freeze({ kind: 'time', decimals: 0 })
 const DURATION: NumFmt = Object.freeze({ kind: 'duration', decimals: 0 })
 
-/** The most decimals a percentage format is given. */
+/** The most decimals a percentage format is given, and that a pattern section holds. */
 const MAX_DECIMALS = 30
 
 /** PERCENT[d]: a percentage with d decimals. */
@@ -256,6 +257,189 @@ function increment(d: string): string {
   while (i >= 0 && d[i] === '9') i--
   if (i < 0) return `1${'0'.repeat(d.length)}`
   return d.slice(0, i) + String.fromCharCode(d.charCodeAt(i) + 1) + '0'.repeat(d.length - 1 - i)
+}
+
+/** A section of a number format code as patternText writes it: the digits, with fixed text on either side. */
+export interface NumSection {
+  readonly prefix: string
+  readonly suffix: string
+  /** The integer placeholders from left to right: '0' or '#' ('?' is stored as '#'); '' when the section has none. */
+  readonly integer: string
+  readonly decimals: number
+  readonly grouping: boolean
+  /** False for a section without a digit placeholder. */
+  readonly digits: boolean
+}
+
+/** The sections of a number format code for positive numbers, negative numbers and zero (see parsePattern). */
+export interface NumPattern {
+  readonly positive: NumSection
+  readonly negative: NumSection | undefined
+  readonly zero: NumSection | undefined
+}
+
+/** The most characters of fixed text a pattern section holds on either side of its digits. */
+export const MAX_AFFIX = 64
+/** The most integer placeholders a pattern section holds. */
+export const MAX_PLACEHOLDERS = 64
+
+/**
+ * XP-3: the pattern of a number format code, the part of a format that patternText writes; undefined when the code
+ * uses anything else. The code has at most four sections, split at each ';' outside quoted text, escapes and
+ * brackets: for positive numbers, for negative numbers, for zero and for text. The text section is not read. Each
+ * section is read from left to right:
+ * - `"…"` (an unclosed quote runs to the end of the code), `\x`, `[$text-id]` and `[$text]` (a currency), a space,
+ *   `$ - + / ( ) : ! ^ & ' ~ { } < > =` and every character from U+0080 up are fixed text;
+ * - `_x` and `*x` (alignment and fill), `[$-id]`, other brackets (colors) and a last `\`, `_` or `*` give nothing;
+ * - `0`, `#` and `?` are digit placeholders, a ',' between two integer placeholders groups thousands, and a '.' starts
+ *   the decimals, which are '0's only.
+ * Anything else has no pattern: a bracket that starts with `<`, `>`, `=`, `DBNum` or `NatNum` (any case), an unclosed
+ * bracket, any other ',' (it scales the number), a second '.', a '.' with no decimal after it (Excel writes the point),
+ * '#' or '?' among the decimals, placeholders after fixed text that follows placeholders, a fifth section, and every
+ * other character (`%`, `@`, `E`, letters, the digits 1 to 9). The fixed text before the placeholders is the prefix,
+ * the text after them the suffix; each is at most MAX_AFFIX characters, the integer placeholders at most
+ * MAX_PLACEHOLDERS and the decimals at most MAX_DECIMALS. The pattern and its sections are frozen, their texts
+ * detached from the code.
+ */
+export function parsePattern(code: string): NumPattern | undefined {
+  const sections: NumSection[] = []
+  let end = -1 // the ';' that ends the last section read, or code.length
+  do {
+    const read = readSection(code, end + 1)
+    if (read === undefined) return undefined
+    sections.push(read[0])
+    end = read[1]
+  } while (end < code.length && sections.length < 3)
+  // The text section is skipped up to the end of the code or a fifth section.
+  if (end < code.length) {
+    let i = end + 1
+    while (i < code.length && code[i] !== ';') i = tokenEnd(code, i)
+    if (i !== code.length) return undefined
+  }
+  const [positive, negative, zero] = sections as [NumSection, NumSection?, NumSection?]
+  return Object.freeze({ positive, negative, zero })
+}
+
+/** The index after the token at `i`: a quoted text, an escape, a bracket (Infinity when unclosed) or one character. */
+function tokenEnd(code: string, i: number): number {
+  const c = code[i]
+  if (c === '"') {
+    const close = code.indexOf('"', i + 1)
+    return close < 0 ? code.length : close + 1
+  }
+  if (c === '\\' || c === '_' || c === '*') return Math.min(i + 2, code.length)
+  if (c === '[') {
+    const close = code.indexOf(']', i + 1)
+    return close < 0 ? Number.POSITIVE_INFINITY : close + 1
+  }
+  return i + 1
+}
+
+// Where a section's reader is: before its placeholders, in the integer ones, in the decimals, or after them.
+const BEFORE = 0
+const INTEGER = 1
+const DECIMALS = 2
+const AFTER = 3
+
+/** The section of `code` that starts at `from`, and the index of the ';' that ends it or code.length; see parsePattern. */
+function readSection(code: string, from: number): readonly [NumSection, number] | undefined {
+  let prefix = ''
+  let suffix = ''
+  let integer = ''
+  let decimals = 0
+  let grouping = false
+  let state = BEFORE
+  let i = from
+  while (i < code.length && code[i] !== ';') {
+    const c = code[i] as string
+    const end = tokenEnd(code, i)
+    if (end > code.length) return undefined // an unclosed bracket
+    let text: string | undefined // the fixed text of the token; undefined for a placeholder, ',' or '.'
+    if (c === '"') {
+      const close = code.indexOf('"', i + 1)
+      text = close < 0 ? code.slice(i + 1) : code.slice(i + 1, close)
+    } else if (c === '\\') text = code.slice(i + 1, end)
+    else if (c === '_' || c === '*') text = ''
+    else if (c === '[') {
+      text = bracketText(code.slice(i + 1, end - 1))
+      if (text === undefined) return undefined
+    } else if (c === '0' || c === '#' || c === '?') {
+      if (state === DECIMALS && c === '0' && decimals < MAX_DECIMALS) decimals++
+      else if (state > INTEGER || integer.length === MAX_PLACEHOLDERS) return undefined
+      else {
+        integer += c === '0' ? '0' : '#'
+        state = INTEGER
+      }
+    } else if (c === ',') {
+      const next = code[i + 1]
+      if (state !== INTEGER || (next !== '0' && next !== '#' && next !== '?')) return undefined
+      grouping = true
+    } else if (c === '.') {
+      if (state > INTEGER) return undefined
+      state = DECIMALS
+    } else if (" $-+/():!^&'~{}<>=".includes(c) || c.charCodeAt(0) >= 0x80) text = c
+    else return undefined
+    if (text !== undefined) {
+      if (state === DECIMALS && decimals === 0) return undefined
+      if (state === BEFORE) prefix += text
+      else {
+        state = AFTER
+        suffix += text
+      }
+      if (prefix.length > MAX_AFFIX || suffix.length > MAX_AFFIX) return undefined
+    }
+    i = end
+  }
+  if (state === DECIMALS && decimals === 0) return undefined
+  const section: NumSection = Object.freeze({
+    prefix: detach(prefix),
+    suffix: detach(suffix),
+    integer: detach(integer),
+    decimals,
+    grouping,
+    digits: integer !== '' || decimals > 0,
+  })
+  return [section, i]
+}
+
+/**
+ * The fixed text of the bracket whose content is `s`: the currency text of `[$text-id]` or `[$text]`, '' for `[$-id]`
+ * and other brackets; undefined for a condition or a numeral system.
+ */
+function bracketText(s: string): string | undefined {
+  if (s.startsWith('$')) {
+    const dash = s.indexOf('-')
+    return s.slice(1, dash < 0 ? s.length : dash)
+  }
+  return /^([<>=]|dbnum|natnum)/i.test(s) ? undefined : ''
+}
+
+/**
+ * XP-3: the text of `n` by its section of `pattern`; undefined when the plain number is to be written instead: for a
+ * number that is not finite or whose absolute value is 1e15 or more, for a section without placeholders, and for a
+ * text without a digit. A negative number takes the negative section, without a sign, or the positive one after a
+ * '-'; zero takes the zero section, or the positive one. The number is rounded half away from zero on its 15
+ * significant digits (fixedDecimal) to the section's decimals. The integer digits are written after a '0' for each
+ * '0' placeholder they leave free on the left (a 0 integer part has no digit of its own), grouped in threes with ','
+ * when the section groups; the decimals follow a '.'.
+ */
+export function patternText(n: number, pattern: NumPattern): string | undefined {
+  if (!(Math.abs(n) < 1e15)) return undefined
+  let section = pattern.positive
+  let sign = ''
+  if (n < 0) {
+    if (pattern.negative === undefined) sign = '-'
+    else section = pattern.negative
+  } else if (n === 0) section = pattern.zero ?? section
+  if (!section.digits) return undefined
+  const { integer, decimals } = section
+  const fixed = fixedDecimal(Number(Math.abs(n).toPrecision(15)), decimals)
+  const whole = decimals > 0 ? fixed.slice(0, -decimals - 1) : fixed
+  let digits = whole === '0' ? '' : whole
+  for (let i = integer.length - digits.length - 1; i >= 0; i--) if (integer[i] === '0') digits = `0${digits}`
+  if (section.grouping) digits = digits.replace(/\B(?=(\d{3})+$)/g, ',')
+  const text = decimals > 0 ? digits + fixed.slice(-decimals - 1) : digits
+  return text === '' ? undefined : sign + section.prefix + text + section.suffix
 }
 
 /**
