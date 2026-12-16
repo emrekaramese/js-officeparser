@@ -15,7 +15,8 @@
   merge above it is a cell of its own there too. Its text was dropped without a warning.
 - DOCX: the display text of a `MACROBUTTON` field is still cut where its instruction passes 255 characters, but the
   characters cut are now reported in a `CONTENT_SKIPPED` warning of kind `'field'` (one per part, their number in
-  `count`), and the result is partial. The message of that warning names both of its causes.
+  `count`), and the result is partial; where a field that never ends hides the field, they count with what it hides.
+  The message of that warning names both of its causes.
 
 ### Fixed
 

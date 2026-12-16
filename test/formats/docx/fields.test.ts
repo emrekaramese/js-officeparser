@@ -372,3 +372,19 @@ it('a MACROBUTTON display text cut at the instruction limit is reported; a short
     [FIELD('word/document.xml', 66)],
   ])
 })
+it('the cut display text of a MACROBUTTON field counts with what a field that never ends hides; past the output limit it is not reported', async () => {
+  const macro = fld('begin') + instr(` MACROBUTTON M ${'a'.repeat(300)}`) + fld('end')
+  const never = fld('begin') + instr(' IF ')
+  // In the instruction of an IF that never ends: its 240 characters, the 60 cut and 'sonra' (5) are hidden.
+  const r = await read({ body: w.para('önce') + w.p(never + macro) + w.para('sonra') })
+  expect([r.status, r.text, r.warnings]).toEqual(['partial', 'önce', [FIELD('word/document.xml', 305)]])
+  // In a text box there, the box's own fields hand what they hide to the IF: 300 and 'sonra'.
+  const box = await read({ body: w.para('önce') + w.p(never + vml(w.p(macro))) + w.para('sonra') })
+  expect([box.status, box.text, box.warnings]).toEqual(['partial', 'önce', [FIELD('word/document.xml', 305)]])
+  // Past maxOutputChars the paragraph is cut, which OUTPUT_TRUNCATED says: the characters cut after it are not.
+  const cut = await read({ body: w.p(w.r('x'.repeat(50)) + macro) }, { limits: { maxOutputChars: 20 } })
+  expect([cut.status, cut.warnings.map((x) => [x.code, x.limit])]).toEqual([
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+  ])
+})

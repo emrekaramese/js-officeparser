@@ -1200,7 +1200,8 @@ export class StoryReader implements XmlHandler {
    * Writes `text`, which a text event of the innermost open paragraph gives, to its text where text is written
    * (#writes). When it is hidden text (`hidden`, else #runHidden), it marks the paragraph as holding hidden text if it
    * has a character the output keeps (hasText), whether include.hidden is on or not; and it is written only with
-   * include.hidden. Returns whether it was written.
+   * include.hidden. Returns whether it was written where an output can show it: false also once the paragraph's text
+   * is longer than any output can show (TextBuffer.full), which the output then reports as cut.
    */
   #write(text: string, hidden?: boolean): boolean {
     if (!this.#writes()) {
@@ -1213,7 +1214,7 @@ export class StoryReader implements XmlHandler {
       if (!this.#env.includeHidden) return false
     }
     paragraph.text.append(text)
-    return true
+    return !paragraph.text.full
   }
 
   /**
@@ -1757,8 +1758,9 @@ export class StoryReader implements XmlHandler {
   /**
    * A `w:fldChar` at `depth` in a paragraph, of type `type`; its content is a property container. At a field's end, the
    * text that stands for it is written; the characters of it that its instruction limit cut (FieldStack.cut) are
-   * reported (env.skipped, kind 'field') when it is written, and only then: hidden text without include.hidden, or text
-   * that fields or a control do not show, loses nothing.
+   * reported (env.skipped, kind 'field') when it is written where an output can show it (#write). Where fields hide
+   * it, they are hidden with it (#hide: a field that never ends reports them); hidden text without include.hidden, text
+   * a control does not show, or text past what an output can show (reported as cut) loses nothing more.
    */
   #fieldChar(type: string | undefined, depth: number): void {
     this.#propDepth = depth
@@ -1771,7 +1773,10 @@ export class StoryReader implements XmlHandler {
     else if (type === 'end') {
       const text = this.#fields.end()
       const cut = this.#fields.cut
-      if ((text !== '' || cut > 0) && this.#write(text) && cut > 0) this.#env.skipped('field', cut)
+      if (text === '' && cut === 0) return
+      const writes = this.#writes()
+      if (this.#write(text) && cut > 0) this.#env.skipped('field', cut)
+      else if (!writes) this.#hide(cut)
     }
   }
 
