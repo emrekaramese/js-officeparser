@@ -80,8 +80,8 @@ const MAX_HEADER_BYTES = 6
 /**
  * Records between two scheduler ticks, records inside AC blocks included: about the work of a slice of parsed XML
  * (PARSE_SLICE). Where performance.now() stands still during CPU work, as in Cloudflare Workers, the scheduler yields
- * only every FROZEN_CLOCK_TICKS ticks; at this count an XLSB file then yields about as often as a DOCX, XLSX or PPTX
- * file (Plan 16 decision 21).
+ * only every FROZEN_CLOCK_TICKS ticks; at this count an XLSB file then yields about as often as a DOCX or XLSX file
+ * (Plan 16 decision 21).
  */
 export const RECORDS_PER_TICK = 512
 /** The smallest capacity of the buffer that collects a record split across chunks (see readRecords). */
