@@ -16,6 +16,23 @@
 | Runtimes without `DecompressionStream('deflate-raw')`, such as React Native | Through the [`inflateRaw`](#runtimes-without-decompressionstream-inflateraw) option.                                                                                                                                              |
 | `js-officeparser/libreoffice`                                               | Node.js 22.12+ on Linux (tested in CI with LibreOffice); macOS and Windows not tested in CI.                                                                                                                                      |
 
+## In a browser without a bundler
+
+`dist/js-officeparser.min.js` is the root entry point as one minified ES module, with nothing to load beside it:
+
+```html
+<script type="module">
+  import { extract } from 'https://cdn.jsdelivr.net/npm/js-officeparser@2/dist/js-officeparser.min.js'
+
+  document.querySelector('input[type=file]').addEventListener('change', async (event) => {
+    const result = await extract(event.target.files[0])
+    console.log(result.status, result.text)
+  })
+</script>
+```
+
+With a bundler, import `js-officeparser` as usual: the bundler minifies it and can drop what you do not use.
+
 ## Runtimes without DecompressionStream: `inflateRaw`
 
 js-officeparser decompresses with the built-in `DecompressionStream('deflate-raw')`. A runtime without it, such as

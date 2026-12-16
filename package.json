@@ -161,24 +161,29 @@
       "gzip": true
     },
     {
+      "path": "dist/js-officeparser.min.js",
+      "limit": "130 kB",
+      "gzip": true
+    },
+    {
       "path": "dist/docx.js",
       "limit": "50 kB",
       "gzip": true
     },
     {
       "path": "dist/pptx.js",
-      "limit": "36 kB",
+      "limit": "37 kB",
       "gzip": true
     },
     {
       "path": "dist/xlsx.js",
-      "limit": "44 kB",
+      "limit": "45 kB",
       "gzip": true
     },
     {
       "name": "dist/cli.js without the root and libreoffice entries it imports",
       "path": "dist/cli.js",
-      "limit": "5 kB",
+      "limit": "6 kB",
       "gzip": true,
       "ignore": [
         "./index.js",

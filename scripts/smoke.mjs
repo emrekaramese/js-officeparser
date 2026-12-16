@@ -242,6 +242,10 @@ async function runAll() {
   console.log(`smoke checks with Node ${process.version}`)
 
   check('node ESM import', smokeOk(exec(process.execPath, ['smoke.mjs', DECK, DOC, BOOK], project('esm'))))
+  check(
+    'node ESM import dist/js-officeparser.min.js',
+    smokeOk(exec(process.execPath, ['min.mjs', DECK], project('esm'))),
+  )
   check('node CJS require', smokeOk(exec(process.execPath, ['smoke.cjs', DECK, DOC, BOOK], project('cjs'))))
   check('jest CJS require', jestPassed())
   // js-officeparser/libreoffice runs the fake soffice, a Node script: Node only, and POSIX only.

@@ -257,3 +257,26 @@ it('the LibreOffice converter imports a few Node built-ins, its own modules and 
 it('exports EXTRACTOR_VERSION = 4', async () => {
   expect((await import('../../src/index.ts')).EXTRACTOR_VERSION).toBe(4)
 })
+
+it('ships one minified ES module for browsers, the docs and the security policy, within fixed size ceilings', () => {
+  expect(pkg.files).toEqual(expect.arrayContaining(['dist', 'docs', 'CHANGELOG.md', 'SECURITY.md']))
+  const limits = Object.fromEntries(
+    (pkg['size-limit'] as Array<{ path: string; limit: string; gzip: boolean }>).map((e) => [e.path, e]),
+  )
+  expect([limits['dist/index.js']?.limit, limits['dist/js-officeparser.min.js']?.limit]).toEqual(['130 kB', '130 kB'])
+  for (const path of ['dist/docx.js', 'dist/pptx.js', 'dist/xlsx.js', 'dist/cli.js', 'dist/libreoffice.js']) {
+    expect(limits[path]?.limit, path).toMatch(/^\d+ kB$/)
+    expect(Number.parseInt(limits[path]?.limit ?? '', 10), path).toBeLessThan(130)
+  }
+  for (const entry of Object.values(limits)) expect(entry.gzip).toBe(true)
+  const config = readFileSync('tsdown.config.ts', 'utf8')
+  expect(config).toContain("'js-officeparser.min': 'src/index.ts'")
+  expect(config).toContain('minify: true')
+})
+
+it('SECURITY.md says which versions get fixes, how to report, what to expect and what is in scope', () => {
+  const security = readFileSync('SECURITY.md', 'utf8')
+  for (const heading of ['Supported versions', 'Reporting a vulnerability', 'What to expect', 'Scope'])
+    expect(security).toContain(`\n## ${heading}\n`)
+  expect(security).toContain('/security/advisories/new')
+})

@@ -1,13 +1,42 @@
 # Security Policy
 
+## Supported versions
+
+Security fixes are released for the latest minor release of the 2.x line. Older releases get no fixes; update to the
+latest release.
+
 ## Reporting a vulnerability
 
-Please report security vulnerabilities privately through GitHub Security Advisories:
-open the repository's **Security** tab and choose **Report a vulnerability**
-(https://github.com/emrekaramese/js-officeparser/security/advisories/new).
+Report a vulnerability privately through GitHub Security Advisories: open the repository's **Security** tab and choose
+**Report a vulnerability** (https://github.com/emrekaramese/js-officeparser/security/advisories/new).
 
-Do not open a public issue for a suspected vulnerability. Public issues are visible to everyone
-before a fix is available.
+Do not open a public issue with the details of a suspected vulnerability: public issues are visible to everyone before
+a fix is available. If you cannot use GitHub's private reporting, open a public issue that says only that you have a
+security report, without any detail, and a private channel is arranged from there.
 
-Helpful details include the affected version, a minimal input file or a description of how to build one,
-the options passed to `extract` or `extractText`, and the observed behavior (crash, hang, excessive memory, wrong output).
+Helpful details: the affected version, a minimal input file or a description of how to build one, the options passed
+to `extract` or `extractText`, and what you observed (crash, hang, excessive memory, wrong output).
+
+## What to expect
+
+A first answer within 7 days. A confirmed report is fixed in a patch release, and the advisory is published with it;
+the reporter is credited unless they ask not to be.
+
+## Scope
+
+In scope, for a file given to `extract`, `extractText` or `detectFormat` under the default limits or lower ones:
+
+- a crash of the process or an exception that the documented results do not cover;
+- processing time or memory far beyond what the limits allow: decompression bombs, deeply nested or repeated
+  structures, work that grows faster than the input;
+- access to the network, the file system or global objects by the core entry points;
+- output that holds content from outside the file.
+
+Out of scope:
+
+- LibreOffice itself. `js-officeparser/libreoffice` starts LibreOffice as a child process; a vulnerability in
+  LibreOffice's own file import is LibreOffice's. [The LibreOffice converter](docs/libreoffice.md) describes how the
+  converter isolates it.
+- A converter or an `inflateRaw` function that the application passes.
+- Limits that the application turned off with `Infinity`.
+- Wrong or incomplete text from a well-formed file: that is a bug; open a normal issue.

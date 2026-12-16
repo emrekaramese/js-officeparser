@@ -7,6 +7,9 @@
 - `tableText` option: `'tab'`, `'pipe'` or `'csv'` sets how the cells of a table row are joined in `text`.
 - Command line: several files in one run, `--format=text|json|jsonl`, `--table-text`, `--limits=default|edge|none`,
   `--timeout=<ms>`, `--strict` (exit code 3 for a partial result) and `--`.
+- `dist/js-officeparser.min.js`: the root entry point as one minified ES module, for a script tag or a CDN URL.
+- The package ships `docs/` and `SECURITY.md`; `SECURITY.md` states the supported versions, what to expect after a
+  report and what is in scope.
 
 ### Changed
 

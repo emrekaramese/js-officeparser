@@ -47,4 +47,13 @@ export default defineConfig([
     fixedExtension: false,
     tsconfig: 'tsconfig.libreoffice.json',
   },
+  {
+    // One minified ES module of the root entry point, for a <script type="module"> or a CDN URL: no chunk beside it.
+    entry: { 'js-officeparser.min': 'src/index.ts' },
+    format: ['esm'],
+    platform: 'neutral',
+    target: 'es2022',
+    dts: false,
+    minify: true,
+  },
 ])
