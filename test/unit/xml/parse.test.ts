@@ -913,6 +913,9 @@ describe('streaming', () => {
     expect(events).toBe(await parse(split(bytes, 7)))
     expect(events).toMatch(/^\+p:sld \+p:t "x+𝄞x+&x+" -t \+p:t "x+\\n" -t -sld$/)
   })
+  it('keeps PARSE_SLICE small: a stored part of 64 KiB is parsed in several steps', () => {
+    expect(PARSE_SLICE).toBeLessThanOrEqual(8 * 1024)
+  })
   it('decodes UTF-16 parts', async () => {
     const utf16 = new Uint8Array(2 + doc.length * 2)
     utf16.set([0xff, 0xfe])
