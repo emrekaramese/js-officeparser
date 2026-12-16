@@ -281,16 +281,19 @@ function table(
  * decides (see scanCode), whatever the id: writers reuse the ids of the built-in table for formats of their own. An id
  * without a code is classified by the built-in table, or as a number when the table does not have it.
  *
- * XP-3: a code that makes a number and has a pattern (parsePattern) gives a new frozen format with that pattern while
- * `budget` has one left, and spends it; without a budget, or once it is spent, it gives the shared number. Every other
- * format returned is a shared frozen constant.
+ * XP-3: a code that makes a number and has a pattern (parsePattern) with a section that writes digits gives a new
+ * frozen format with that pattern while `budget` has one left, and spends it; without a budget, or once it is spent,
+ * it gives the shared number. Every other format returned is a shared frozen constant. A reader that drops a pattern
+ * (an id read again) gives it back to the budget, which so bounds the patterns held.
  */
 export function classifyNumFmt(id: number, code: string | undefined, budget?: PatternBudget): NumFmt {
   if (code === undefined) return BUILT_IN.get(id) ?? NUMBER
   const fmt = scanCode(code)
   if (fmt.kind !== 'number' || budget === undefined || budget.left <= 0) return fmt
   const pattern = parsePattern(code)
-  if (pattern === undefined) return fmt
+  // A pattern none of whose sections writes digits would never be used.
+  if (pattern === undefined || !(pattern.positive.digits || pattern.negative?.digits || pattern.zero?.digits))
+    return fmt
   budget.left--
   return Object.freeze({ kind: 'number', decimals: 0, pattern })
 }

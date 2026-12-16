@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { classifyNumFmt } from '../../../../src/formats/sheet/numfmt.ts'
+import { classifyNumFmt, MAX_PATTERNS } from '../../../../src/formats/sheet/numfmt.ts'
 import { GENERAL_STYLES, readStyles } from '../../../../src/formats/xlsb/styles.ts'
 import { concat } from '../../../helpers/common.ts'
 import { brt, pkgOf, rec, xlsbFiles } from '../../../helpers/xlsb.ts'
@@ -136,4 +136,23 @@ it('rejects an XF cut short with the record reader’s CORRUPT', async () => {
     message: 'A BIFF12 record field runs past the end of its record',
     part: 'st.bin',
   })
+})
+
+it('gives at most MAX_PATTERNS patterns to the custom formats of the part, as XLSX does (XP-3)', async () => {
+  const fmts = [
+    ...Array.from({ length: MAX_PATTERNS }, () => fmt(164, '0.00')),
+    fmt(166, ';;;'),
+    ...Array.from({ length: MAX_PATTERNS - 1 }, (_, i) => fmt(200 + i, `0" u${i}"`)),
+    fmt(165, '#,##0.00'),
+  ]
+  const ids = [164, 166, 200, 200 + MAX_PATTERNS - 2, 165]
+  const styles = await stylesOf(
+    rec(615, brt.u32(fmts.length)),
+    ...fmts,
+    rec(616),
+    rec(617, brt.u32(ids.length)),
+    ...ids.map(xf),
+    rec(618),
+  )
+  expect(ids.map((_, i) => styles.fmtOf(i).pattern !== undefined)).toEqual([true, false, true, true, false])
 })

@@ -56,7 +56,10 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
   const format = (type: number, data: RecordData): void => {
     if (type !== BRT.FMT || !fmts.open) return
     const id = data.u16(0)
-    if (!byId.has(id)) charge(HELD.numberFormat)
+    const before = byId.get(id)
+    if (before === undefined) charge(HELD.numberFormat)
+    // The pattern of the format this one replaces is dropped: it is given back.
+    else if (before.pattern !== undefined) patterns.left++
     // The code goes through lf as a cell's text does: a pattern writes its fixed text into the output.
     byId.set(id, classifyNumFmt(id, lf(data.wideString(2).text), patterns))
   }

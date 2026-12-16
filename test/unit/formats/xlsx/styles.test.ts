@@ -1,6 +1,6 @@
 import { DEFAULT_LIMITS } from '../../../../src/api/limits.ts'
 import { HeldBudget } from '../../../../src/core/budget.ts'
-import type { NumFmt } from '../../../../src/formats/sheet/numfmt.ts'
+import { MAX_PATTERNS, type NumFmt } from '../../../../src/formats/sheet/numfmt.ts'
 import { StylesReader } from '../../../../src/formats/xlsx/styles.ts'
 import { parseXml } from '../../../../src/xml/parse.ts'
 import { ctx, enc } from '../../../helpers/common.ts'
@@ -130,4 +130,20 @@ describe('fix round 1: namespaces', () => {
   ])('reads %s', async (_, xml) => {
     expect(await styles(xml)).toEqual([f('date'), f('percent', 2)])
   })
+})
+
+it('gives at most MAX_PATTERNS patterns to the custom formats of the part; a format read again gives its own back (XP-3)', async () => {
+  // 164 is read MAX_PATTERNS times, ';;;' cannot write a digit, then MAX_PATTERNS - 1 more formats, then 165.
+  const numFmts: Array<[number, string]> = [
+    ...Array.from({ length: MAX_PATTERNS }, (): [number, string] => [164, '0.00']),
+    [166, ';;;'],
+    ...Array.from({ length: MAX_PATTERNS - 1 }, (_, i): [number, string] => [200 + i, `0" u${i}"`]),
+    [165, '#,##0.00'],
+  ]
+  const xml =
+    `<styleSheet ${X}><numFmts>` +
+    numFmts.map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${code.replaceAll('"', '&quot;')}"/>`).join('') +
+    `</numFmts><cellXfs>${[164, 166, 200, 200 + MAX_PATTERNS - 2, 165].map((id) => `<xf numFmtId="${id}"/>`).join('')}` +
+    '</cellXfs></styleSheet>'
+  expect((await styles(xml)).map((fmt) => fmt.pattern !== undefined)).toEqual([true, false, true, true, false])
 })

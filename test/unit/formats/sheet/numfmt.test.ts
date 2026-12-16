@@ -454,6 +454,9 @@ describe('classifyNumFmt with a pattern budget (XP-3)', () => {
     expect(classifyNumFmt(164, '#,##0.00')).toEqual({ kind: 'number', decimals: 0 })
     for (const code of ['yyyy-mm-dd', '0.00%', '0.00E+00'])
       expect(classifyNumFmt(164, code, budget).pattern).toBeUndefined()
+    // Nor for a code whose sections cannot write a digit: its pattern would never be used.
+    for (const code of [';;;', '"x"', '[Red]', '"-";"-"'])
+      expect(classifyNumFmt(164, code, budget).pattern).toBeUndefined()
     expect(budget.left).toBe(MAX_PATTERNS - 1)
   })
   it('holds at most MAX_PATTERNS patterns for one styles part; a format past them shows the plain number', () => {

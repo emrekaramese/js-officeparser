@@ -90,7 +90,10 @@ export class StylesReader implements XmlHandler {
         const id = formatId(attrs.get('numFmtId'))
         const code = attrs.get('formatCode')
         if (id !== undefined && code !== undefined) {
-          if (!this.#byId.has(id)) this.#charge(HELD.numberFormat)
+          const before = this.#byId.get(id)
+          if (before === undefined) this.#charge(HELD.numberFormat)
+          // The pattern of the format this one replaces is dropped: it is given back.
+          else if (before.pattern !== undefined) this.#patterns.left++
           this.#byId.set(id, classifyNumFmt(id, code, this.#patterns))
         }
       }
