@@ -56,7 +56,8 @@ and column numbers. Word documents and PowerPoint decks are read with the same c
 | DOC, XLS, PPT, ODT, ODS, ODP, RTF  | through a converter that you pass; see [Converters](docs/convert.md) |
 | PDF                                | not read; [PDF files](docs/pdf.md) shows how to combine a PDF engine |
 
-"Natively" means by this package's own code, in every runtime it runs in, with nothing else installed.
+"Natively" means by this package's own code, with nothing else installed; a runtime without `DecompressionStream`
+needs a raw DEFLATE decoder passed as `inflateRaw`; see [Runtimes](docs/environments.md).
 [What is read from each file](docs/formats.md) lists what is extracted and what is left out.
 
 ## How it compares
@@ -92,8 +93,9 @@ reads legacy DOC, XLS or PPT files natively.
 
 `extract` resolves to one object; it rejects only for a wrong argument, an input that fails to read, or an abort.
 
-- `status`: `'ok'`, `'partial'` (a part could not be read or an output limit cut the output; `warnings` says which),
-  `'empty'` or `'error'` (with `error.code`).
+- `status`: `'ok'`, `'partial'` (a part could not be read, content was skipped or could not be decoded, an output
+  limit cut the output, or there is no text but content whose text is not extracted; `warnings` says which), `'empty'`
+  or `'error'` (with `error.code`).
 - `text`: the text of the blocks, joined with a blank line.
 - `blocks`: each with its `kind`, `text`, `path` (the headings, slide title or sheet name above it) and `source`; a
   table block also has `rows`.
@@ -111,9 +113,9 @@ is what `detectFormat(input)` resolves to: it names the kind of file without rea
 tell a template or a macro-enabled file from a plain one. On a failed result `format` is what was found, such as
 `'doc'`, `'pdf'` or `'unknown'`.
 
-`inputFormat`, the error codes, the warning codes and the formats `detectFormat` names can grow in a minor release;
-`format` and the `source` of a block can gain members in a major release. Write a `default` branch when you switch
-on any of them.
+`inputFormat`, the error codes, the warning codes, the formats `detectFormat` names and the `format` of a failed result
+can grow in a minor release; the `format` of a successful result and the `source` of a block can gain members in a
+major release. Write a `default` branch when you switch on any of them.
 
 [The result](docs/result.md) describes every field, [Tables in the text](docs/tables.md) the text of tables and
 numbers, and [Errors](docs/errors.md) the error codes.

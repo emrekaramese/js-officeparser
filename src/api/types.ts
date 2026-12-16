@@ -151,7 +151,8 @@ interface ResultBase {
   /**
    * On a successful result, the kind of blocks it holds ('docx', 'xlsx' or 'pptx'), which is not always the kind of
    * file: an XLSB file gives 'xlsx'. On a failed result, the format that was found ('doc', 'pdf', 'zip', 'unknown', …).
-   * `inputFormat` names the file itself.
+   * `inputFormat` names the file itself. The format of a successful result gains members only in a major release; that
+   * of a failed result can grow in a minor release, as DetectedFormat does.
    */
   format: DetectedFormat
   /**
@@ -173,7 +174,7 @@ export interface ExtractSuccess extends ResultBase {
    * empty: there is no text, and no warning says that content is missing.
    */
   status: 'ok' | 'partial' | 'empty'
-  /** The kind of blocks this result holds; see ResultBase.format. */
+  /** The kind of blocks this result holds; see ResultBase.format. Gains members only in a major release. */
   format: OfficeFormat
   /** The plain texts of the blocks joined with '\n\n'. */
   text: string
