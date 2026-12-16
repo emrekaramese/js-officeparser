@@ -289,7 +289,7 @@ class Run {
       return this.#fail(
         from,
         'UNSUPPORTED_FORMAT',
-        `This is a legacy or OpenDocument file (${upper(from)}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.`,
+        `This is a legacy or OpenDocument file (${upper(from)}), which this entry point does not read natively. Pass options.convert to convert it to ${upper(to)} first.`,
       )
     }
     if (converter !== undefined && this.#ctx.opts.convertFirst)

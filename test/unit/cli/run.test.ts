@@ -418,7 +418,7 @@ it('a document error prints one error line and nothing on stdout', async () => {
   expect(await runCli(['a.pdf'], x.io)).toBe(1)
   expect(x.out.stdout).toBe('')
   expect(x.out.stderr).toBe(
-    'error: UNSUPPORTED_FORMAT: PDF is not supported. js-officeparser reads DOCX, XLSX, PPTX and XLSB files.\n',
+    'error: UNSUPPORTED_FORMAT: PDF files are not read. Extract their text with a PDF engine; docs/pdf.md in this package shows how to combine one with js-officeparser.\n',
   )
 })
 it('--json prints the whole result and leaves stderr empty', async () => {
@@ -599,6 +599,18 @@ it('text mode and --help also wait for a backed-up stdout to drain', async () =>
   }
 })
 
+/**
+ * An XLSB whose string table is one BrtBeginSst record: the part ends inside its block, so the native reader finds it
+ * corrupt. The FAKE line is stored, so the fake soffice finds it.
+ */
+const broken = (command: string) =>
+  buildXlsb({
+    sst: ['a'],
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'isst', v: 0 }] }] }],
+    extra: { 'xl/sharedStrings.bin': rec(159), 'fake.txt': fakeLine(command) },
+    level: 0,
+  })
+
 describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
   const doc = () => fakeDoc(`ok ${b64(minimalDocx())}`)
   it('converts a legacy file with the LibreOffice it finds', async () => {
@@ -628,7 +640,9 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
   it('a failed conversion is a document error', async () => {
     const { out, io: x } = io({ 'a.doc': fakeDoc('exit 1') }, async () => FAKE_SOFFICE)
     expect(await runCli(['a.doc', '--libreoffice'], x)).toBe(1)
-    expect(out.stderr).toBe('error: CONVERSION_FAILED: The converter failed to convert the DOC file.\n')
+    expect(out.stderr).toMatch(
+      /^error: CONVERSION_FAILED: [^\n]* Cause: LibreOffice exited with code 1\. \(x{296}TAIL\)\n$/,
+    )
   })
   it('never looks for LibreOffice without the flag', async () => {
     const locate = vi.fn(async () => FAKE_SOFFICE)
@@ -706,7 +720,7 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
     expect(await runCli(['a.doc', '--libreoffice=/x\n\u001b[2Jsoffice'], x)).toBe(2)
     expect(out).toEqual({ stdout: '', stderr: 'error: LibreOffice was not found at /x  [2Jsoffice\n' })
   })
-  it('looks LibreOffice up after reading the file, and the last --libreoffice wins', async () => {
+  it('looks LibreOffice up only when a file needs the converter, and the last --libreoffice wins', async () => {
     const locate = vi.fn(async () => FAKE_SOFFICE)
     const missing = io({}, locate)
     expect(await runCli(['missing.doc', '--libreoffice'], missing.io)).toBe(2)
@@ -737,12 +751,45 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
       expect(getEventListeners(c.signal, 'abort')).toEqual([])
     }
   })
-  it('a file read natively needs LibreOffice found, but is not converted', async () => {
-    const { out, io: x } = io({ 'a.pptx': deck }, async () => FAKE_SOFFICE)
-    expect(await runCli(['a.pptx', '--libreoffice', '--json'], x)).toBe(0)
-    const result = JSON.parse(out.stdout)
-    expect(result).toMatchObject({ status: 'ok', format: 'pptx', text: 'Merhaba' })
-    expect(result.conversion).toBeUndefined()
+  it('a file read natively never looks for LibreOffice', async () => {
+    const locate = vi.fn(async () => undefined)
+    const { out, io: x } = io({ 'a.pptx': deck }, locate)
+    expect(await runCli(['a.pptx', '--libreoffice=/nope/soffice'], x)).toBe(0)
+    expect(out.stdout).toBe('Merhaba\n')
+    expect(locate).not.toHaveBeenCalled()
+  })
+  it('several files share one LibreOffice lookup', async () => {
+    const locate = vi.fn(async () => FAKE_SOFFICE)
+    const { out, io: x } = io({ 'a.doc': doc(), 'b.doc': doc() }, locate)
+    expect(await runCli(['a.doc', 'b.doc', '--libreoffice'], x)).toBe(0)
+    expect(locate).toHaveBeenCalledTimes(1)
+    expect(out.stdout).toBe('==> a.doc <==\nHello\n\n==> b.doc <==\nHello\n')
+  })
+  it('LibreOffice not found fails only the files that need it', async () => {
+    const { out, io: x } = io({ 'a.pptx': deck, 'b.doc': doc(), 'c.doc': doc() })
+    expect(await runCli(['a.pptx', 'b.doc', 'c.doc', '--libreoffice'], x)).toBe(2)
+    expect(out.stdout).toBe('==> a.pptx <==\nMerhaba\n')
+    expect(out.stderr).toBe(
+      'note: a.pptx: 1 hidden slide skipped; use --hidden\n' +
+        'error: b.doc: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n' +
+        'error: c.doc: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n',
+    )
+  })
+  it('a legacy file without --libreoffice is told how to be read', async () => {
+    const { out, io: x } = io({ 'a.doc': doc() })
+    expect(await runCli(['a.doc'], x)).toBe(1)
+    expect(out.stderr).toBe(
+      'error: UNSUPPORTED_FORMAT: DOC files have no native reader. Convert the file to DOCX first, or run the command again with --libreoffice (needs LibreOffice installed).\n',
+    )
+  })
+  it('a corrupt XLSB keeps its own error when LibreOffice is not found', async () => {
+    const x = io({ 'a.xlsb': broken('exit 1') }, async () => undefined)
+    expect(await runCli(['a.xlsb', '--libreoffice'], x.io)).toBe(1)
+    expect(x.out).toEqual({
+      stdout: '',
+      stderr:
+        'error: CORRUPT: The part ends inside a BIFF12 block\nwarning: CONVERSION_SKIPPED The converter returned no file.\n',
+    })
   })
 })
 
@@ -773,7 +820,7 @@ it('prints the text of an XLSB file and notes a hidden sheet', async () => {
 describe.skipIf(process.platform === 'win32')('--libreoffice with XLSB', () => {
   it('leaves XLSB to the native reader', async () => {
     const b = buildXlsb({ sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'st', v: 'a' }] }] }] })
-    const locate = vi.fn(async () => FAKE_SOFFICE) // without locate the CLI exits 2: LibreOffice not found
+    const locate = vi.fn(async () => FAKE_SOFFICE)
     const { out, io: x } = io({ 'a.xlsb': b }, locate)
     expect(await runCli(['a.xlsb', '--json', '--libreoffice'], x)).toBe(0)
     const json = JSON.parse(out.stdout)
@@ -781,15 +828,6 @@ describe.skipIf(process.platform === 'win32')('--libreoffice with XLSB', () => {
   })
   it('falls back to LibreOffice for an XLSB the native reader finds corrupt, and says so', async () => {
     const xlsx = buildXlsx({ sheets: [{ name: 'S', rows: [['kurtarıldı']] }] })
-    // The string table is one BrtBeginSst record: the part ends inside its block. The FAKE line is stored, so the fake
-    // soffice finds it.
-    const broken = (command: string) =>
-      buildXlsb({
-        sst: ['a'],
-        sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'isst', v: 0 }] }] }],
-        extra: { 'xl/sharedStrings.bin': rec(159), 'fake.txt': fakeLine(command) },
-        level: 0,
-      })
     const rescued = io({ 'a.xlsb': broken(`ok ${b64(xlsx)}`) }, async () => FAKE_SOFFICE)
     expect(await runCli(['a.xlsb', '--libreoffice'], rescued.io)).toBe(0)
     expect(rescued.out).toEqual({

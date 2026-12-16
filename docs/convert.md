@@ -39,7 +39,7 @@ if (result.conversion) console.log(`read as ${result.conversion.to}, converted f
   or modify it. With `convertFirst` the converter gets a copy.
 
 Without `convert`, these files give `UNSUPPORTED_FORMAT` with a message such as: "This is a legacy or OpenDocument file
-(PPT). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice."
+(PPT), which this entry point does not read natively. Pass options.convert to convert it to PPTX first."
 
 The official converter, `js-officeparser/libreoffice`, is described in [LibreOffice converter](libreoffice.md).
 

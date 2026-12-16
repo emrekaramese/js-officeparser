@@ -719,7 +719,7 @@ it.each([
 ] as const)('a %s without convert gets the a2 message at the root', async (f, input) => {
   expect(asFailure(await extract(input())).error).toEqual({
     code: 'UNSUPPORTED_FORMAT',
-    message: `${A2(f)}`,
+    message: A2(f, 'DOCX'),
   })
 })
 it.each([
@@ -782,18 +782,18 @@ describe('messages name no release (roadmap v2, principle 9)', () => {
   })
 })
 const ALL = { pptx: fakeReader, docx: fakeReader, xlsx: fakeReader }
-const A2 = (f: string) =>
-  `This is a legacy or OpenDocument file (${f}). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.`
+const A2 = (f: string, t: string) =>
+  `This is a legacy or OpenDocument file (${f}), which this entry point does not read natively. Pass options.convert to convert it to ${t} first.`
 it.each([
-  ['PPT', () => pptFile(false), 'js-officeparser'],
-  ['PPT', () => pptFile(false), 'js-officeparser/pptx'],
-  ['DOC', () => cfb({ WordDocument: fib(false) }), 'js-officeparser'],
-  ['DOC', () => cfb({ WordDocument: fib(false) }), 'js-officeparser/docx'],
-  ['XLS', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser'],
-  ['XLS', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser/xlsx'],
-] as const)('a2 (2.3.0): %s at %s without convert', async (f, input, entry) => {
+  ['PPT', 'PPTX', () => pptFile(false), 'js-officeparser'],
+  ['PPT', 'PPTX', () => pptFile(false), 'js-officeparser/pptx'],
+  ['DOC', 'DOCX', () => cfb({ WordDocument: fib(false) }), 'js-officeparser'],
+  ['DOC', 'DOCX', () => cfb({ WordDocument: fib(false) }), 'js-officeparser/docx'],
+  ['XLS', 'XLSX', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser'],
+  ['XLS', 'XLSX', () => cfb({ Workbook: xlsWb(false) }), 'js-officeparser/xlsx'],
+] as const)('a2 (2.3.0): %s at %s without convert', async (f, t, input, entry) => {
   const r = asFailure(await runExtract(input(), {}, ALL, entry))
-  expect(r.error).toMatchObject({ code: 'UNSUPPORTED_FORMAT', message: A2(f) })
+  expect(r.error).toMatchObject({ code: 'UNSUPPORTED_FORMAT', message: A2(f, t) })
 })
 
 describe('native XLSB at the root (a3)', () => {
@@ -823,13 +823,13 @@ describe('native XLSB at the root (a3)', () => {
       viaXlsx,
       XLS,
       undefined,
-      'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.',
+      'This is a legacy or OpenDocument file (XLS), which this entry point does not read natively. Pass options.convert to convert it to XLSX first.',
     ],
     [
       extract,
       XLS,
       undefined,
-      'This is a legacy or OpenDocument file (XLS). Pass options.convert to read it, for example with the LibreOffice converter from js-officeparser/libreoffice.',
+      'This is a legacy or OpenDocument file (XLS), which this entry point does not read natively. Pass options.convert to convert it to XLSX first.',
     ],
     [viaPptx, XLS, undefined, 'XLS files are converted to XLSX, which this entry point cannot read.'],
   ] as const)('message %#', async (fn, input, convert, message) => {

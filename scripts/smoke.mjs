@@ -339,6 +339,14 @@ async function checkBin() {
 
   const text = exec(bin, [DECK], dir)
   check('bin <deck>: text, exit 0', expect(text, { status: 0, stdout: 'Merhaba\n', stderr: '' }))
+  check(
+    'bin <deck> <deck>: two sections, exit 0',
+    expect(exec(bin, [DECK, DECK], dir), {
+      status: 0,
+      stdout: `==> ${DECK} <==\nMerhaba\n\n==> ${DECK} <==\nMerhaba\n`,
+      stderr: '',
+    }),
+  )
   const corrupt = exec(bin, [CORRUPT_DECK], dir)
   check(
     'bin <corrupt deck>: exit 1',
@@ -376,9 +384,18 @@ async function checkBin() {
     console.log('skipped: bin --libreoffice on win32')
     return
   }
+  // LibreOffice is looked up only for a file that needs the converter: a PPTX is read natively without it.
   check(
-    'bin <deck> --libreoffice=/nonexistent/soffice: one error line, exit 2',
+    'bin <deck> --libreoffice=/nonexistent/soffice: text, exit 0',
     expect(exec(bin, [DECK, '--libreoffice=/nonexistent/soffice'], dir), {
+      status: 0,
+      stdout: 'Merhaba\n',
+      stderr: '',
+    }),
+  )
+  check(
+    'bin <odp> --libreoffice=/nonexistent/soffice: one error line, exit 2',
+    expect(exec(bin, [ODP, '--libreoffice=/nonexistent/soffice'], dir), {
       status: 2,
       stdout: '',
       stderr: 'error: LibreOffice was not found at /nonexistent/soffice\n',

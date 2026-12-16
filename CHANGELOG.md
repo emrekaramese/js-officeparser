@@ -11,6 +11,11 @@
 ### Changed
 
 - Command line: a usage error prints its reason and a pointer to `--help` instead of the whole usage.
+- Command line: error messages say what to do at the command line (convert the file or use `--libreoffice`; where the
+  PDF recipe is; which files are read), a failed conversion shows its cause, and LibreOffice is looked up only when a
+  file needs it.
+- The `UNSUPPORTED_FORMAT` message for a file without a native reader says which format to convert it to and no longer
+  names a converter.
 
 ### Output changes
 

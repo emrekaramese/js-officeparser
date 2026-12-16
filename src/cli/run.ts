@@ -1,4 +1,5 @@
 import type {
+  Converter,
   ExtractOptions,
   ExtractResult,
   HiddenKind,
@@ -9,6 +10,7 @@ import type {
 } from '../api/types'
 import { DEFAULT_LIMITS, EDGE_LIMITS, extract } from '../index'
 import { libreOffice } from '../libreoffice'
+import { causeLine, failureMessage, oneLine } from './messages'
 
 // The js-officeparser command (spec §6, CLI). It reads each file itself and hands its bytes to the root extract; the
 // file name never decides the format. stdout carries only the text or the JSON results, so it can be piped; warnings,
@@ -126,6 +128,10 @@ type Command =
  * The files are read in the order given, one at a time; a file that cannot be read, fails or times out does not stop
  * the ones after it. With several files, text mode writes the text of each file that was read under a line
  * `==> name <==`, and each stderr line names its file.
+ *
+ * With --libreoffice, LibreOffice is looked up only when a file needs the converter, once for the run (see
+ * lazyLibreOffice). A file that needed it when it was not found and so has no reader (UNSUPPORTED_FORMAT) gives one
+ * error line saying so, and counts as a read error; any other result is written as usual.
  */
 export async function runCli(
   argv: string[],
@@ -162,7 +168,8 @@ export async function runCli(
   let partial = false
   /** The text sections written so far (several files in text mode): each after the first starts with a blank line. */
   let sections = 0
-  let located = false
+  const lookup = command.libreoffice === undefined ? undefined : lazyLibreOffice(io, command.libreoffice.path, timeout)
+  if (lookup !== undefined) command.options.convert = lookup.convert
   for (const file of files) {
     const name = file === '-' ? 'stdin' : oneLine(file)
     const label = several ? `${name}: ` : ''
@@ -176,21 +183,7 @@ export async function runCli(
       ioError = true
       continue
     }
-    if (command.libreoffice !== undefined && !located) {
-      const { path } = command.libreoffice
-      const soffice = await io.locateLibreOffice?.(path)
-      if (interrupted()) return EXIT_INTERRUPTED
-      if (soffice === undefined) {
-        io.stderr(
-          path === undefined
-            ? 'error: LibreOffice was not found; install it or give its path with --libreoffice=<path>\n'
-            : `error: LibreOffice was not found at ${oneLine(path)}\n`,
-        )
-        return EXIT_IO
-      }
-      command.options.convert = libreOffice({ path: soffice, mode: 'fallback' })
-      located = true
-    }
+    const missed = lookup?.missed ?? 0
     const timer = timeout === undefined ? undefined : (io.timeout?.(timeout) ?? AbortSignal.timeout(timeout))
     const stop = timer === undefined ? signal : signal === undefined ? timer : AbortSignal.any([signal, timer])
     let result: ExtractResult
@@ -207,16 +200,36 @@ export async function runCli(
       throw err
     }
     if (interrupted()) return EXIT_INTERRUPTED
-    let open: boolean
-    if (format === 'json') open = await printJson(result, io, signal)
-    else if (format === 'jsonl') open = await printJsonLine(file, result, io, signal)
-    else {
+    // The file needed LibreOffice, which was not found, and has no reader without it.
+    const notFound =
+      lookup !== undefined &&
+      lookup.missed > missed &&
+      result.status === 'error' &&
+      result.error.code === 'UNSUPPORTED_FORMAT'
+    const libreoffice = command.libreoffice !== undefined
+    let open = true
+    if (format === 'text') {
       const header = several ? `${sections > 0 ? '\n' : ''}==> ${name} <==\n` : ''
       if (result.status !== 'error') sections++
-      open = await printText(result, io, signal, label, header)
+      if (!notFound) open = await printText(result, io, signal, label, header, libreoffice)
+    } else {
+      open = format === 'json' ? await printJson(result, io, signal) : await printJsonLine(file, result, io, signal)
+      // The JSON has no cause (it is not enumerable): a failed conversion still names it on stderr.
+      if (!notFound && result.status === 'error' && result.error.code === 'CONVERSION_FAILED' && !interrupted()) {
+        if (causeLine(result) !== undefined)
+          io.stderr(`error: ${label}CONVERSION_FAILED: ${oneLine(failureMessage(result, libreoffice))}\n`)
+      }
     }
     if (interrupted()) return EXIT_INTERRUPTED
-    if (result.status === 'error') documentError = true
+    if (notFound) {
+      const path = command.libreoffice?.path
+      io.stderr(
+        path === undefined
+          ? `error: ${label}LibreOffice was not found; install it or give its path with --libreoffice=<path>\n`
+          : `error: ${label}LibreOffice was not found at ${oneLine(path)}\n`,
+      )
+      ioError = true
+    } else if (result.status === 'error') documentError = true
     else if (result.status === 'partial') partial = true
     // Nothing more can be written once stdout has failed.
     if (!open) break
@@ -224,6 +237,40 @@ export async function runCli(
   if (ioError) return EXIT_IO
   if (documentError) return EXIT_DOCUMENT_ERROR
   return command.strict && partial ? EXIT_PARTIAL : EXIT_OK
+}
+
+/** The converter of --libreoffice for a run, and how many of its calls gave null because LibreOffice was not found. */
+interface LazyLibreOffice {
+  readonly convert: Converter
+  readonly missed: number
+}
+
+/**
+ * The converter of --libreoffice, one for the whole run: LibreOffice is looked up (io.locateLibreOffice with `path`,
+ * undefined to look for one) when a file first needs it, once, and every file it converts goes to the one libreOffice
+ * converter made then (mode 'fallback'; with --timeout, timeoutMs that value). When it is not found, that call and every
+ * later one give null without looking again, and are counted in `missed`. A call for a file read natively (native:
+ * true) gives null at once and is not counted: such a file never looks LibreOffice up.
+ */
+function lazyLibreOffice(io: CliIo, path: string | undefined, timeoutMs: number | undefined): LazyLibreOffice {
+  let found: Promise<Converter | undefined> | undefined
+  const locate = async (): Promise<Converter | undefined> => {
+    const soffice = await io.locateLibreOffice?.(path)
+    if (soffice === undefined) return undefined
+    return libreOffice({ path: soffice, mode: 'fallback', ...(timeoutMs === undefined ? {} : { timeoutMs }) })
+  }
+  const lazy = {
+    missed: 0,
+    convert: async (file: Parameters<Converter>[0]): Promise<Uint8Array | null> => {
+      if (file.native === true) return null
+      found ??= locate()
+      const convert = await found
+      if (convert !== undefined) return convert(file)
+      lazy.missed++
+      return null
+    },
+  }
+  return lazy
 }
 
 /** The limits of --limits: DEFAULT_LIMITS, EDGE_LIMITS, or each key of DEFAULT_LIMITS Infinity. */
@@ -452,9 +499,9 @@ function indent(json: string, pad: string): string {
 
 /**
  * Text mode: `header` and the text on stdout; each warning, the hidden-content note or the error on its own stderr
- * line, after `label` (a failed result's warnings follow its error, and it writes nothing on stdout). The text is a
- * single write, so a failed stdout leaves nothing more to stop; the stderr lines still follow, unless `signal` is
- * aborted. False once stdout has failed or `signal` is aborted.
+ * line, after `label` (a failed result's warnings follow its error, worded for the command line by failureMessage, and
+ * it writes nothing on stdout). The text is a single write, so a failed stdout leaves nothing more to stop; the stderr
+ * lines still follow, unless `signal` is aborted. False once stdout has failed or `signal` is aborted.
  */
 async function printText(
   result: ExtractResult,
@@ -462,9 +509,10 @@ async function printText(
   signal: AbortSignal | undefined,
   label: string,
   header: string,
+  libreoffice: boolean,
 ): Promise<boolean> {
   if (result.status === 'error') {
-    io.stderr(`error: ${label}${result.error.code}: ${oneLine(result.error.message)}\n`)
+    io.stderr(`error: ${label}${result.error.code}: ${oneLine(failureMessage(result, libreoffice))}\n`)
     for (const warning of result.warnings) io.stderr(warningLine(warning, label))
     return true
   }
@@ -493,14 +541,6 @@ function hiddenNote(hidden: HiddenSummary, label: string): string | undefined {
     ([kind, noun]) => `${atLeast}${hidden[kind]} hidden ${noun}${hidden[kind] === 1 ? '' : 's'}`,
   )
   return `note: ${label}${counts.join(', ')} skipped; use --hidden\n`
-}
-
-/**
- * `s` on one line and inert in a terminal: each control character (line breaks, the escape that starts a terminal
- * control sequence) becomes a space. Part names and messages can quote the document, which is untrusted.
- */
-function oneLine(s: string): string {
-  return s.replace(/\p{Cc}/gu, ' ')
 }
 
 /** The message of a thrown value; never throws. */
