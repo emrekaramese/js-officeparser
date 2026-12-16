@@ -3,6 +3,7 @@ import { HELD } from '../../core/budget'
 import type { OpcPackage } from '../../opc/package'
 import { classifyNumFmt, GENERAL, type NumFmt, patternBudget } from '../sheet/numfmt'
 import { BRT, RecordBlock, type RecordData, readBinPart } from './records'
+import { lf } from './strings'
 
 /** The number formats of a workbook's cell styles. */
 export interface XlsbStyles {
@@ -56,7 +57,8 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
     if (type !== BRT.FMT || !fmts.open) return
     const id = data.u16(0)
     if (!byId.has(id)) charge(HELD.numberFormat)
-    byId.set(id, classifyNumFmt(id, data.wideString(2).text, patterns))
+    // The code goes through lf as a cell's text does: a pattern writes its fixed text into the output.
+    byId.set(id, classifyNumFmt(id, lf(data.wideString(2).text), patterns))
   }
   try {
     await readBinPart(

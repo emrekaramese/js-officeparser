@@ -815,3 +815,23 @@ it('writes numbers by their number format, as the XLSX reader does', async () =>
   expect([t(r).text, t(r).rows]).toEqual(['1,234.50 TL\t00501\t1,235', [[1234.5, 501, 1234.5]]])
   await expectParity(spec)
 })
+
+it('writes the same number text as XLSX for sections, quoted ";", brackets and characters XML does not allow', async () => {
+  const codes = [
+    '#,##0.00;(#,##0.00);"zero"',
+    '0" a;b"',
+    '[$€-407] #,##0.00',
+    '[Red]0.00;[Blue]-0.00',
+    '0"\u0001"',
+    '0"x\ry"',
+  ]
+  const values = [-1234.5, 5, 1234.5, -2, 5, 5]
+  const spec: XlsbSpec = {
+    numFmts: codes.map((code, i) => [164 + i, code] as const),
+    xfs: [0, ...codes.map((_, i) => 164 + i)],
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: values.map((v, i) => ({ c: i + 1, t: 'real', v, s: i + 1 })) }] }],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
+  expect(t(r).text.split('\t')).toEqual(['(1,234.50)', '5 a;b', '€ 1,234.50', '-2.00', '5�', '5x y'])
+  await expectParity(spec)
+})
