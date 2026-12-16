@@ -138,6 +138,26 @@ describe('CellText beyond the brief', () => {
     expect(c.take()).toBe(' b  ')
   })
 
+  it('says when take gave the held form of a text longer than maxChars + 1 once decoded; shorter decoded, it is whole', () => {
+    const c = new CellText(5)
+    c.append('a    b')
+    expect([c.take(), c.long]).toEqual(['a    b', false])
+    c.append('a ')
+    c.append('    b')
+    expect([c.take(), c.long]).toEqual(['a b', true])
+    // 16 code units as written, 4 decoded: whole, in pieces split anywhere.
+    for (const pieces of [['_x0041_  _x0042_'], ['_x00', '41_  _x', '0042_']]) {
+      for (const piece of pieces) c.append(piece)
+      expect([c.take(), c.long]).toEqual(['A  B', false])
+    }
+    // The text that reaches maxChars + 1 only once what it carries is written at take.
+    c.append('a    _xD83D_')
+    expect([c.take(), c.long]).toEqual(['a    \ufffd', false])
+    c.append('a     _xD83D_')
+    expect([c.take(), c.long]).toEqual(['a \ufffd', true])
+    expect([c.take(), c.long]).toEqual(['', false])
+  })
+
   it('stays empty after appending only empty strings', () => {
     const c = new CellText(5)
     c.append('')
@@ -239,9 +259,9 @@ describe('fix round 1: decoding in front of the TextBuffer, so it cuts only what
     const c = new CellText(6)
     c.append(`a${' '.repeat(5)}_x0`)
     expect(c.take()).toBe('a _x0')
-    c.append(`b${' '.repeat(5)}_xD83D_`)
+    c.append(`b${' '.repeat(6)}_xD83D_`)
     expect(c.take()).toBe('b \ufffd')
-    c.append(`a${' '.repeat(5)}_x000D_`)
+    c.append(`a${' '.repeat(6)}_x000D_`)
     expect(c.take()).toBe('a\n')
     c.append(`\nb${' '.repeat(6)}`)
     expect(c.take()).toBe('\nb ')

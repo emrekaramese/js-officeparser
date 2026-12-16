@@ -1,6 +1,6 @@
 import type { TableBlock } from '../../../src/api/types.ts'
 import { tt } from '../../helpers/common.ts'
-import { book, type XlsxSpec } from '../../helpers/xlsx.ts'
+import { book, buildXlsx, type CellInput, readBook, type XlsxSpec } from '../../helpers/xlsx.ts'
 
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const FORMULA_MESSAGE = 'Formulas without a cached result are left empty; formulas are not evaluated'
@@ -769,6 +769,78 @@ it('counts all that a raw value holds past its line (blanks, tabs, deleted chara
   // Within the limits nothing changes: every value is whole in rows.
   const whole = await book({ sheets })
   expect([whole.status, rowChars(whole)]).toEqual(['ok', 10 * 2 * 92])
+})
+
+it('a cell text longer than maxOutputChars + 1 stops the table at its row: it never enters rows with its blanks squeezed (decision 19)', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  // 'S\n\na b' is 6 characters and the value holds n - 1 more past its line: it fits while 6 + n - 1 <= 100. From
+  // n = 100 on the value is longer than maxOutputChars + 1; it was held with its blanks as one space and gave 'a b' in
+  // rows, status ok, where n = 96 to 99 gave a partial result.
+  const cells = (v: string) => [
+    { t: 'inlineStr', is: `<t xml:space="preserve">${v}</t>` },
+    { t: 'str', f: '1', v },
+  ]
+  for (const n of [95, 96, 97, 99, 100, 150, 10_000]) {
+    const v = `a${' '.repeat(n)}b`
+    for (const cell of cells(v)) {
+      const r = await book({ sheets: [{ name: 'S', rows: [[cell]] }] }, limit)
+      const values = r.blocks.flatMap((b) => (b.kind === 'table' ? b.rows.flat() : []))
+      expect([r.status, r.warnings.map((w) => [w.code, w.limit]), values], `${cell.t} ${n}`).toEqual(
+        n <= 95 ? ['ok', [], [v]] : ['partial', [['OUTPUT_TRUNCATED', 'maxOutputChars']], []],
+      )
+    }
+  }
+})
+
+it('a cell text too long for the output cuts at its row like any cell: rows before it stay, a hidden or blank one cuts nothing', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  const long = { t: 'str', f: '1', v: `a${' '.repeat(200)}b` }
+  const cut = async (rows: CellInput[][]) => {
+    const r = await book({ sheets: [{ name: 'S', rows }] }, limit)
+    const t = r.blocks.find((b): b is TableBlock => b.kind === 'table')
+    return [r.status, r.warnings.map((w) => [w.code, w.limit]), t?.rows]
+  }
+  const truncated = [['OUTPUT_TRUNCATED', 'maxOutputChars']]
+  // The rows before it stay; its own row goes whole, the cells before it included, and nothing after it is read.
+  expect(await cut([['x'], ['y', long], ['z']])).toEqual(['partial', truncated, [['x']]])
+  // Left out as hidden (column B), it is not in the output and cuts nothing; with include.hidden on it cuts.
+  const hidden = { cols: [{ min: 2, max: 2, hidden: '1' as const }] }
+  const r = await book({ sheets: [{ name: 'S', ...hidden, rows: [['x', long], ['z']] }] }, limit)
+  expect([r.status, r.warnings, r.hidden.columns]).toEqual(['ok', [], 1])
+  const shown = await book(
+    { sheets: [{ name: 'S', ...hidden, rows: [['x', long], ['z']] }] },
+    {
+      ...limit,
+      include: { hidden: true },
+    },
+  )
+  expect([shown.status, shown.warnings.map((w) => w.limit), shown.blocks]).toEqual(['partial', ['maxOutputChars'], []])
+  // Blanks only: no filled cell.
+  expect(await cut([['x', { t: 'str', f: '1', v: ' '.repeat(300) }], ['z']])).toEqual(['ok', [], [['x'], ['z']]])
+  // In error mode it fails as any other cut.
+  const error = await readBook(buildXlsx({ sheets: [{ name: 'S', rows: [['x'], [long]] }] }), {
+    ...limit,
+    onOutputLimit: 'error',
+  })
+  expect([error.status, error.status === 'error' && [error.error.code, error.error.limit]]).toEqual([
+    'error',
+    ['LIMIT_EXCEEDED', 'maxOutputChars'],
+  ])
+})
+
+it('a cell text longer than maxOutputChars + 1 as written but not once decoded is read whole (decision 19)', async () => {
+  // 'a  b' and a CRLF written as _x000D_ and a LF, ten times: 130 characters in the part, 50 decoded. The reader held
+  // what passed 101 written characters with its blanks squeezed, and rows got 'a b\na b…' with no warning.
+  const v = 'a  b\n'.repeat(10)
+  const written = 'a  b_x000D_\n'.repeat(10)
+  for (const cell of [
+    { t: 'str', f: '1', v: written },
+    { t: 'inlineStr', is: `<t xml:space="preserve">${written}</t>` },
+  ]) {
+    const r = await book({ sheets: [{ name: 'S', rows: [[cell]] }] }, { limits: { maxOutputChars: 100 } })
+    const t = r.blocks.find((b): b is TableBlock => b.kind === 'table')
+    expect([r.status, t?.rows], cell.t).toEqual(['ok', [[v]]])
+  }
 })
 
 it('writes a number as its number format shows it; rows keep the number (XP-3)', async () => {

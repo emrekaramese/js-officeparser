@@ -197,21 +197,34 @@ export function isLow(c: number): boolean {
 }
 
 /**
- * Joins the text of one cell as it is read, in pieces (its text events). The raw text is held as it is (StringJoiner)
- * up to `maxChars + 1` code units and decoded by `take`, so a text that fits the output keeps every character for
- * `rows` (XLSX-15). Past that, the whole text goes on, decoded as it comes (CellDecoder), into a TextBuffer of
- * `maxChars` (kind 'cell'), so what is held stays bounded and is cut only where no output can show it; `rows` then
- * gets that held form (runs of blanks as one space), as a text that long rarely fits an output.
+ * Joins the text of one cell as it is read, in pieces (its text events), holding no more of it than `maxChars + 1`
+ * code units as it is, so that a text that fits the output keeps every character for `rows` (XLSX-15):
+ *
+ * - The raw text is held as it is (StringJoiner) up to `maxChars + 1` code units, and decoded by `take`.
+ * - Past that, the text is decoded as it comes (CellDecoder), and the decoded text is held as it is up to `maxChars + 1`
+ *   code units: escapes such as `_x000D_` make a text shorter once decoded, and a text that fits the output once
+ *   decoded is whole too.
+ * - Past that too, no output can show the text (its value in `rows` alone is longer than maxOutputChars). The rest goes
+ *   on, decoded, into a TextBuffer of `maxChars` (kind 'cell'), which holds runs of blanks as one space and stops where
+ *   no output can show the text: what is held stays bounded. `take` then gives that held form and `long` is true. The
+ *   held form tells a number, a shared-string index, a Boolean or a date written with blanks around it, and whether the
+ *   cell is filled; a text value it gives is not the cell's text, and the reader does not put it in `rows` (see
+ *   SheetBuilder.tooLong, decision 19).
  */
 export class CellText {
   readonly #maxChars: number
   readonly #raw = new StringJoiner()
-  /** Where the text goes once it is longer than `maxChars + 1`, through #decoder. */
+  /** The text decoded as it comes, once it is longer than `maxChars + 1` as written (see the class). */
+  readonly #decoded = new StringJoiner()
+  /** Where the decoded text goes once it is longer than `maxChars + 1` too. */
   readonly #buffer: TextBuffer
   readonly #decoder = new CellDecoder(true)
-  /** Whether the text since the last `take` is in #buffer. */
-  #buffered = false
+  /** Where #decoder writes: #decoded, then #buffer (see #write). */
+  readonly #sink: TextSink = { append: (piece) => this.#write(piece) }
+  /** Where the text since the last `take` is: 'raw' (#raw), 'decoded' (#decoded) or 'long' (#buffer). */
+  #stage: 'raw' | 'decoded' | 'long' = 'raw'
   #empty = true
+  #long = false
 
   constructor(maxChars: number) {
     this.#maxChars = maxChars
@@ -223,29 +236,58 @@ export class CellText {
     return this.#empty
   }
 
+  /**
+   * Whether the text the last `take` gave is the held form of a text longer than `maxChars + 1` code units once
+   * decoded, not the text itself (see the class).
+   */
+  get long(): boolean {
+    return this.#long
+  }
+
   append(text: string): void {
     if (text === '') return
     this.#empty = false
-    if (this.#buffered) {
-      this.#decoder.write(text, this.#buffer)
+    if (this.#stage !== 'raw') {
+      this.#decoder.write(text, this.#sink)
       return
     }
     if (this.#raw.length + text.length <= this.#maxChars + 1) {
       this.#raw.append(text)
       return
     }
-    this.#buffered = true
-    this.#decoder.write(this.#raw.take(), this.#buffer)
-    this.#decoder.write(text, this.#buffer)
+    this.#stage = 'decoded'
+    this.#decoder.write(this.#raw.take(), this.#sink)
+    this.#decoder.write(text, this.#sink)
   }
 
-  /** Returns the text appended since the last `take`, decoded (see CellDecoder), and starts again empty. */
+  /**
+   * Returns the text appended since the last `take`, decoded (see CellDecoder), or its held form when it is longer than
+   * `maxChars + 1` code units decoded (see long), and starts again empty.
+   */
   take(): string {
     this.#empty = true
-    if (!this.#buffered) return decodeCellText(this.#raw.take())
-    this.#buffered = false
-    this.#decoder.end(this.#buffer)
-    return this.#buffer.take()
+    if (this.#stage === 'raw') {
+      this.#long = false
+      return decodeCellText(this.#raw.take())
+    }
+    // What the decoder carries can take the text past maxChars + 1.
+    this.#decoder.end(this.#sink)
+    this.#long = this.#stage === 'long'
+    this.#stage = 'raw'
+    return this.#long ? this.#buffer.take() : this.#decoded.take()
+  }
+
+  /** A piece of decoded text: held as it is while the decoded text is at most `maxChars + 1` long, then in #buffer. */
+  #write(piece: string): void {
+    if (this.#stage === 'decoded') {
+      if (this.#decoded.length + piece.length <= this.#maxChars + 1) {
+        this.#decoded.append(piece)
+        return
+      }
+      this.#stage = 'long'
+      this.#buffer.append(this.#decoded.take())
+    }
+    this.#buffer.append(piece)
   }
 }
 

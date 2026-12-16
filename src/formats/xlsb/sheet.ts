@@ -1,7 +1,6 @@
 import type { Cell } from '../../api/types'
 import type { ResultBuilder } from '../../core/result'
 import type { OpcPackage } from '../../opc/package'
-import { TextBuffer } from '../../text/normalize'
 import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
 import { errorText } from '../sheet/errors'
 import { numberCell } from '../sheet/numfmt'
@@ -77,8 +76,8 @@ export async function readSheet(
  *   warning of kind 'shared-string' as XLSX counts it (CEK-15, XLSB-7);
  * - string (6, 17) and a formula's string (8): the XLWideString, with lf (an empty one is no cell, as XLSX's `<v></v>`);
  *   rich string (62): the XLWideString of its RichStr after the flag byte, with lf: its runs and phonetic text are not
- *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than maxOutputChars + 1 is held
- *   as XLSX holds it (see #string);
+ *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than maxOutputChars + 1 (once
+ *   lf made it) goes to sb.tooLong, as XLSX gives one (see #string);
  * - Boolean (4, 15, 10): true when the byte is not 0, written `TRUE` and `FALSE`;
  * - error (3, 14, 11): its text (errorText), as value and as text form;
  * - blank (1, 12): no cell.
@@ -144,8 +143,8 @@ class SheetRecords {
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
-  /** Holds the text of a string cell longer than #maxChars + 1; made at the first one (see #string). */
-  #long: TextBuffer | undefined = undefined
+  /** The value just read is the text of a string cell that no output can show (see #string): it goes to sb.tooLong. */
+  #long = false
 
   constructor(part: string, sb: SheetBuilder, c: SheetContext, excludedHidden: boolean) {
     this.#part = part
@@ -194,8 +193,8 @@ class SheetRecords {
     if (this.#cut || row === 0 || col >= MAX_COLUMNS) return true
     const sb = this.#sb
     this.#noString = false
-    if (this.#resolve(type, data, short ? 4 : 8) && !sb.cells(row, col + 1, 1, this.#value, this.#display))
-      return this.#refused()
+    this.#long = false
+    if (this.#resolve(type, data, short ? 4 : 8) && !this.#give(row, col + 1)) return this.#refused()
     if ((richValue || this.#noString) && !sb.excludes(row, col + 1)) {
       if (richValue) this.#rowRichValues++
       if (this.#noString) this.#rowNoStrings++
@@ -223,6 +222,18 @@ class SheetRecords {
     // The row is dropped whole: so are its rich-value cells and its cells that name no shared string.
     this.#rowRichValues = this.#rowNoStrings = 0
     return true
+  }
+
+  /**
+   * Gives the cell just resolved to the sheet builder: to sb.tooLong when it is a string cell no output can show (see
+   * #string), whose text is not kept past the cell; to sb.cells otherwise. False when the builder refuses it.
+   */
+  #give(row: number, column: number): boolean {
+    if (!this.#long) return this.#sb.cells(row, column, 1, this.#value, this.#display)
+    const taken = this.#sb.tooLong(row, column, this.#display)
+    this.#value = null
+    this.#display = ''
+    return taken
   }
 
   /**
@@ -320,20 +331,18 @@ class SheetRecords {
   }
 
   /**
-   * Sets #value and #display to the text of a string cell whose XLWideString is `raw`, as Plan 3's CellText gives an
-   * XLSX cell's: lf of `raw` when `raw` is at most #maxChars + 1 code units long, so a text that fits the output keeps
-   * every character for `rows`; past that, lf of `raw` held in a TextBuffer of #maxChars (kind 'cell'), which keeps
-   * runs of blanks as one space and stops where no output can show the text, so the same workbook gives the same text
-   * in both formats.
+   * Sets #value and #display to the text of a string cell whose XLWideString is `raw`: lf of `raw`, every character
+   * kept for `rows`. When that is longer than #maxChars + 1 code units, no output can show it (its value in `rows` alone
+   * passes maxOutputChars): #long is set and the cell goes to sb.tooLong, which cuts the sheet at it (decision 19), as
+   * the XLSX reader does for a text longer than that once decoded (CellText). The lengths compared are those of the
+   * decoded texts, so the same workbook gives the same result in both formats.
    */
   #string(raw: string): boolean {
     // An empty string is no cell, as in XLSX (which never gives an empty raw value).
     if (raw === '') return false
-    const maxChars = this.#maxChars
-    if (raw.length <= maxChars + 1) return this.#text(lf(raw))
-    this.#long ??= new TextBuffer(maxChars, 'cell')
-    this.#long.append(lf(raw))
-    return this.#text(this.#long.take())
+    const text = lf(raw)
+    this.#long = text.length > this.#maxChars + 1
+    return this.#text(text)
   }
 
   /** Sets #value and #display to `text`. */

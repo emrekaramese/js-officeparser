@@ -157,7 +157,9 @@ export interface CellCtx {
  * - `d`: the ISO text of the trimmed text when it is an ISO date (isoDate), else the text as it is `[Plan kararı]`;
  * - `str` and `inlineStr`, and a type not known: the text as it is, untrimmed (XLSX-15).
  * A cell's style is `@s` (default 0, as in the schema); a style that is not an index, or that names no style, is
- * General.
+ * General. A value that is the cell's text (all of the above but a number, a shared string, a Boolean and an ISO date)
+ * of a text longer than maxOutputChars + 1 once decoded is not held: CellText gives its held form, and the cell goes to
+ * sb.tooLong, which cuts the sheet at it (decision 19). Its held form still tells whether the cell is filled.
  *
  * XLSX-16: a cell with an `x:f` (a shared or array formula without text included) and no cached value is left empty,
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
@@ -223,6 +225,8 @@ export class WorksheetReader implements XmlHandler {
   /** The value of the cell just read and its text form (see #resolve). */
   #value: Cell = null
   #display = ''
+  /** That value is the held form of a cell text no output can show (see #textOf): it goes to sb.tooLong. */
+  #long = false
   /**
    * The formulas without a cached result and the rich-value cells of the row being read, not left out by sb.excludes:
    * given when the row ends (see #endRow), dropped when the sheet is cut in it.
@@ -366,7 +370,7 @@ export class WorksheetReader implements XmlHandler {
     const sb = this.#sb
     const row = this.#row
     const column = this.#column
-    if (raw !== '' && this.#resolve(raw) && !sb.cells(row, column, 1, this.#value, this.#display)) {
+    if (raw !== '' && this.#resolve(raw) && !this.#give(row, column)) {
       if (this.#out.stopped) throw new StopReading()
       if (this.#excludedHidden) {
         this.#probeFound = true
@@ -405,14 +409,27 @@ export class WorksheetReader implements XmlHandler {
     this.#rowRichValues = 0
   }
 
+  /**
+   * Gives the cell just resolved to the sheet builder: to sb.tooLong when its value is the held form of a text no output
+   * can show (see the class), which is not kept past the cell; to sb.cells otherwise. False when the builder refuses it.
+   */
+  #give(row: number, column: number): boolean {
+    if (!this.#long) return this.#sb.cells(row, column, 1, this.#value, this.#display)
+    const taken = this.#sb.tooLong(row, column, this.#display)
+    this.#value = null
+    this.#display = ''
+    return taken
+  }
+
   /** Sets #value and #display from the open cell's text `raw` (not empty) by its type; false when it gives no cell. */
   #resolve(raw: string): boolean {
+    this.#long = false
     switch (this.#type) {
       case undefined:
       case 'n': {
         const trimmed = raw.trim()
         const n = trimmed.length <= MAX_PARSED_CHARS && XSD_DOUBLE.test(trimmed) ? Number(trimmed) : Number.NaN
-        if (!Number.isFinite(n)) return this.#textValue(raw)
+        if (!Number.isFinite(n)) return this.#textOf(raw)
         const cell = numberCell(n, this.#format(), this.#ctx.date1904)
         this.#value = cell.value
         this.#display = cell.display
@@ -435,11 +452,13 @@ export class WorksheetReader implements XmlHandler {
         return true
       }
       case 'e':
-        return this.#textValue(raw.trim())
-      case 'd':
-        return this.#textValue(isoDate(raw.trim()) ?? raw)
+        return this.#textOf(raw.trim())
+      case 'd': {
+        const date = isoDate(raw.trim())
+        return date === undefined ? this.#textOf(raw) : this.#textValue(date)
+      }
       default:
-        return this.#textValue(raw)
+        return this.#textOf(raw)
     }
   }
 
@@ -447,6 +466,12 @@ export class WorksheetReader implements XmlHandler {
   #textValue(text: string): true {
     this.#value = this.#display = text
     return true
+  }
+
+  /** #textValue of `text`, the cell's text: #long when that is the held form of a text no output can show (CellText). */
+  #textOf(text: string): true {
+    this.#long = this.#text.long
+    return this.#textValue(text)
   }
 
   /** The number format of the open cell's style: `@s` (default 0) when it names one, else General. */

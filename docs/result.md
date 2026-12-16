@@ -198,7 +198,9 @@ With `include: { hidden: true }`, the table also holds column C (`"columnNumbers
     stays a number in `rows` and is written as Excel shows it in `text` (`0.56` → `56%`). A string is the text of the
     cell. Text from the workbook's shared-string table has its whitespace normalized (a run of spaces or tabs is one
     space, and each line is trimmed); text written in the cell itself, such as an inline string or the text result of a
-    formula, is kept as the file has it. A line break inside a cell is "\n" in both.
+    formula, is kept as the file has it. A line break inside a cell is "\n" in both. A text of the cell itself longer
+    than `maxOutputChars` + 1 characters is never in `rows`: the table stops before its row, with an `OUTPUT_TRUNCATED`
+    warning (see [Limits and untrusted input](limits.md)).
 - **`stats`**: `blocks`, the number of blocks; `chars`, the length of `text`; in a PPTX file also `slides`, how many
   slides made it into the output, and in an XLSX file `sheets`, how many sheets did.
 - **`hidden`**: the hidden content in the file; see [Hidden content](#hidden-content).

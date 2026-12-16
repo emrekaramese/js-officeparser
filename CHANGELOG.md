@@ -30,6 +30,12 @@
   result, which `rows` keeps as written), as well as the line breaks that already counted. At a `maxOutputChars` of
   100, ten sheets with two such values of 92 characters each gave 1,380 characters in `rows`; such a table is now cut
   at a row (`OUTPUT_TRUNCATED` with `limit: 'maxOutputChars'`).
+- XLSX and XLSB: a cell's own text (an inline string or a formula result) longer than `maxOutputChars` + 1 characters
+  stops its table before the cell's row, with `OUTPUT_TRUNCATED` (`limit: 'maxOutputChars'`), as no output can hold
+  it. Such a text was put in `rows` with each run of blanks as one space and its deleted characters dropped, and the
+  result was `ok`: at a `maxOutputChars` of 100, `a`, 99 spaces and `b` gave a partial result, `a`, 100 spaces and `b`
+  gave `a b`. A text that is that long only as written, such as one with many `_x000D_` escapes, and fits once
+  decoded, is now kept whole in `rows`; it was held squeezed too.
 - A number in an XLSX or XLSB cell is written in `text` as its number format shows it: fixed decimals, the thousands
   separator, leading zeros, currency and other text around the digits, and the sections for negative numbers and zero.
   `rows` keep the number. The separators are always `,` and `.`.

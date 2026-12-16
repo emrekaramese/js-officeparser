@@ -376,42 +376,30 @@ it('turns characters XML does not allow into U+FFFD, in shared and inline string
   await expectParity(spec)
 })
 
-it('holds a string cell longer than maxOutputChars + 1 as the XLSX reader does: runs of blanks as one space', async () => {
-  const opts = { limits: { maxOutputChars: 50 } }
+it('a string cell longer than maxOutputChars + 1 stops the table at its row, as in XLSX: never in rows squeezed (decision 19)', async () => {
+  const opts = { limits: { maxOutputChars: 100 } }
   const one = (t: 'st' | 'fmlaString' | 'rstring', v: string): XlsbSpec => ({
     sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t, v }] }] }],
   })
-  const blanks = `a${' '.repeat(100)}b`
-  for (const type of ['st', 'fmlaString', 'rstring'] as const) {
-    const r = asSuccess(await readXlsbFile(buildXlsb(one(type, blanks)), opts))
-    expect([r.status, r.text, r.warnings, t(r).rows]).toEqual(['ok', 'S\n\na b', [], [['a b']]])
-    await expectParity(one(type, blanks), opts)
+  // 'S\n\na b' is 6 characters and the value holds n - 1 more past its line: it fits while n <= 95. From n = 100 on it
+  // was held with its blanks as one space and gave 'a b' in rows, status ok.
+  for (const n of [95, 96, 97, 99, 100, 150, 10_000]) {
+    const v = `a${' '.repeat(n)}b`
+    for (const type of ['st', 'fmlaString', 'rstring'] as const) {
+      const r = asSuccess(await readXlsbFile(buildXlsb(one(type, v)), opts))
+      const values = r.blocks.flatMap((b) => (b.kind === 'table' ? b.rows.flat() : []))
+      expect([r.status, r.warnings.map((w) => [w.code, w.limit]), values], `${type} ${n}`).toEqual(
+        n <= 95 ? ['ok', [], [v]] : ['partial', [['OUTPUT_TRUNCATED', 'maxOutputChars']], []],
+      )
+      await expectParity(one(type, v), opts)
+    }
   }
-  // 52 code units are held, 51 are kept as they are (and then too long for the output), the length counted before a
-  // CRLF becomes one LF, as XLSX counts the text before it is decoded; a run of tabs; a CRLF and a trailing CR, made LF
-  // before they are held; a text without blanks, which no output can show.
-  const longer = [
-    `a${' '.repeat(50)}b`,
-    `a${' '.repeat(49)}b`,
-    `a\r\n${' '.repeat(48)}b`,
-    `a${'\t'.repeat(100)}b`,
-    `a\r\n${' '.repeat(100)}b\r`,
-    'x'.repeat(102),
-  ]
-  const results = []
-  for (const v of longer) {
-    const r = asSuccess(await readXlsbFile(buildXlsb(one('st', v)), opts))
-    results.push([r.status, r.blocks.find((b) => b.kind === 'table')?.rows ?? []])
-    await expectParity(one('st', v), opts)
-  }
-  expect(results).toEqual([
-    ['ok', [['a b']]],
-    ['partial', []],
-    ['ok', [['a\nb']]],
-    ['ok', [['a b']]],
-    ['ok', [['a\nb\n']]],
-    ['partial', []],
-  ])
+  // The length that counts is the text's once each CRLF is one LF: 102 code units, 85 once decoded, read whole (as
+  // XLSX reads the same text). The 85 were held with their blanks squeezed: 'a b\na b…' in rows.
+  const crlf = 'a  b\r\n'.repeat(17)
+  const r = asSuccess(await readXlsbFile(buildXlsb(one('st', crlf)), opts))
+  expect([r.status, t(r).rows]).toEqual(['ok', [['a  b\n'.repeat(17)]]])
+  await expectParity(one('st', crlf), opts)
 })
 
 it('reads the base text of a rich string cell', async () => {

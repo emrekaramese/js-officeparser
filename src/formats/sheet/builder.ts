@@ -86,7 +86,8 @@ interface Preparation {
  *   fewer than maxRows;
  * - a cell or run that uses a column no held cell used (a row's first cell included) must keep the rows held before its
  *   row within maxCells with the columns used then (XLSX-20);
- * - the text of the row being read must not pass maxOutputChars.
+ * - the text of the row being read must not pass maxOutputChars;
+ * - a cell no output can show, whose text the reader did not hold (tooLong), is never held.
  * The first cell that breaks one of these cuts the sheet: that row is never output (a half row never is), and cells and
  * repeatRow return false from then on. So at most one row past what maxCells allows is held: the table end() builds is
  * never larger than maxCells + MAX_COLUMNS cells, and addTable usually sees the cut itself and reports it. When it does
@@ -228,6 +229,23 @@ export class SheetBuilder {
    *  include.hidden. With include.hidden off, a cell of the hidden row is left out, and of a run only its parts between
    *  hidden columns are held. */
   cells(row: number, column: number, count: number, value: Cell, display: string): boolean {
+    return this.#cells(row, column, count, value, display, false)
+  }
+
+  /** A filled cell no output can show: its text is longer than maxOutputChars + 1, so its value in `rows` alone passes
+   *  maxOutputChars, and the reader did not hold it (decision 19). `text` is what the reader held of it, read only to
+   *  tell whether the cell is filled (cellHasText).
+   *
+   *  The cell is taken as cells takes one (its order, the hidden rows and columns, an excluded hidden sheet), but where
+   *  cells would hold it the sheet is cut at maxOutputChars instead (see the class): the table stops before its row,
+   *  with OUTPUT_TRUNCATED, as at any other cut, and nothing of the cell enters `rows`. Returns false when cells would,
+   *  and when it cuts the sheet. */
+  tooLong(row: number, column: number, text: string): boolean {
+    return this.#cells(row, column, 1, text, text, true)
+  }
+
+  /** cells, or tooLong when `long`. */
+  #cells(row: number, column: number, count: number, value: Cell, display: string, long: boolean): boolean {
     if (this.#closed()) return false
     this.#fix()
     if (!Number.isInteger(row) || !Number.isInteger(column) || !Number.isInteger(count)) return true
@@ -253,6 +271,8 @@ export class SheetBuilder {
     const hidden = this.#seenHidden
     if (shown < n && !this.#sheet.hidden) this.#countColumns(column, end)
     if (this.#exclude && (hidden || shown === 0)) return true
+    // A cell no output can show is never held: where it would be, the sheet is cut (its one column is shown here).
+    if (long) return this.#hold(row, column, 1, null, '', hidden, true)
     const v = typeof value === 'string' ? detach(value) : value
     const text = typeof v === 'string' && display === value ? v : detach(display)
     if (!this.#exclude || shown === n) return this.#hold(row, column, n, v, text, hidden)
@@ -688,8 +708,10 @@ export class SheetBuilder {
   /**
    * Holds `n` cells from (row, column), `value` and `display` detached, unless they break the bound on what is held
    * (see the class): then the sheet is cut and false is returned. `hidden`: the row is hidden (include.hidden on).
+   * `long`: the cell is one no output can show (tooLong), which is never held: the sheet is cut at maxOutputChars where
+   * it would be, unless a bound checked before that cuts it first.
    */
-  #hold(row: number, column: number, n: number, value: Cell, display: string, hidden: boolean): boolean {
+  #hold(row: number, column: number, n: number, value: Cell, display: string, hidden: boolean, long = false): boolean {
     const store = this.#store
     const fresh = store.rows === 0 || row > store.rowNumber(store.rows - 1)
     if (fresh) {
@@ -703,7 +725,7 @@ export class SheetBuilder {
       return this.#cutAt('maxCells', !fresh)
     const chars = display.length * n
     const rowChars = (fresh ? 0 : this.#rowChars) + chars
-    if (rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
+    if (long || rowChars > this.#maxChars) return this.#cutAt('maxOutputChars', !fresh)
 
     this.#runs++
     // A row that shares the runs of the row it repeats gets its own copy of them first (see RunStore.addRun).

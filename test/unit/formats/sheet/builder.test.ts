@@ -517,6 +517,51 @@ it('holds raw text up to maxOutputChars; a row over it alone is dropped whole', 
   ])
 })
 
+it('tooLong cuts the sheet at maxOutputChars where cells would hold the cell; nothing of it is held (decision 19)', () => {
+  const { out, sb } = setup({ limits: { maxOutputChars: 100 } })
+  expect([put(sb, 1, 1, 'a'), put(sb, 2, 1, 'b'), sb.tooLong(2, 2, 'x y'), put(sb, 3, 1, 'c')]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ])
+  expect(() => sb.end()).toThrow(StopReading)
+  const r = out.finish({})
+  expect([tableOf(r)?.rows, r.status, r.warnings.map((w) => [w.code, w.limit])]).toEqual([
+    [['a']],
+    'partial',
+    [['OUTPUT_TRUNCATED', 'maxOutputChars']],
+  ])
+  // The first cell of its row, and the first of the sheet: no row is held, so the heading goes too.
+  const first = setup({ limits: { maxOutputChars: 100 } })
+  expect([first.sb.tooLong(1, 1, 'x'), put(first.sb, 2, 1, 'b')]).toEqual([false, false])
+  expect(() => first.sb.end()).toThrow(StopReading)
+  expect([first.out.finish({}).blocks, first.out.stopped]).toEqual([[], true])
+})
+
+it('tooLong takes a cell as cells does: a blank one, one left out as hidden, out of order or in an excluded hidden sheet', () => {
+  const { out, sb } = setup({ limits: { maxOutputChars: 100 } })
+  sb.hideColumns(3, 3)
+  expect([put(sb, 1, 1, 'a'), sb.tooLong(1, 2, ' \n\u200b '), sb.tooLong(1, 3, 'x'), put(sb, 2, 1, 'b')]).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ])
+  expect(sb.tooLong(1, 5, 'x')).toBe(true)
+  sb.end()
+  const r = out.finish({})
+  expect([tableOf(r)?.rows, r.hidden.columns, r.warnings.map((w) => [w.code, w.kind, w.count])]).toEqual([
+    [['a'], ['b']],
+    1,
+    [['CONTENT_SKIPPED', 'cell-order', 1]],
+  ])
+  const hidden = setup({}, { name: 'H', number: 1, hidden: true })
+  expect(hidden.sb.tooLong(1, 1, 'x')).toBe(false)
+  hidden.sb.end()
+  expect([hidden.out.finish({}).hidden.sheets, hidden.out.stopped]).toEqual([1, false])
+})
+
 it('a heading left without its table is rolled back (XLSX-37)', () => {
   // 8 characters are held (under maxOutputChars), but after the heading and its separator only 3 fit.
   const { out, sb } = setup({ limits: { maxOutputChars: 10 } })
