@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "Satış\n\nÜrün | Adet | Oran | Tarih | Onay\nKalem | 3 | 19% | 2024-01-15 | TRUE\nboşluklu | 300\nBirleşik\n\nNot kutusu",
+  "text": "Satış\n\nÜrün\tAdet\tOran\tTarih\tOnay\nKalem\t3\t19%\t2024-01-15\tTRUE\nboşluklu\t300\nBirleşik\n\nNot kutusu",
   "blocks": [
     {
       "kind": "heading",
@@ -17,7 +17,7 @@
     },
     {
       "kind": "table",
-      "text": "Ürün | Adet | Oran | Tarih | Onay\nKalem | 3 | 19% | 2024-01-15 | TRUE\nboşluklu | 300\nBirleşik",
+      "text": "Ürün\tAdet\tOran\tTarih\tOnay\nKalem\t3\t19%\t2024-01-15\tTRUE\nboşluklu\t300\nBirleşik",
       "path": [
         "Satış"
       ],

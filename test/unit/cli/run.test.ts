@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { packageVersion } from '../../../src/cli/package-version.ts'
 import { type CliIo, runCli } from '../../../src/cli/run.ts'
 import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
-import { enc, minimalDocx } from '../../helpers/common.ts'
+import { enc, minimalDocx, tt } from '../../helpers/common.ts'
 import { buildDocx, w } from '../../helpers/docx.ts'
 import {
   alive,
@@ -169,7 +169,7 @@ const book = buildXlsx({
 it('prints the text of an XLSX file, its warnings and its hidden-content note', async () => {
   const { out, io: x } = io({ 'b.xlsx': book })
   expect(await runCli(['b.xlsx'], x)).toBe(0)
-  expect(out.stdout).toBe('S\n\na | 1\n')
+  expect(out.stdout).toBe(tt('S\n\na | 1\n'))
   expect(out.stderr).toBe(
     'warning: FORMULA_RESULT_MISSING xl/worksheets/sheet1.xml Formulas without a cached result are left empty; formulas are not evaluated\n' +
       'note: 1 hidden sheet, 1 hidden row skipped; use --hidden\n',
@@ -178,7 +178,7 @@ it('prints the text of an XLSX file, its warnings and its hidden-content note', 
 it('--hidden adds the hidden sheet and row of an XLSX file', async () => {
   const { out, io: x } = io({ 'b.xlsx': book })
   expect(await runCli(['b.xlsx', '--hidden'], x)).toBe(0)
-  expect(out.stdout).toBe('S\n\na | 1\ng\n\nH\n\nh\n')
+  expect(out.stdout).toBe(tt('S\n\na | 1\ng\n\nH\n\nh\n'))
 })
 it('the usage names the three formats it reads', async () => {
   expect(await usage()).toContain(
@@ -626,7 +626,7 @@ it('prints the text of an XLSB file and notes a hidden sheet', async () => {
   })
   const { out, io: x } = io({ 'a.xlsb': b })
   expect(await runCli(['a.xlsb'], x)).toBe(0)
-  expect(out.stdout).toBe('Sayfa1\n\nMerhaba | 42\n')
+  expect(out.stdout).toBe(tt('Sayfa1\n\nMerhaba | 42\n'))
   expect(out.stderr).toContain('note: 1 hidden sheet skipped; use --hidden\n')
 })
 

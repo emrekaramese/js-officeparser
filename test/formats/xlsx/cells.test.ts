@@ -1,4 +1,5 @@
 import type { TableBlock } from '../../../src/api/types.ts'
+import { tt } from '../../helpers/common.ts'
 import { book, type XlsxSpec } from '../../helpers/xlsx.ts'
 
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -53,7 +54,7 @@ it('reads every cell type (XLSX-03, -22, -29)', async () => {
       ],
     ],
     11,
-    'TRUE | FALSE | #N/A | boşluklu | satır içi | 2024-01-15 | 2024-01-15T13:45:30 | dün | 1500 | INF | tuhaf',
+    tt('TRUE | FALSE | #N/A | boşluklu | satır içi | 2024-01-15 | 2024-01-15T13:45:30 | dün | 1500 | INF | tuhaf'),
   ])
 })
 
@@ -105,7 +106,9 @@ it('writes dates, times, percents and other formats by the cell style (XLSX-04�
         45306,
       ],
     ],
-    '2024-01-15 | 2024-01-15T12:00:00 | 18:00:00 | 2024-01-15 | 1.5 | 12.3% | 19% | 1234.5 | 2024-01-15 | 45306 | 45306',
+    tt(
+      '2024-01-15 | 2024-01-15T12:00:00 | 18:00:00 | 2024-01-15 | 1.5 | 12.3% | 19% | 1234.5 | 2024-01-15 | 45306 | 45306',
+    ),
   ])
 })
 
@@ -137,7 +140,7 @@ it('a custom format under an id of the built-in range is read by its code (Sheet
   })
   expect([t?.rows, t?.text]).toEqual([
     [['2017-03-09', 45.0005, 45000, 1234.5, '2017-03-09']],
-    '2017-03-09 | 45.0005 | 45000 | 1234.5 | 2017-03-09',
+    tt('2017-03-09 | 45.0005 | 45000 | 1234.5 | 2017-03-09'),
   ])
 })
 
@@ -183,7 +186,7 @@ it('shared strings are normalized; inline strings keep their spaces, CDATA and l
   })
   expect([t?.rows, t?.text]).toEqual([
     [['paylaşılan', 'a\nb', '<b>kalın</b>', 'x\ny', 'a b', 'A ']],
-    'paylaşılan | a b | <b>kalın</b> | x y | a b | A',
+    tt('paylaşılan | a b | <b>kalın</b> | x y | a b | A'),
   ])
 })
 
@@ -210,7 +213,7 @@ it('leaves formulas without a cached result empty with one warning per sheet (XL
       [null, 2, 3, 4],
       ['#DIV/0!', null, null, null],
     ],
-    ' | 2 | 3 | 4\n#DIV/0!',
+    tt(' | 2 | 3 | 4\n#DIV/0!'),
   ])
   expect([r.status, r.warnings]).toEqual([
     'ok',
@@ -236,7 +239,7 @@ it('a shared formula gives the cached values of its master and its followers, wi
       [2, 4],
     ],
     [1, 2],
-    '1 | 2\n2 | 4',
+    tt('1 | 2\n2 | 4'),
     [],
   ])
 })
@@ -322,7 +325,7 @@ it('keeps emoji ZWJ sequences, ZWNJ, right-to-left and CJK text exactly (Review 
   })
   expect([t?.rows, t?.text]).toEqual([
     [[family, persian, 'مرحبا بالعالم', '東京都']],
-    `${family} | ${persian} | مرحبا بالعالم | 東京都`,
+    tt(`${family} | ${persian} | مرحبا بالعالم | 東京都`),
   ])
 })
 
@@ -463,7 +466,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     expect([t?.rows, t?.columnNumbers, t?.text]).toEqual([
       [[true, true, false, '1', '#REF!', ' a ', ' dün ']],
       [1, 2, 5, 6, 7, 8, 9],
-      'TRUE | TRUE | FALSE | 1 | #REF! | a | dün',
+      tt('TRUE | TRUE | FALSE | 1 | #REF! | a | dün'),
     ])
   })
 
@@ -561,7 +564,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     // Row 4's first filled cell finds the three rows held too many for maxCells: it cuts the sheet.
     const rows = [['a', 'b'], ['c', 'd'], ['e', 'f'], [{ vm: 1, v: 'g' }], [{ f: 'X' }, { vm: 1, v: '1' }]]
     const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 4 } })
-    expect([r.text, r.warnings.map((w) => w.code)]).toEqual(['S\n\na | b\nc | d', ['OUTPUT_TRUNCATED']])
+    expect([r.text, r.warnings.map((w) => w.code)]).toEqual([tt('S\n\na | b\nc | d'), ['OUTPUT_TRUNCATED']])
   })
 
   it('a row cut in its middle gives no warning for its cells read before the cut', async () => {
@@ -575,7 +578,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 6 } })
     expect([r.status, r.text, r.warnings.map((w) => w.code)]).toEqual([
       'partial',
-      'S\n\na | b\nc | d',
+      tt('S\n\na | b\nc | d'),
       ['OUTPUT_TRUNCATED'],
     ])
   })
@@ -587,7 +590,7 @@ describe('cell values and warnings: the rules the brief leaves open', () => {
     const r = await book({ sheets: [{ name: 'S', rows }] }, { limits: { maxCells: 4 } })
     expect([r.status, r.text, r.warnings.map((w) => [w.code, w.count ?? w.limit])]).toEqual([
       'partial',
-      'S\n\na | b\nc | d',
+      tt('S\n\na | b\nc | d'),
       [
         ['FORMULA_RESULT_MISSING', 1],
         ['OUTPUT_TRUNCATED', 'maxCells'],

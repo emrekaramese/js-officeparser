@@ -1,7 +1,7 @@
 // Smoke test of the packed package in a CommonJS project tested with Jest (the NestJS stack, spec §10). Jest runs the
 // test in its own vm context, so this also checks that the package works across realms. scripts/smoke.mjs runs it
 // with SMOKE_DECK set to the one-slide "Merhaba" deck, SMOKE_DOC to the one-paragraph "Merhaba" document and
-// SMOKE_BOOK to the one-sheet "Merhaba | 42" workbook.
+// SMOKE_BOOK to the one-sheet "Merhaba\t42" workbook.
 const { readFileSync } = require('node:fs')
 const { detectFormat, EXTRACTOR_VERSION, extract } = require('js-officeparser')
 const { extract: extractDocx } = require('js-officeparser/docx')
@@ -17,7 +17,7 @@ function file(name) {
 const deck = () => file('SMOKE_DECK')
 const doc = () => file('SMOKE_DOC')
 const book = () => file('SMOKE_BOOK')
-const sheet = { status: 'ok', text: 'Sayfa1\n\nMerhaba | 42' }
+const sheet = { status: 'ok', text: 'Sayfa1\n\nMerhaba\t42' }
 
 test('require("js-officeparser") reads the deck', async () => {
   const bytes = deck()

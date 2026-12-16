@@ -52,7 +52,7 @@ it('adds the sheet-name heading and one table of the filled rows and columns (XL
     heading(),
     {
       kind: 'table',
-      text: 'Ürün |  | Fiyat\n | 42 | 19%',
+      text: tt('Ürün |  | Fiyat\n | 42 | 19%'),
       path: ['Satış'],
       source: src(SALES, 'table', [2, 5, 2, 4]),
       rows: [
@@ -63,7 +63,7 @@ it('adds the sheet-name heading and one table of the filled rows and columns (XL
       columnNumbers: [2, 3, 4],
     },
   ])
-  expect([r.status, r.stats.sheets, r.text]).toEqual(['ok', 1, 'Satış\n\nÜrün |  | Fiyat\n | 42 | 19%'])
+  expect([r.status, r.stats.sheets, r.text]).toEqual(['ok', 1, tt('Satış\n\nÜrün |  | Fiyat\n | 42 | 19%')])
 })
 
 it('a sheet without a filled cell adds nothing and is not counted (XLSX-10)', () => {
@@ -81,7 +81,7 @@ it('keeps string cells as given in rows; the text uses the display form (XLSX-15
   sb.cells(1, 3, 1, true, 'TRUE')
   sb.end()
   const t = tableOf(out.finish({}))
-  expect([t?.rows, t?.text]).toEqual([[['  a  b ', 'x\ny', true]], 'a b | x y | TRUE'])
+  expect([t?.rows, t?.text]).toEqual([[['  a  b ', 'x\ny', true]], tt('a b | x y | TRUE')])
 })
 
 it('the heading and path use the normalized name, source.sheet the name as written; a blank name adds no heading', () => {
@@ -962,7 +962,7 @@ describe('merge: rules the tests above leave open', () => {
         ['y', 'y', null, null],
       ],
       [1, 2, 3, 5],
-      'x | x | x | x\ny | y',
+      tt('x | x | x | x\ny | y'),
     ])
   })
 
@@ -1467,7 +1467,7 @@ describe('hidden content and drawing text: rules the tests above leave open', ()
       ],
       [1, 2],
       [1, 3, 6, 7],
-      'Satış\n\nr | r | r | r\n | s',
+      tt('Satış\n\nr | r | r | r\n | s'),
     ])
     expect([i?.rowNumbers, i?.columnNumbers, i?.hiddenRows, i?.hiddenColumns, i?.rows[2]]).toEqual([
       [1, 2, 3, 4],
@@ -1747,7 +1747,7 @@ it('the text of repeated rows stays whole when a merge changes one of them in th
     sb.merge(3, 1, 3, 2)
     if (prepared) await sb.prepare(async () => {})
     sb.end()
-    expect(tableOf(out.finish({}))?.text).toBe('a | b\na | b\na\na | b\na | b')
+    expect(tableOf(out.finish({}))?.text).toBe(tt('a | b\na | b\na\na | b\na | b'))
   }
 })
 

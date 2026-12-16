@@ -8,7 +8,7 @@ import { EDGE_LIMITS } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
-import { asFailure, asSuccess, ctx, minimalXlsx } from '../../helpers/common.ts'
+import { asFailure, asSuccess, ctx, minimalXlsx, tt } from '../../helpers/common.ts'
 import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import { CORE } from '../../helpers/pptx.ts'
 import { pkgOf } from '../../helpers/xlsb.ts'
@@ -53,7 +53,7 @@ it('reads each worksheet as its name heading and one table (XLSX-01, -09, -17)',
     { kind: 'heading', level: 1, text: 'Satış', path: [], source: src('Satış', 1, 'sheet-name') },
     {
       kind: 'table',
-      text: 'Ürün | Adet\nKalem | 3',
+      text: tt('Ürün | Adet\nKalem | 3'),
       path: ['Satış'],
       source: src('Satış', 1, 'table', [1, 2, 1, 2]),
       rows: [
@@ -176,7 +176,7 @@ it('reads workbook.xml as Excel 365 writes it: absPath, revision data and define
     '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">S!$A$1:$B$2</definedName></definedNames>' +
     '<calcPr calcId="191029"/></workbook>'
   const r = await book({ sheets: [{ name: 'S', rows: [['a', 1]] }], extra: { 'xl/workbook.xml': workbook } })
-  expect([r.text, r.warnings]).toEqual(['S\n\na | 1', []])
+  expect([r.text, r.warnings]).toEqual([tt('S\n\na | 1'), []])
 })
 
 describe('part policy (XLSX-35)', () => {
@@ -357,7 +357,7 @@ describe('the sheet list: held while it is short, else parsed again and read as 
       'xl/worksheets/sheet1.xml',
       'xl/worksheets/sheet2.xml',
     ])
-    expect([again.parts, again.text, again.warnings]).toEqual([held.parts, 'A\n\na\n\nB\n\nb | 2', []])
+    expect([again.parts, again.text, again.warnings]).toEqual([held.parts, tt('A\n\na\n\nB\n\nb | 2'), []])
   })
 
   it('reads no sheet once the output has stopped, and stops parsing the list', async () => {
@@ -768,7 +768,7 @@ describe('sheets the loop reads, skips or only counts', () => {
     )
     expect([r.status, r.text, tableOf(r)?.source]).toEqual([
       'partial',
-      'A\n\na | b\nc | d',
+      tt('A\n\na | b\nc | d'),
       {
         format: 'xlsx',
         sheet: 'A',

@@ -1,5 +1,5 @@
 import type { ExtractOptions } from '../../../src/api/types.ts'
-import { asSuccess } from '../../helpers/common.ts'
+import { asSuccess, tt } from '../../helpers/common.ts'
 import { type DocxSpec, w } from '../../helpers/docx.ts'
 import { readDocument } from '../../helpers/read.ts'
 
@@ -17,7 +17,7 @@ it('reads a table into one block: text and rows (spec §7.1)', async () => {
   expect(r.blocks).toEqual([
     {
       kind: 'table',
-      text: 'Ad | Soyad\nAyşe | Yılmaz',
+      text: tt('Ad | Soyad\nAyşe | Yılmaz'),
       rows: [
         ['Ad', 'Soyad'],
         ['Ayşe', 'Yılmaz'],
@@ -450,7 +450,7 @@ it('keeps the empty paragraphs at the start of a cell as line breaks in rows, so
       ['\nGross Income\nTax', '€\n32,000\n6,400'],
       ['a\n\nc', ''],
     ],
-    'Gross Income Tax | € 32,000 6,400\na c',
+    tt('Gross Income Tax | € 32,000 6,400\na c'),
   ])
 })
 

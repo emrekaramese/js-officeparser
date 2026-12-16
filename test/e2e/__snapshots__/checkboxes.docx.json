@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "This is a small test for checkboxes\n\nunchecked: ☐\n\nOr checked: ☒\n\nTest a checkbox within a textbox: ☐ -> ☒\n\nIn Table:\n\n☐ | ☒\n\nIn Sequence:\n\n☒☐☒",
+  "text": "This is a small test for checkboxes\n\nunchecked: ☐\n\nOr checked: ☒\n\nTest a checkbox within a textbox: ☐ -> ☒\n\nIn Table:\n\n☐\t☒\n\nIn Sequence:\n\n☒☐☒",
   "blocks": [
     {
       "kind": "paragraph",
@@ -51,7 +51,7 @@
     },
     {
       "kind": "table",
-      "text": "☐ | ☒",
+      "text": "☐\t☒",
       "path": [],
       "source": {
         "format": "docx",

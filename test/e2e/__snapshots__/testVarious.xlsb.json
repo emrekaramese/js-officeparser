@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "mySheet1\n\nString | This is a string\ninteger | 13\nfloat | 13.1211231321\ncurrency | 3.03\npercent | 20%\nfloat 2 | 13.12131231\nlong int | 123456789012345\nlonger int | 1234567890123450\nfraction | 0.25\ndate | 2017-03-09\ncomment | contents\nhyperlink | tika_link\nformula | 4 | 2\nformulaErr | #NAME?\nformulaFloat | 0.5 |  | March | April\ncustomFormat1 | 46/1963 | merchant1 | 1 | 3\ncustomFormat2 | 3/128 | merchant2 | 2 | 4\n |  | text test\n | the\n | the |  | quick\n | comment6\n\ntest textbox\n\ntest WordArt",
+  "text": "mySheet1\n\nString\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t3.03\npercent\t20%\nfloat 2\t13.12131231\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6\n\ntest textbox\n\ntest WordArt",
   "blocks": [
     {
       "kind": "heading",
@@ -17,7 +17,7 @@
     },
     {
       "kind": "table",
-      "text": "String | This is a string\ninteger | 13\nfloat | 13.1211231321\ncurrency | 3.03\npercent | 20%\nfloat 2 | 13.12131231\nlong int | 123456789012345\nlonger int | 1234567890123450\nfraction | 0.25\ndate | 2017-03-09\ncomment | contents\nhyperlink | tika_link\nformula | 4 | 2\nformulaErr | #NAME?\nformulaFloat | 0.5 |  | March | April\ncustomFormat1 | 46/1963 | merchant1 | 1 | 3\ncustomFormat2 | 3/128 | merchant2 | 2 | 4\n |  | text test\n | the\n | the |  | quick\n | comment6",
+      "text": "String\tThis is a string\ninteger\t13\nfloat\t13.1211231321\ncurrency\t3.03\npercent\t20%\nfloat 2\t13.12131231\nlong int\t123456789012345\nlonger int\t1234567890123450\nfraction\t0.25\ndate\t2017-03-09\ncomment\tcontents\nhyperlink\ttika_link\nformula\t4\t2\nformulaErr\t#NAME?\nformulaFloat\t0.5\t\tMarch\tApril\ncustomFormat1\t46/1963\tmerchant1\t1\t3\ncustomFormat2\t3/128\tmerchant2\t2\t4\n\t\ttext test\n\tthe\n\tthe\t\tquick\n\tcomment6",
       "path": [
         "mySheet1"
       ],

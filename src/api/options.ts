@@ -12,7 +12,7 @@ const DEFAULT_INCLUDE: Readonly<Include> = Object.freeze({
 })
 
 /** The table text format when the tableText option is absent (see ExtractOptions.tableText). */
-export const DEFAULT_TABLE_TEXT: TableTextFormat = 'pipe'
+export const DEFAULT_TABLE_TEXT: TableTextFormat = 'tab'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)

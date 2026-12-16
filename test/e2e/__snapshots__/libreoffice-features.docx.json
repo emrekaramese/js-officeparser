@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "Introduction\n\nThis report has a tab, a line\nbreak and a link to the example site.\n\nThe second paragraph is plain text.\n\nLists\n\nFirst bullet\n\nNested bullet\n\nThird bullet\n\nFirst step\n\nSecond step\n\nTable\n\nMerged header |  | Status\nNorth | 120 | Open\nSouth |  | Closed\n\nThis sentence has a footnote and an endnote.\n\nA reviewer commented on this sentence.\n\nVisible words and more visible words.\n\nThis paragraph anchors a text box.\n\nText box text\n\nThe last paragraph of the body.\n\nFootnote text.\n\nEndnote text.\n\nHeader text\n\nFooter text 1",
+  "text": "Introduction\n\nThis report has a tab, a line\nbreak and a link to the example site.\n\nThe second paragraph is plain text.\n\nLists\n\nFirst bullet\n\nNested bullet\n\nThird bullet\n\nFirst step\n\nSecond step\n\nTable\n\nMerged header\t\tStatus\nNorth\t120\tOpen\nSouth\t\tClosed\n\nThis sentence has a footnote and an endnote.\n\nA reviewer commented on this sentence.\n\nVisible words and more visible words.\n\nThis paragraph anchors a text box.\n\nText box text\n\nThe last paragraph of the body.\n\nFootnote text.\n\nEndnote text.\n\nHeader text\n\nFooter text 1",
   "blocks": [
     {
       "kind": "heading",
@@ -130,7 +130,7 @@
     },
     {
       "kind": "table",
-      "text": "Merged header |  | Status\nNorth | 120 | Open\nSouth |  | Closed",
+      "text": "Merged header\t\tStatus\nNorth\t120\tOpen\nSouth\t\tClosed",
       "path": [
         "Introduction",
         "Table"

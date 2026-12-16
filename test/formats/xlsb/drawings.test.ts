@@ -4,7 +4,7 @@ import { ResultBuilder } from '../../../src/core/result.ts'
 import { SheetBuilder } from '../../../src/formats/sheet/builder.ts'
 import { readSheet } from '../../../src/formats/xlsb/sheet.ts'
 import { GENERAL_STYLES } from '../../../src/formats/xlsb/styles.ts'
-import { asSuccess, concat } from '../../helpers/common.ts'
+import { asSuccess, concat, tt } from '../../helpers/common.ts'
 import {
   brt,
   buildXlsb,
@@ -293,7 +293,7 @@ describe('rich-value cells', () => {
     const r = asSuccess(await readXlsbFile(buildXlsb(spec), opts))
     expect([r.status, r.text, r.warnings.map((w) => w.code)]).toEqual([
       'partial',
-      'S\n\na | b\nc | d',
+      tt('S\n\na | b\nc | d'),
       ['OUTPUT_TRUNCATED'],
     ])
     await expectParity(spec, opts)
@@ -317,7 +317,7 @@ describe('rich-value cells', () => {
     const r = asSuccess(await readXlsbFile(buildXlsb(spec), opts))
     expect([r.status, r.text, r.warnings.map((w) => [w.code, w.count ?? w.limit])]).toEqual([
       'partial',
-      'S\n\na | b\nc | d',
+      tt('S\n\na | b\nc | d'),
       [
         ['UNSUPPORTED_CONTENT', 1],
         ['OUTPUT_TRUNCATED', 'maxCells'],

@@ -7,7 +7,7 @@ import { EDGE_LIMITS } from '../../../src/index.ts'
 import { toSource } from '../../../src/io/source.ts'
 import { openPackage } from '../../../src/opc/package.ts'
 import { readZip } from '../../../src/zip/archive.ts'
-import { asSuccess, concat, ctx } from '../../helpers/common.ts'
+import { asSuccess, concat, ctx, tt } from '../../helpers/common.ts'
 import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import {
   asXlsx,
@@ -365,7 +365,7 @@ describe('the sheet list: held while it is short, else walked again and read as 
       'xl/worksheets/sheet2.bin',
       'xl/worksheets/sheet4.bin',
     ])
-    expect([held.text, held.warnings]).toEqual(['A\n\na\n\nB\n\nb | 2', []])
+    expect([held.text, held.warnings]).toEqual([tt('A\n\na\n\nB\n\nb | 2'), []])
     expect([again.parts, again.text, again.warnings]).toEqual([held.parts, held.text, held.warnings])
   })
 

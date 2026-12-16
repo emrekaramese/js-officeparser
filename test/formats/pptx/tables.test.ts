@@ -1,7 +1,7 @@
 import type { TableBlock } from '../../../src/api/types.ts'
 import { TableReader } from '../../../src/formats/pptx/table.ts'
 import { parseXml, type XmlHandler } from '../../../src/xml/parse.ts'
-import { asSuccess, ctx, enc } from '../../helpers/common.ts'
+import { asSuccess, ctx, enc, tt } from '../../helpers/common.ts'
 import { shape } from '../../helpers/pptx.ts'
 import { readDeck } from '../../helpers/read.ts'
 
@@ -31,7 +31,7 @@ it('builds a rectangular grid with merges and clamps spans', async () => {
     ['A', 'satır1\nsatır2', 'dev'],
     [null, '', ''],
   ])
-  expect(t.text).toBe('Başlık |  | C\nA | satır1 satır2 | dev') // the trailing empty row leaves the text, not rows
+  expect(t.text).toBe(tt('Başlık |  | C\nA | satır1 satır2 | dev')) // the trailing empty row leaves the text, not rows
 })
 it('drops tables with no text at all', async () => {
   expect(
@@ -94,7 +94,7 @@ it('reads tables in shape-tree order, inside groups, with the slide title as pat
   })
   expect(r.blocks.map((b) => [b.kind, b.text, b.path, b.source])).toEqual([
     ['heading', 'Satış', [], SOURCE],
-    ['table', 'a | b', ['Satış'], SOURCE],
+    ['table', tt('a | b'), ['Satış'], SOURCE],
     ['paragraph', 'sonra', ['Satış'], SOURCE],
   ])
 })
@@ -113,7 +113,7 @@ it('joins the paragraphs of a cell with \\n, list paragraphs and line breaks inc
     '<a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:t>madde</a:t></a:r></a:p>'
   const r = await read({ slides: [{ shapes: shape.table([[{ xml }, 'x']], { gridCols: 2 }) }] })
   expect(r.blocks.map((b) => [b.kind, b.text, rowsOf(b)])).toEqual([
-    ['table', 'bir iki madde | x', [['bir\niki\nmadde', 'x']]],
+    ['table', tt('bir iki madde | x'), [['bir\niki\nmadde', 'x']]],
   ])
 })
 
@@ -364,7 +364,7 @@ it.each<[string, number, string[][], number | undefined]>([
 
 it('keeps the empty paragraphs at the start of a cell as line breaks in rows', async () => {
   const r = await read({ slides: [{ shapes: shape.table([[{ text: '\nEtiket' }, 'x\ny']], { gridCols: 2 }) }] })
-  expect([rowsOf(r.blocks[0]), r.blocks[0]?.text]).toEqual([[['\nEtiket', 'x\ny']], 'Etiket | x y'])
+  expect([rowsOf(r.blocks[0]), r.blocks[0]?.text]).toEqual([[['\nEtiket', 'x\ny']], tt('Etiket | x y')])
 })
 
 it('counts the line breaks a cell keeps in rows beyond its text towards maxOutputChars', async () => {

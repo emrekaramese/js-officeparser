@@ -2,7 +2,7 @@
 // entry point, which reads XLSX since 2.2.0.
 import type { TableBlock } from '../../src/api/types.ts'
 import { extract } from '../../src/index.ts'
-import { asSuccess } from '../helpers/common.ts'
+import { asSuccess, tt } from '../helpers/common.ts'
 import { heldWhileReading, MiB } from '../helpers/heap.ts'
 import { buildXlsx, type XlsxSpec, xdr, xlsxFiles } from '../helpers/xlsx.ts'
 import { zip } from '../helpers/zip.ts'
@@ -19,7 +19,7 @@ it('X1: numbers are written with 15 significant digits, percents as percents', a
   })
   expect([tableOf(r)?.rows, tableOf(r)?.text]).toEqual([
     [[0.30000000000000004, 0.19, 0.1234, 1 / 3]],
-    '0.3 | 19% | 12.34% | 0.333333333333333',
+    tt('0.3 | 19% | 12.34% | 0.333333333333333'),
   ])
 })
 
@@ -36,7 +36,7 @@ it('X2: every sheet gets its name heading; empty cells keep the columns aligned'
       { name: 'B', rows: [['x']] },
     ],
   })
-  expect(r.text).toBe('A\n\na |  | c\n | b\n\nB\n\nx')
+  expect(r.text).toBe('A\n\na\t\tc\n\tb\n\nB\n\nx')
 })
 
 it('X3: _xHHHH_ escapes are decoded once, in shared and inline strings', async () => {
@@ -69,7 +69,7 @@ it('X4: parts are found through relationships, whatever their names', async () =
     'xl/metinler.xml',
     'xl/bicim.xml',
   ])
-  expect((await read(spec)).text).toBe('İlk\n\na | 1\n\nİkinci\n\nb')
+  expect((await read(spec)).text).toBe(tt('İlk\n\na | 1\n\nİkinci\n\nb'))
 })
 
 it('X5: CJK and Thai built-in date formats are dates', async () => {
@@ -150,7 +150,7 @@ it('X7: attributes are read by the tokenizer: single quotes everywhere, string i
   )
   expect(single['xl/worksheets/sheet1.xml']).toContain("<c r='B1' t='s'><v>1</v></c>")
   const r = asSuccess(await extract(zip(single)))
-  expect([tableOf(r)?.rows, r.text]).toEqual([[['metin', '007', 5]], 'S\n\nmetin | 007 | 5'])
+  expect([tableOf(r)?.rows, r.text]).toEqual([[['metin', '007', 5]], tt('S\n\nmetin | 007 | 5')])
 })
 
 it('X8: text boxes in drawings are read', async () => {
@@ -172,7 +172,7 @@ it('X9: inline strings keep their spaces in rows; CDATA and CR do not leak', asy
       },
     ],
   })
-  expect([tableOf(r)?.rows, tableOf(r)?.text]).toEqual([[['  baş  ', 'a&b\n']], 'baş | a&b'])
+  expect([tableOf(r)?.rows, tableOf(r)?.text]).toEqual([[['  baş  ', 'a&b\n']], tt('baş | a&b')])
 })
 
 it('X10: an IMAGE() cell gives its cached value and an UNSUPPORTED_CONTENT warning; rich-value parts are never read', async () => {
@@ -218,7 +218,7 @@ it('X11: hidden and very hidden sheets and filtered rows are left out, counted, 
   }
   const off = await read(spec)
   expect([off.text, off.hidden]).toEqual([
-    'Liste\n\nAd | Şehir\nAli | İzmir',
+    tt('Liste\n\nAd | Şehir\nAli | İzmir'),
     {
       found: true,
       included: false,

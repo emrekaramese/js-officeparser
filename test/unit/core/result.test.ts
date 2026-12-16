@@ -3,6 +3,7 @@ import { resolveOptions } from '../../../src/api/options.ts'
 import type { ExtractOptions, TableBlock } from '../../../src/api/types.ts'
 import { EXTRACTOR_VERSION } from '../../../src/api/version.ts'
 import { createProbe, ResultBuilder, StopReading } from '../../../src/core/result.ts'
+import { tt } from '../../helpers/common.ts'
 
 // Invisible characters are named, as the formatter would write their escapes literally.
 const ZWSP = String.fromCharCode(0x200b)
@@ -34,8 +35,8 @@ it('joins blocks, skips empty text, computes status and stats', () => {
   })
   b.countUnit()
   const r = b.finish({})
-  expect(r.text).toBe('Title\n\na | b\nc')
-  expect([r.status, r.stats]).toEqual(['ok', { blocks: 2, chars: 14, slides: 1 }])
+  expect(r.text).toBe(tt('Title\n\na | b\nc'))
+  expect([r.status, r.stats]).toEqual(['ok', { blocks: 2, chars: 12, slides: 1 }])
   expect(r.hidden).toEqual({
     found: false,
     included: false,
@@ -264,7 +265,7 @@ it('table text drops outer empty rows (rows keep them); display is used when giv
   })
   b.addTable({ rows: [[0.1, true]], display: [['10%', 'TRUE']], path: [], source: src })
   const r = b.finish({})
-  expect(r.blocks.map((x) => x.text)).toEqual(['a b | c\n\nd', '10% | TRUE'])
+  expect(r.blocks.map((x) => x.text)).toEqual([tt('a b | c\n\nd'), tt('10% | TRUE')])
   expect((r.blocks[0] as TableBlock).rows).toEqual([
     ['', null],
     ['a\nb', 'c'],
@@ -292,7 +293,7 @@ it('does not add a table whose cells are all empty or null', () => {
 })
 
 it('cuts a table by maxOutputChars at a row boundary, keeping its row arrays in step', () => {
-  const b = builder({ limits: { maxOutputChars: 20 } })
+  const b = builder({ limits: { maxOutputChars: 17 } })
   b.add(p('ab')) // 2 chars, then the table pays 2 for the separator
   const res = b.addTable({
     rows: [
@@ -309,11 +310,11 @@ it('cuts a table by maxOutputChars at a row boundary, keeping its row arrays in 
   })
   expect(res).toBe('stopped')
   const r = b.finish({})
-  expect(r.text).toBe('ab\n\nr1 | x\nr2 | y') // 17 chars; a third row would need 7 more
-  expect(r.text.length).toBeLessThanOrEqual(20)
+  expect(r.text).toBe('ab\n\nr1\tx\nr2\ty') // 13 chars; a third row would need 5 more
+  expect(r.text.length).toBeLessThanOrEqual(17)
   expect(r.blocks[1]).toEqual({
     kind: 'table',
-    text: 'r1 | x\nr2 | y',
+    text: 'r1\tx\nr2\ty',
     path: [],
     source: src,
     rows: [
@@ -372,13 +373,13 @@ it('in error mode a table that does not fit throws and adds nothing', () => {
 })
 
 it('accepts a block that reaches a limit exactly', () => {
-  const b = builder({ limits: { maxOutputChars: 9, maxBlocks: 2, maxCells: 2 } })
+  const b = builder({ limits: { maxOutputChars: 7, maxBlocks: 2, maxCells: 2 } })
   expect(b.add(p('abc'))).toBe('added')
-  expect(b.addTable({ rows: [['d', 'e']], path: [], source: src })).toBe('stopped') // 3 + 2 + 'd | e' = 10 > 9
-  const c = builder({ limits: { maxOutputChars: 10, maxBlocks: 2, maxCells: 2 } })
+  expect(b.addTable({ rows: [['d', 'e']], path: [], source: src })).toBe('stopped') // 3 + 2 + 'd\te' = 8 > 7
+  const c = builder({ limits: { maxOutputChars: 8, maxBlocks: 2, maxCells: 2 } })
   c.add(p('abc'))
   expect(c.addTable({ rows: [['d', 'e']], path: [], source: src })).toBe('added')
-  expect(c.finish({})).toMatchObject({ status: 'ok', text: 'abc\n\nd | e', stats: { chars: 10 } })
+  expect(c.finish({})).toMatchObject({ status: 'ok', text: 'abc\n\nd\te', stats: { chars: 8 } })
 })
 
 it('once stopped, every add, addTable and fill returns stopped, even without text', () => {
@@ -1046,7 +1047,7 @@ it('a table cell keeps its leading line breaks in rows; the text of the block do
       ['\na', 'b'],
       ['', null],
     ],
-    'a | b',
+    tt('a | b'),
   ])
 })
 

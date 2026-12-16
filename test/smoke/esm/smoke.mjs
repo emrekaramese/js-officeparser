@@ -1,6 +1,6 @@
 // Smoke test of the packed package as an ES module, run by scripts/smoke.mjs with Node, Bun and Deno.
 // Usage: node smoke.mjs <deck.pptx> <doc.docx> <book.xlsx>, the one-slide "Merhaba" deck, the one-paragraph "Merhaba"
-// document and the one-sheet "Merhaba | 42" workbook scripts/smoke.mjs writes. Prints `smoke ok`.
+// document and the one-sheet "Merhaba\t42" workbook scripts/smoke.mjs writes. Prints `smoke ok`.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import process from 'node:process'
@@ -29,7 +29,7 @@ assert.deepEqual({ status: docx.status, text: docx.text }, merhaba)
 assert.equal(await detectFormat(doc), 'docx')
 
 const book = readFileSync(bookFile)
-const sheet = { status: 'ok', text: 'Sayfa1\n\nMerhaba | 42' }
+const sheet = { status: 'ok', text: 'Sayfa1\n\nMerhaba\t42' }
 const rootBook = await extract(book)
 assert.deepEqual({ status: rootBook.status, text: rootBook.text }, sheet)
 const xlsx = await extractXlsx(book)

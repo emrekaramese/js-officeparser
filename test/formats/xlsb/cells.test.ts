@@ -5,7 +5,7 @@ import { serialToIso } from '../../../src/formats/sheet/numfmt.ts'
 import { readSheet } from '../../../src/formats/xlsb/sheet.ts'
 import { GENERAL_STYLES } from '../../../src/formats/xlsb/styles.ts'
 import { detectFormat, extract, extractText } from '../../../src/index.ts'
-import { asSuccess, concat, minimalXlsb } from '../../helpers/common.ts'
+import { asSuccess, concat, minimalXlsb, tt } from '../../helpers/common.ts'
 import { CORE } from '../../helpers/pptx.ts'
 import {
   brt,
@@ -640,9 +640,9 @@ it('the root entry point reads XLSB natively; detectFormat still says xlsb', asy
     status: 'ok',
     format: 'xlsx',
     inputFormat: 'xlsb',
-    text: 'Sayfa1\n\nMerhaba | 42',
+    text: tt('Sayfa1\n\nMerhaba | 42'),
   })
-  expect(await extractText(b)).toBe('Sayfa1\n\nMerhaba | 42')
+  expect(await extractText(b)).toBe(tt('Sayfa1\n\nMerhaba | 42'))
   expect(await detectFormat(b)).toBe('xlsb')
 })
 

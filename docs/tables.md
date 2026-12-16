@@ -5,8 +5,8 @@
 A table block has two forms: `rows`, its cells as values, and `text`, one line for each row. The `tableText` option
 sets how a row becomes a line. `rows` are the same whatever it is.
 
-- `'tab'`: the cells are joined with a tab character. A cell's text never holds a tab or a line break, so nothing is
-  escaped.
+- `'tab'`, the default: the cells are joined with a tab character. A cell's text never holds a tab or a line break,
+  so nothing is escaped.
 - `'pipe'`: the cells are joined with a space, a vertical bar and a space. A vertical bar inside a cell is written with
   a backslash before it, and nothing else is escaped: to split a line, split it at `' | '` and replace each `\|` with
   `|`.

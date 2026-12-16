@@ -3,6 +3,7 @@ import type { ExtractOptions, ExtractSuccess } from '../../../../src/api/types.t
 import { ResultBuilder, StopReading } from '../../../../src/core/result.ts'
 import { WordprocBuilder } from '../../../../src/formats/wordproc/builder.ts'
 import { extraChars, TextBuffer } from '../../../../src/text/normalize.ts'
+import { tt } from '../../../helpers/common.ts'
 import { bigString, MiB, retainedBytes } from '../../../helpers/heap.ts'
 
 const P = { kind: 'paragraph' } as const
@@ -363,7 +364,7 @@ it('builds a table: cells join their paragraphs, covered and skipped positions a
   })
   expect(r.blocks[1]).toEqual({
     kind: 'table',
-    text: 'a | b\n | c1 c2',
+    text: tt('a | b\n | c1 c2'),
     rows: [
       ['a', 'b', null],
       [null, 'c1\nc2', null],
@@ -578,9 +579,9 @@ it('compares header and footer tables by their text when it takes back a repeate
     story(wb, 'footer', 'a', 'b')
   })
   expect(r.blocks.map((b) => [b.source.part, b.text])).toEqual([
-    ['header', 'a | b'],
-    ['header', 'a | c'],
-    ['footer', 'a | b'],
+    ['header', tt('a | b')],
+    ['header', tt('a | c')],
+    ['footer', tt('a | b')],
   ])
 })
 it('throws a plain Error when a table or text box method is called outside a story', () => {
@@ -1031,7 +1032,7 @@ it('still outputs whole a table whose cells together fit maxOutputChars', () => 
     },
     { limits: { maxOutputChars: 83 } },
   )
-  expect([r.status, r.text]).toEqual(['ok', `${'a'.repeat(40)} | ${'b'.repeat(40)}`])
+  expect([r.status, r.text]).toEqual(['ok', tt(`${'a'.repeat(40)} | ${'b'.repeat(40)}`)])
 })
 it('holds a text box in a cell like the cell text: a million empty paragraphs cost no more than one', () => {
   const r = build(

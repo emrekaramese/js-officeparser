@@ -3,7 +3,7 @@ import type { ExtractOptions } from '../../../src/api/types.ts'
 import { opcReader } from '../../../src/core/run.ts'
 import { readDocx } from '../../../src/formats/docx/read.ts'
 import { cfb } from '../../helpers/cfb.ts'
-import { asFailure, asSuccess, concat, enc, utf16le } from '../../helpers/common.ts'
+import { asFailure, asSuccess, concat, enc, tt, utf16le } from '../../helpers/common.ts'
 import { buildDocx, DOCX_REL, type DocxRel, type DocxSpec, docxFiles, w } from '../../helpers/docx.ts'
 import { heldWhileReading, MiB } from '../../helpers/heap.ts'
 import { SMARTART_REL_ID } from '../../helpers/pptx.ts'
@@ -562,7 +562,7 @@ describe('a cut chunk keeps what precedes it', () => {
     ])
     // A cut row that does not fit is dropped by the output, which stops there: the rows before it stay.
     const r = await read({ body: w.para('önce') + table + w.para('sonra'), ...cutChunk }, { limits })
-    expect([r.text, r.warnings]).toEqual(['önce\n\nA1 | B1', truncated])
+    expect([r.text, r.warnings]).toEqual([tt('önce\n\nA1 | B1'), truncated])
   })
   /**
    * A chunk in quiet content, which never plays, spends 55 of the 60 characters first (decision 140): the recording of

@@ -90,7 +90,7 @@ and a text box, and whose second sheet is hidden</summary>
   "status": "ok",
   "format": "xlsx",
   "inputFormat": "xlsx",
-  "text": "Sales\n\nRegion | Revenue | Updated | Share\nNorth | 1250.5 | 2024-01-15 | 56%\nSouth | 980 | 2024-02-15 | 44%\n\nFigures in EUR",
+  "text": "Sales\n\nRegion\tRevenue\tUpdated\tShare\nNorth\t1250.5\t2024-01-15\t56%\nSouth\t980\t2024-02-15\t44%\n\nFigures in EUR",
   "blocks": [
     {
       "kind": "heading",
@@ -101,7 +101,7 @@ and a text box, and whose second sheet is hidden</summary>
     },
     {
       "kind": "table",
-      "text": "Region | Revenue | Updated | Share\nNorth | 1250.5 | 2024-01-15 | 56%\nSouth | 980 | 2024-02-15 | 44%",
+      "text": "Region\tRevenue\tUpdated\tShare\nNorth\t1250.5\t2024-01-15\t56%\nSouth\t980\t2024-02-15\t44%",
       "path": ["Sales"],
       "source": {
         "format": "xlsx",
@@ -129,7 +129,7 @@ and a text box, and whose second sheet is hidden</summary>
       "source": { "format": "xlsx", "sheet": "Sales", "sheetNumber": 1, "hidden": false, "part": "drawing" }
     }
   ],
-  "stats": { "blocks": 3, "chars": 122, "sheets": 1 },
+  "stats": { "blocks": 3, "chars": 104, "sheets": 1 },
   "hidden": {
     "found": true,
     "included": false,

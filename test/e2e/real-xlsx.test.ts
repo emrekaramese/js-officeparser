@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import type { TableBlock } from '../../src/api/types.ts'
 import { extract } from '../../src/index.ts'
-import { asSuccess } from '../helpers/common.ts'
+import { asSuccess, tt } from '../helpers/common.ts'
 
 const real = (name: string) => readFileSync(new URL(`../fixtures/real/${name}`, import.meta.url))
 const tableOf = (r: { blocks: readonly unknown[] }, i = 0) =>
@@ -27,7 +27,9 @@ describe('libreoffice-features.xlsx (LibreOffice export)', () => {
       [1, 2, 3, 4, 5],
     ])
     expect(r.text).toBe(
-      'Satış\n\nÜrün | Adet | Oran | Tarih | Onay\nKalem | 3 | 19% | 2024-01-15 | TRUE\nboşluklu | 300\nBirleşik\n\nNot kutusu',
+      tt(
+        'Satış\n\nÜrün | Adet | Oran | Tarih | Onay\nKalem | 3 | 19% | 2024-01-15 | TRUE\nboşluklu | 300\nBirleşik\n\nNot kutusu',
+      ),
     )
     expect([r.hidden.sheets, r.hidden.rows, r.hidden.columns, r.warnings]).toEqual([1, 1, 1, []])
     // LibreOffice writes the ODF dc:creator (the last author) as cp:lastModifiedBy and leaves dc:creator empty.

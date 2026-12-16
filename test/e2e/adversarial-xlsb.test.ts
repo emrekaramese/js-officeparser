@@ -1,7 +1,7 @@
 // The adversarial set of Plan 5 (roadmap §8.2, XLSB row; spec §9), through the root entry point, which reads XLSB
 // natively since 2.4.0.
 import { extract } from '../../src/index.ts'
-import { asSuccess, concat } from '../helpers/common.ts'
+import { asSuccess, concat, tt } from '../helpers/common.ts'
 import { heldWhileReading, MiB } from '../helpers/heap.ts'
 import {
   brt,
@@ -97,7 +97,7 @@ it('records inside AC blocks are skipped', async () => {
     [['görünür', 'sonra']],
     [1, 2],
   ])
-  expect(r.text).toBe('S\n\ngörünür | sonra\n\nS2\n\nb')
+  expect(r.text).toBe(tt('S\n\ngörünür | sonra\n\nS2\n\nb'))
   expect(r.text).not.toContain('gizli AC')
 })
 
@@ -199,7 +199,7 @@ it('declared counts and huge merges are not trusted', async () => {
   })
   const r = asSuccess(await extract(counted))
   expect([r.status, r.warnings, firstTable(r).rows]).toEqual(['ok', [], [['x', 0.25]]])
-  expect(firstTable(r).text).toBe('x | 25.0%')
+  expect(firstTable(r).text).toBe(tt('x | 25.0%'))
 
   // A BrtMergeCell with rwLast and colLast 0xFFFFFFFF is past the sheet: ignored, as XLSX's parseRef ignores a ref
   // outside it (decision 38). A merge applied empties every cell of its range but the top-left one, as A1:B1 does.

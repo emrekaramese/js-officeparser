@@ -2,6 +2,7 @@ import { DEFAULT_LIMITS } from '../../../src/api/limits.ts'
 import { resolveOptions } from '../../../src/api/options.ts'
 import type { ExtractOptions, Source, TableBlock } from '../../../src/api/types.ts'
 import { ResultBuilder } from '../../../src/core/result.ts'
+import { tt } from '../../helpers/common.ts'
 
 type XlsxSource = Extract<Source, { format: 'xlsx' }>
 const builder = (opts: ExtractOptions = {}) => new ResultBuilder('xlsx', resolveOptions(opts))
@@ -48,14 +49,14 @@ it('rawStrings keeps string cells as given in rows; the text is still normalized
       ['  a  b ', 'x\ny'],
       [' ', 1],
     ],
-    'a b | x y\n | 1',
+    tt('a b | x y\n | 1'),
   ])
   expect([b.rows, b.text]).toEqual([
     [
       ['a b', 'x\ny'],
       ['', 1],
     ],
-    'a b | x y\n | 1',
+    tt('a b | x y\n | 1'),
   ])
 })
 
@@ -212,7 +213,7 @@ describe('a table with columnNumbers keeps the columns its kept rows use (spec Â
         [null, 'a', null],
         [null, 'b', null],
       ],
-      ' | a\n | b',
+      tt(' | a\n | b'),
     ])
   })
 
@@ -240,7 +241,7 @@ describe('a table with columnNumbers keeps the columns its kept rows use (spec Â
     const t = out.finish({}).blocks[0] as TableBlock
     expect([t.rows, t.text, t.columnNumbers, t.source]).toEqual([
       [[null, 'a']],
-      'x | a',
+      tt('x | a'),
       [1, 2],
       src({ lastRow: 1, lastColumn: 2 }),
     ])

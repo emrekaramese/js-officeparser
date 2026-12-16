@@ -116,7 +116,7 @@ export interface ExtractOptions {
   /** What happens when an output limit is exceeded. Default 'truncate'. */
   onOutputLimit?: 'truncate' | 'error'
   /**
-   * How a table row becomes a line of `text`. Default 'pipe'.
+   * How a table row becomes a line of `text`. Default 'tab'.
    * - 'tab': the cells joined with a tab character. A cell's text never holds one, so nothing is escaped.
    * - 'pipe': the cells joined with ' | '; a '|' inside a cell is written '\|'.
    * - 'csv': the cells joined with ','; a cell that holds ',' or '"' is quoted, and each '"' in it doubled.

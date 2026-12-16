@@ -10,7 +10,7 @@ import { EDGE_LIMITS, extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx, extractText as extractPptxText } from '../../src/pptx.ts'
 import { normalizeText } from '../../src/text/normalize.ts'
 import { pptFile } from '../helpers/cfb.ts'
-import { asSuccess, enc, minimalDocx, minimalXlsx, utf16le } from '../helpers/common.ts'
+import { asSuccess, enc, minimalDocx, minimalXlsx, tt, utf16le } from '../helpers/common.ts'
 import { heldWhileReading, MiB, retainedBytes } from '../helpers/heap.ts'
 import { buildPptx, CORE, type PptxSpec, PRES_EMPTY, REL, shape, slideXml, smartArtDeck } from '../helpers/pptx.ts'
 
@@ -294,12 +294,12 @@ describe('A3: a text cut where no output can show it gives the output of the who
   })
   it('in a table cell, every line break is kept: rows shows them all', async () => {
     const t = `x${'\n'.repeat(10 * M)}y`
-    // What the output needs: its text (26 characters: 'Önce', 'giriş' and 'a | b\nc | x y' with their separators) and
+    // What the output needs: its text (22 characters: 'Önce', 'giriş' and 'a\tb\nc\tx y' with their separators) and
     // the 10 * M - 1 line breaks the cell holds beyond its line (decision 13).
-    const limits = { maxOutputChars: 26 + 10 * M - 1 }
+    const limits = { maxOutputChars: 22 + 10 * M - 1 }
     const r = asSuccess(await extract(buildPptx(places['table cell']?.(t) ?? { slides: [] }), { limits }))
     const table = r.blocks.at(-1) as TableBlock
-    expect([r.status, table.text, table.rows[1]?.[1] === t]).toEqual(['ok', 'a | b\nc | x y', true])
+    expect([r.status, table.text, table.rows[1]?.[1] === t]).toEqual(['ok', 'a\tb\nc\tx y', true])
   })
 })
 
@@ -491,7 +491,7 @@ describe('A7: namespaces are resolved by URI', () => {
 
   it('Strict OOXML gives the result Transitional gives', async () => {
     const transitional = await read(deck())
-    expect(transitional.text).toBe('T\n\nb\n\nn\n\nd1\n\nd2\n\nx | y\n\nnote\n\ns2\n\nF')
+    expect(transitional.text).toBe(tt('T\n\nb\n\nn\n\nd1\n\nd2\n\nx | y\n\nnote\n\ns2\n\nF'))
     expect(transitional.warnings).toMatchObject([{ code: 'UNSUPPORTED_CONTENT', kind: 'chart' }])
     expect(transitional.metadata).toMatchObject({ title: 'Deck', application: 'Microsoft Office PowerPoint' })
     expect(await read({ ...deck(), strict: true })).toEqual(transitional)

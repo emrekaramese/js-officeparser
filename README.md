@@ -50,14 +50,14 @@ Two new markets
 
 Churn below 3%
 
-Region | Revenue
-North | 4.2M
-South | 3.1M
+Region	Revenue
+North	4.2M
+South	3.1M
 
 Thank the regional leads.
 {
   kind: 'table',
-  text: 'Region | Revenue\nNorth | 4.2M\nSouth | 3.1M',
+  text: 'Region\tRevenue\nNorth\t4.2M\nSouth\t3.1M',
   path: [ 'Highlights' ],
   source: { format: 'pptx', slide: 2, hidden: false, part: 'slide' },
   rows: [ [ 'Region', 'Revenue' ], [ 'North', '4.2M' ], [ 'South', '3.1M' ] ]
@@ -179,7 +179,7 @@ All options are optional.
 | `include.footnotes`, `include.comments` | `true`, `false`  | DOCX footnotes and endnotes; DOCX comments.                                                                      |
 | `limits`                                | `DEFAULT_LIMITS` | Overrides for some of the limits; see [Limits and untrusted input](docs/limits.md).                              |
 | `onOutputLimit`                         | `'truncate'`     | `'error'` fails instead of truncating when an output limit is reached.                                           |
-| `tableText`                             | `'pipe'`         | `'tab'`, `'pipe'` or `'csv'`: how a table row is written in `text`; see [Tables in the text](docs/tables.md).    |
+| `tableText`                             | `'tab'`          | `'tab'`, `'pipe'` or `'csv'`: how a table row is written in `text`; see [Tables in the text](docs/tables.md).    |
 | `signal`                                | none             | An `AbortSignal` that cancels the call; see [Limits and untrusted input](docs/limits.md).                        |
 | `convert`                               | none             | A converter for DOC, RTF, ODT, XLS, XLSB, ODS, PPT and ODP files; see [Converters](docs/convert.md).             |
 | `convertFirst`                          | `false`          | Calls `convert` before the native reader; see [Converters](docs/convert.md).                                     |

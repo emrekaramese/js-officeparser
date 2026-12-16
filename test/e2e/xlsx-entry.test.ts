@@ -3,13 +3,13 @@ import { extract, extractText } from '../../src/index.ts'
 import { extract as extractPptx } from '../../src/pptx.ts'
 import { extract as extractXlsx, extractText as extractXlsxText } from '../../src/xlsx.ts'
 import { cfb, xlsWb } from '../helpers/cfb.ts'
-import { asFailure, asSuccess, enc, minimalDocx, minimalXlsx } from '../helpers/common.ts'
+import { asFailure, asSuccess, enc, minimalDocx, minimalXlsx, tt } from '../helpers/common.ts'
 import { buildPptx, shape } from '../helpers/pptx.ts'
 import { buildXlsx } from '../helpers/xlsx.ts'
 import { zip } from '../helpers/zip.ts'
 
 const BOOK = buildXlsx({ sheets: [{ name: 'Sayfa1', rows: [['Merhaba', 42]] }] })
-const TEXT = 'Sayfa1\n\nMerhaba | 42'
+const TEXT = tt('Sayfa1\n\nMerhaba | 42')
 const PDF = enc('%PDF-1.7\n%âãÏÓ\n')
 const ODS = zip({ mimetype: 'application/vnd.oasis.opendocument.spreadsheet' }, { level: 0 })
 const unsupported = (message: string) => ({ status: 'error', error: { code: 'UNSUPPORTED_FORMAT', message } })

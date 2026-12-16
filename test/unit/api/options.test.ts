@@ -16,6 +16,9 @@ it('applies defaults', () => {
   expect(o.onOutputLimit).toBe('truncate')
   expect(o.convertFirst).toBe(false)
 })
+it('the default table text is tab-separated', () => {
+  expect(DEFAULT_TABLE_TEXT).toBe('tab')
+})
 it('tableText is tab, pipe or csv; absent, it is DEFAULT_TABLE_TEXT', () => {
   expect(resolveOptions(undefined).tableText).toBe(DEFAULT_TABLE_TEXT)
   expect(resolveOptions({ tableText: undefined }).tableText).toBe(DEFAULT_TABLE_TEXT)

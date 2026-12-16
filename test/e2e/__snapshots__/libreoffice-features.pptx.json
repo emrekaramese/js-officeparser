@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "text": "Quarterly Review\n\nRevenue grew in every region.\n\nCosts stayed flat.\n\nSpeaker note: mention the new office.\n\nRegional Numbers\n\nRegion | Q1 | Q2\nNorth | 120 | 135\nSouth |  | 98\n\nTeam\n\nGrouped box one\n\nGrouped box two",
+  "text": "Quarterly Review\n\nRevenue grew in every region.\n\nCosts stayed flat.\n\nSpeaker note: mention the new office.\n\nRegional Numbers\n\nRegion\tQ1\tQ2\nNorth\t120\t135\nSouth\t\t98\n\nTeam\n\nGrouped box one\n\nGrouped box two",
   "blocks": [
     {
       "kind": "heading",
@@ -67,7 +67,7 @@
     },
     {
       "kind": "table",
-      "text": "Region | Q1 | Q2\nNorth | 120 | 135\nSouth |  | 98",
+      "text": "Region\tQ1\tQ2\nNorth\t120\t135\nSouth\t\t98",
       "path": [
         "Regional Numbers"
       ],
