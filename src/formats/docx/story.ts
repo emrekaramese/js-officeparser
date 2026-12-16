@@ -232,10 +232,15 @@ interface OpenTable {
   /** Its open `w:tr`; undefined when none. */
   row: OpenRow | undefined
   /**
-   * The grid positions (from 0) where a cell of the row read last opens or continues a vertical merge (DOCX-22):
-   * OpenRow.merges of that row.
+   * The grid positions (from 0) where a cell of the row read last opens or continues a vertical merge (DOCX-22), in
+   * increasing order: OpenRow.merges of that row.
    */
-  merges: ReadonlySet<number>
+  merges: readonly number[]
+  /**
+   * The first index of `merges` whose position the row being read has not passed: a row asks for its positions in
+   * increasing order (see mergedAt), so the positions it has passed are not looked at again.
+   */
+  cursor: number
 }
 
 /** An open `w:tr` of a table: its depth, what its own `w:trPr` gives so far, and its open cell. */
@@ -255,15 +260,28 @@ interface OpenRow {
    */
   at: number
   /**
-   * The positions where its cells open or continue a vertical merge (see StoryReader.#beginCell); undefined while there
-   * is none, so a row without one holds no set. Each cell read adds at most one position, so the set holds no more
-   * than the row has cells, however far to the right they are.
+   * The positions where its cells open or continue a vertical merge (see StoryReader.#beginCell), in increasing order
+   * (each cell decided takes at least one position); undefined while there is none, so a row without one holds no
+   * list. Each cell read adds at most one position, so the list holds no more than the row has cells, however far to
+   * the right they are, and one number for each.
    */
-  merges: Set<number> | undefined
+  merges: number[] | undefined
 }
 
 /** No vertical merge: the merges of a table before its first row read (OpenTable.merges). */
-const NO_MERGES: ReadonlySet<number> = new Set()
+const NO_MERGES: readonly number[] = []
+
+/**
+ * Whether the row above the one being read in `table` opens or continues a vertical merge at `at`: a position past
+ * those asked before in that row (see OpenTable.cursor).
+ */
+function mergedAt(table: OpenTable, at: number): boolean {
+  const merges = table.merges
+  let i = table.cursor
+  while (i < merges.length && (merges[i] as number) < at) i++
+  table.cursor = i
+  return merges[i] === at
+}
 
 /** An open `w:tc` of a row: its depth, and what its own `w:tcPr` gives so far. */
 interface OpenCell {
@@ -825,7 +843,7 @@ export class StoryReader implements XmlHandler {
       return
     }
     if (local === 'tbl') {
-      this.#tables.push({ depth, columns: 0, grid: false, begun: false, row: undefined, merges: NO_MERGES })
+      this.#tables.push({ depth, columns: 0, grid: false, begun: false, row: undefined, merges: NO_MERGES, cursor: 0 })
       return
     }
     if (local === 'p') {
@@ -1097,6 +1115,8 @@ export class StoryReader implements XmlHandler {
       return
     }
     row.phase = 'read'
+    // Its cells ask for the merges of the row read above from the first one on (mergedAt).
+    table.cursor = 0
     if (!table.begun) {
       table.begun = true
       this.#sink.beginTable(table.columns > 0 ? table.columns : undefined)
@@ -1125,10 +1145,10 @@ export class StoryReader implements XmlHandler {
     const at = row.at
     row.at += spanAt(span, knownColumns(table.columns), at)
     // A continuation covers only where the row above has a merge at this position (DOCX-22).
-    const vCovered = cell.vMerge === true && table.merges.has(at)
+    const vCovered = cell.vMerge === true && mergedAt(table, at)
     if (cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
-      row.merges ??= new Set()
-      row.merges.add(at)
+      row.merges ??= []
+      row.merges.push(at)
     }
     if (vCovered || cell.hMerge === true) {
       cell.phase = 'skipped'

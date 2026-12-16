@@ -119,6 +119,15 @@ it('vertical merges far to the right are followed for the cells read, not for th
   expect(held).toBeLessThan(8 * MiB)
   expect([r.status, r.warnings.map((x) => [x.code, x.limit])]).toEqual(['partial', [['OUTPUT_TRUNCATED', 'maxCells']]])
 })
+it('the vertical merges of a row of 300,000 cells are held as one number each', async () => {
+  // Two rows of 300,000 empty cells that open a vertical merge, in a file of some 100 kB: the merges of the row above
+  // and of the row being read are each a list of their positions. As sets of numbers they held some 22 MiB.
+  const cell = '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr></w:tc>'
+  const body = w.tbl(w.tr(cell.repeat(300_000)).repeat(2)) + w.para('son')
+  const { held, r } = await heldWhileReading(buildDocx({ body }), { limits: { maxCells: 1000 } })
+  expect(held).toBeLessThan(12 * MiB)
+  expect([r.status, r.text]).toEqual(['ok', 'son'])
+})
 it('a header referenced by hundreds of sections is read once', async () => {
   const sect = '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'
   const body = Array.from({ length: 500 }, (_, i) => w.p(w.r(`b${i}`), sect)).join('')
