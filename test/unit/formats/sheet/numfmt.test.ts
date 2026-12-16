@@ -372,6 +372,13 @@ describe('parsePattern and patternText (XP-3)', () => {
       shown('0;0\\)', -5),
       shown('#,##0.00;[Red]-#,##0.00', -1234.5),
     ]).toEqual(['(1,234)', '-5', '-5', '-5', '5-', '5)', '-1,234.50'])
+    // A '-' that aligns (_-), fills (*-) or names a locale ([$-409]) writes nothing: the section gets the minus.
+    expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;0_-', -5)]).toEqual([
+      '-5',
+      '-5',
+      '-5',
+      '-5',
+    ])
     // A positive number and zero are written as before; the zero section gets no sign.
     expect([shown('0.00;[Red]0.00', 1), shown('0.00;[Red]0.00', 0), shown('0;0;"z"0', 0), shown('0;0;0', -0)]).toEqual([
       '1.00',
