@@ -389,7 +389,7 @@ function parse(argv: readonly string[]): Command | string {
             break
           case '--timeout':
             if (!/^[1-9]\d*$/.test(value) || Number(value) > MAX_TIMEOUT)
-              return `--timeout needs a whole number of milliseconds, 1 or more (got "${value}")`
+              return `--timeout needs a whole number of milliseconds from 1 to ${MAX_TIMEOUT} (got "${value}")`
             timeout = Number(value)
             break
           case '--on-output-limit':

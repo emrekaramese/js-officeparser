@@ -168,9 +168,11 @@ it.each([
   ['--format=xml', '--format accepts text, json or jsonl (got "xml")'],
   ['--table-text=tsv', '--table-text accepts tab, pipe or csv (got "tsv")'],
   ['--limits=small', '--limits accepts default, edge or none (got "small")'],
-  ['--timeout=0', '--timeout needs a whole number of milliseconds, 1 or more (got "0")'],
-  ['--timeout=1.5', '--timeout needs a whole number of milliseconds, 1 or more (got "1.5")'],
-  ['--timeout=', '--timeout needs a whole number of milliseconds, 1 or more (got "")'],
+  ['--timeout=0', '--timeout needs a whole number of milliseconds from 1 to 2147483647 (got "0")'],
+  ['--timeout=1.5', '--timeout needs a whole number of milliseconds from 1 to 2147483647 (got "1.5")'],
+  ['--timeout=', '--timeout needs a whole number of milliseconds from 1 to 2147483647 (got "")'],
+  // Past the largest delay a timer takes: the message names the range, not only its lower end.
+  ['--timeout=2147483648', '--timeout needs a whole number of milliseconds from 1 to 2147483647 (got "2147483648")'],
   ['--format', 'unknown option --format'],
 ])('%s is a usage error that names what the option takes', async (arg, reason) => {
   const x = io({ 'a.pptx': deck })
@@ -209,6 +211,12 @@ it('--timeout gives up on a file that takes too long and goes on with the next',
   expect(x.out.stderr).toBe(
     'error: a.pptx: timed out after 50 ms\nnote: b.pptx: 1 hidden slide skipped; use --hidden\n',
   )
+})
+it('--timeout takes the largest delay a timer takes', async () => {
+  const x = io({ 'a.pptx': deck })
+  const timeout = vi.fn((_ms: number) => new AbortController().signal)
+  expect(await runCli(['--timeout=2147483647', 'a.pptx'], { ...x.io, timeout })).toBe(0)
+  expect(timeout.mock.calls).toEqual([[2147483647]])
 })
 it('--strict exits 3 for a partial result; with several files 2 wins over 1, and 1 over 3', async () => {
   const three = buildPptx({ slides: [{ shapes: shape.textBox(['a', 'b', 'c']) }] })
