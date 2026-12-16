@@ -1,5 +1,5 @@
-// Types of js-officeparser/libreoffice for the consumer type matrix, compiled with the node10 and node16 resolutions
-// (the entry point is exported under the `node` condition only, so the bundler configurations leave it out).
+// Types of js-officeparser/libreoffice for the consumer type matrix, compiled with the node10, node16 and bundler
+// resolutions (under bundler resolution only its types resolve: the entry point runs in Node.js).
 import type { ExtractOptions } from 'js-officeparser'
 import {
   convertWithLibreOffice,

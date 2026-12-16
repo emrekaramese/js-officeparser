@@ -55,6 +55,9 @@
           "types": "./dist/libreoffice.d.cts",
           "default": "./dist/libreoffice.cjs"
         }
+      },
+      "default": {
+        "types": "./dist/libreoffice.d.ts"
       }
     },
     "./package.json": "./package.json"
@@ -139,7 +142,7 @@
     "test:oracle": "JS_OFFICEPARSER_ORACLE=1 vitest run test/oracle",
     "test:dist": "node scripts/dist-e2e.mjs",
     "test:budget": "vitest run --config vitest.budget.config.ts",
-    "check:pkg": "publint --strict && attw --pack . --exclude-entrypoints ./libreoffice && attw --pack . --entrypoints ./libreoffice --ignore-rules no-resolution",
+    "check:pkg": "publint --strict && attw --pack .",
     "size": "size-limit",
     "smoke": "node scripts/smoke.mjs",
     "smoke:lockfiles": "node scripts/smoke-lockfiles.mjs",

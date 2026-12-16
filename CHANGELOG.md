@@ -21,6 +21,8 @@
   names a converter.
 - Command line: text mode writes control characters from a document as U+FFFD (tabs and line breaks stay), and the JSON
   formats escape U+007F to U+009F too.
+- The types of `js-officeparser/libreoffice` resolve with `moduleResolution: bundler` (they needed
+  `customConditions: ["node"]`).
 
 ### Output changes
 

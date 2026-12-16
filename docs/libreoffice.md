@@ -3,9 +3,10 @@
 [Back to the README](../README.md)
 
 `js-officeparser/libreoffice` runs LibreOffice as a child process and turns legacy and OpenDocument files into OOXML,
-for the [`convert` hook](convert.md). It works in Node.js only (the `node` export condition). **LibreOffice must be
-installed on the machine that runs your code, such as your server.** It is not available in browsers or edge runtimes;
-there, use a converter that calls your own server, as described in [Converters](convert.md).
+for the [`convert` hook](convert.md). Its types resolve under every TypeScript `moduleResolution`; the code runs in
+Node.js only (the `node` export condition). **LibreOffice must be installed on the machine that runs your code, such as
+your server.** It is not available in browsers or edge runtimes; there, use a converter that calls your own server, as
+described in [Converters](convert.md).
 
 ```js
 import { readFile } from 'node:fs/promises'

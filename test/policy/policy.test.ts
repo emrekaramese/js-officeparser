@@ -67,13 +67,16 @@ it('exports js-officeparser/libreoffice for Node.js, with its types and its size
     import: { types: './dist/libreoffice.d.ts', default: './dist/libreoffice.js' },
     require: { types: './dist/libreoffice.d.cts', default: './dist/libreoffice.cjs' },
   })
+  expect(Object.keys(pkg.exports['./libreoffice'])).toEqual(['node', 'default'])
+  // Types only: a resolver without the node condition (TypeScript's bundler resolution) finds the types, and no file to run.
+  expect(pkg.exports['./libreoffice'].default).toEqual({ types: './dist/libreoffice.d.ts' })
   expect(Object.keys(pkg.exports).at(-1)).toBe('./package.json')
   expect(pkg.typesVersions['*'].libreoffice).toEqual(['./dist/libreoffice.d.cts'])
   const budget = pkg['size-limit'].find((e: { path: string }) => e.path === 'dist/libreoffice.js')
   expect(budget).toMatchObject({ gzip: true })
   expect(Number.parseFloat(budget.limit)).toBeLessThanOrEqual(8)
   expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.libreoffice.json --noEmit')
-  expect(pkg.scripts['check:pkg']).toMatch(/^publint --strict && attw --pack \./)
+  expect(pkg.scripts['check:pkg']).toBe('publint --strict && attw --pack .')
 })
 
 it('core never imports node:* or touches Node globals', () => {
