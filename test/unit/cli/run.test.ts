@@ -237,6 +237,22 @@ it('a file that cannot be read does not stop the files after it', async () => {
     'note: a.pptx: 1 hidden slide skipped; use --hidden\nerror: cannot read missing.pptx: ENOENT\n',
   )
 })
+it('with several files each stderr line names its file: errors and warnings too', async () => {
+  const notes = buildPptx({ slides: [{ shapes: shape.title('A'), notes: '<broken' }] })
+  const x = io({ 'a.pptx': notes, 'bad.bin': enc('nope') })
+  expect(await runCli(['a.pptx', 'bad.bin'], x.io)).toBe(1)
+  expect(x.out.stdout).toBe('==> a.pptx <==\nA\n')
+  expect(x.out.stderr).toMatch(
+    /^warning: a\.pptx: PART_SKIPPED ppt\/notesSlides\/\S+ [^\n]+\nerror: bad\.bin: UNSUPPORTED_FORMAT: Unrecognized file\. This command reads DOCX, XLSX, XLSB and PPTX files\.\n$/,
+  )
+})
+it('once stdout has failed no more files are read', async () => {
+  const x = io({ 'a.pptx': deck, 'b.pptx': deck })
+  const readFile = vi.fn(x.io.readFile)
+  const stdout = vi.fn((_s: string) => false)
+  expect(await runCli(['a.pptx', 'b.pptx'], { ...x.io, readFile, stdout })).toBe(0)
+  expect([readFile.mock.calls.map(([path]) => path), stdout.mock.calls.length]).toEqual([['a.pptx'], 1])
+})
 it('reads stdin once among the files', async () => {
   const x = io({ '-': deck, 'b.xlsx': sheet })
   expect(await runCli(['-', 'b.xlsx'], x.io)).toBe(0)
@@ -805,6 +821,26 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
     expect(await runCli(['a.doc'], x)).toBe(1)
     expect(out.stderr).toBe(
       'error: UNSUPPORTED_FORMAT: DOC files have no native reader. Convert the file to DOCX first, or run the command again with --libreoffice (needs LibreOffice installed).\n',
+    )
+  })
+  it('the JSON formats name the cause of a failed conversion on stderr', async () => {
+    for (const format of ['json', 'jsonl']) {
+      const { out, io: x } = io({ 'a.doc': fakeDoc('exit 1') }, async () => FAKE_SOFFICE)
+      expect(await runCli([`--format=${format}`, 'a.doc', '--libreoffice'], x), format).toBe(1)
+      expect(out.stderr, format).toMatch(
+        /^error: CONVERSION_FAILED: The converter failed to convert the DOC file\. Cause: LibreOffice exited with code 1\. \(x{296}TAIL\)\n$/,
+      )
+      const parsed = JSON.parse(out.stdout)
+      expect((format === 'json' ? parsed : parsed.result).error.code, format).toBe('CONVERSION_FAILED')
+    }
+  })
+  it('--timeout is also the time LibreOffice gets for a file', async () => {
+    const { out, io: x } = io({ 'a.doc': fakeDoc('stall 5000') }, async () => FAKE_SOFFICE)
+    // A signal that never aborts: only the converter's own timeout can end the conversion.
+    const timeout = (_ms: number) => new AbortController().signal
+    expect(await runCli(['a.doc', '--libreoffice', '--timeout=300'], { ...x, timeout })).toBe(1)
+    expect(out.stderr).toBe(
+      'error: CONVERSION_FAILED: The converter failed to convert the DOC file. Cause: LibreOffice did not finish within 300 ms; the process tree was killed.\n',
     )
   })
   it('a LibreOffice lookup that ends after its file timed out is not counted for the next file', async () => {

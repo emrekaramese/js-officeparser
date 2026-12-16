@@ -51,15 +51,17 @@ export function failureMessage(result: ExtractFailure, libreoffice: boolean): st
 
 /**
  * The cause of a failed result on one line: the message of `error.cause` when it is an Error, else its text; undefined
- * when there is none. When the cause has a cause of its own (the end of what LibreOffice printed), its last 300
- * characters follow in parentheses. Every control character becomes a space.
+ * when there is none. When the cause has a cause of its own (the end of what LibreOffice printed) that is not blank,
+ * its last 300 characters follow in parentheses. Every control character becomes a space.
  */
 export function causeLine(result: ExtractFailure): string | undefined {
   const { cause } = result.error
   if (cause === undefined) return undefined
   let line = textOf(cause)
   const inner: unknown = cause instanceof Error ? cause.cause : undefined
-  if (inner !== undefined) line += ` (${tail(textOf(inner), CAUSE_TAIL)})`
+  // LibreOffice may have printed nothing (a timeout, say): no empty parentheses then.
+  const printed = inner === undefined ? '' : tail(textOf(inner), CAUSE_TAIL)
+  if (printed.trim() !== '') line += ` (${printed})`
   return oneLine(line)
 }
 

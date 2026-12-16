@@ -47,6 +47,15 @@ it('adds the cause of a failed conversion and the end of what the converter prin
   expect(causeLine(failure('doc', 'CONVERSION_FAILED', 'm', 'plain\nreason'))).toBe('plain reason')
   expect(causeLine(failure('doc', 'CONVERSION_FAILED'))).toBeUndefined()
 })
+it('writes no parentheses when the converter printed nothing', () => {
+  for (const printed of ['', ' \n '])
+    expect(causeLine(failure('doc', 'CONVERSION_FAILED', 'm', new Error('timed out.', { cause: printed })))).toBe(
+      'timed out.',
+    )
+  // A tail that starts inside a surrogate pair starts after it.
+  const pair = new Error('e', { cause: `😀${'x'.repeat(299)}` })
+  expect(causeLine(failure('doc', 'CONVERSION_FAILED', 'm', pair))).toBe(`e (${'x'.repeat(299)})`)
+})
 it('keeps the message of every other failure', () => {
   for (const [format, code] of [
     ['docx', 'CORRUPT'],
