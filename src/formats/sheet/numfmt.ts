@@ -217,11 +217,16 @@ function bracketText(s: string): string | undefined {
   return /^([<>=]|dbnum|natnum)/i.test(s) ? undefined : ''
 }
 
+/** A fixed text that shows a number's sign itself: a '-' or a parenthesis. */
+const SIGNED = /[-()]/
+
 /**
  * XP-3: the text of `n` by its section of `pattern`; undefined when the plain number is to be written instead: for a
  * number that is not finite or whose absolute value is 1e15 or more, for a section without placeholders, and for a
- * text without a digit. A negative number takes the negative section, without a sign, or the positive one after a
- * '-'; zero takes the zero section, or the positive one. The number is rounded half away from zero on its 15
+ * text without a digit. A negative number takes the negative section, or the positive one after a '-'; a negative
+ * section that writes neither a '-' nor a parenthesis shows the sign only by its color, which the text does not have,
+ * so it is written after a '-' too (decision 20; Excel shows no sign there). Zero takes the zero section, or the
+ * positive one. The number is rounded half away from zero on its 15
  * significant digits (fixedDecimal) to the section's decimals. The integer digits are written after a '0' for each
  * '0' placeholder they leave free on the left (a 0 integer part has no digit of its own), grouped in threes with ','
  * when the section groups; the decimals follow a '.'.
@@ -231,8 +236,9 @@ export function patternText(n: number, pattern: NumPattern): string | undefined 
   let section = pattern.positive
   let sign = ''
   if (n < 0) {
-    if (pattern.negative === undefined) sign = '-'
-    else section = pattern.negative
+    const negative = pattern.negative
+    if (negative === undefined || !(SIGNED.test(negative.prefix) || SIGNED.test(negative.suffix))) sign = '-'
+    if (negative !== undefined) section = negative
   } else if (n === 0) section = pattern.zero ?? section
   if (!section.digits) return undefined
   const { integer, decimals } = section

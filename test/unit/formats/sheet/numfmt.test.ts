@@ -349,8 +349,36 @@ describe('parsePattern and patternText (XP-3)', () => {
       '(0)',
       '(0.00)',
     ])
-    // A negative section is written as it is, without a sign of its own: Excel shows it so, in red.
-    expect([shown('0.00;[Red]0.00', -1234.1), shown('"$"#,##0.00;[Red]"$"#,##0.00', -5)]).toEqual(['1234.10', '$5.00'])
+  })
+
+  // Decision 20: the text has no color, so a sign that only a color shows becomes a '-'.
+  it('writes a minus before a negative number whose section shows its sign only by color', () => {
+    expect([
+      shown('0.00;[Red]0.00', -1234.1),
+      shown('"$"#,##0.00;[Red]"$"#,##0.00', -5),
+      shown('0.00;0.00', -1),
+      shown('#,##0;[Red]#,##0', -42),
+      shown('0.00;0.00;"zero"', -1),
+      // Rounded to zero, as a one-section code writes it.
+      shown('0.00;[Red]0.00', -0.001),
+    ]).toEqual(['-1234.10', '-$5.00', '-1.00', '-42', '-1.00', '-0.00'])
+    // A section that writes its own '-', quoted or not, before or after the digits, or parentheses keeps it: one sign.
+    expect([
+      shown('#,##0;(#,##0)', -1234),
+      shown('0;-0', -5),
+      shown('0;"-"0', -5),
+      shown('0;\\-0', -5),
+      shown('0;0-', -5),
+      shown('0;0\\)', -5),
+      shown('#,##0.00;[Red]-#,##0.00', -1234.5),
+    ]).toEqual(['(1,234)', '-5', '-5', '-5', '5-', '5)', '-1,234.50'])
+    // A positive number and zero are written as before; the zero section gets no sign.
+    expect([shown('0.00;[Red]0.00', 1), shown('0.00;[Red]0.00', 0), shown('0;0;"z"0', 0), shown('0;0;0', -0)]).toEqual([
+      '1.00',
+      '0.00',
+      'z0',
+      '0',
+    ])
   })
 
   it('reads ? as #: a digit only where there is one', () => {

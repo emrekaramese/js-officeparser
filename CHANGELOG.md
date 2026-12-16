@@ -54,7 +54,9 @@
   `maxOutputChars` (at 10, `0.000000000000001` gave 0).
 - A number in an XLSX or XLSB cell is written in `text` as its number format shows it: fixed decimals, the thousands
   separator, leading zeros, currency and other text around the digits, and the sections for negative numbers and zero.
-  `rows` keep the number. The separators are always `,` and `.`.
+  `rows` keep the number. The separators are always `,` and `.`. A negative number whose section writes neither a `-`
+  nor parentheses, and so shows its sign only by a color (`0.00;[Red]0.00`), is written with a `-` before it
+  (`-1234.10`), where Excel shows no sign.
 
 ### Fixed
 

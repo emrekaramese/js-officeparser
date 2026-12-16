@@ -74,7 +74,10 @@ the parts of a format that this package reads:
 
 The separators are always `,` and `.`, whatever language the workbook was saved in: a file does not say which
 separators its reader saw. Colors write nothing, and neither do the spaces and the fill that line a number up in its
-cell (`_)` and `* ` in an accounting format). Dates and times are ISO text and percentages are written like `56%`.
+cell (`_)` and `* ` in an accounting format). A section for negative numbers that writes neither a `-` nor
+parentheses, such as the second section of `0.00;[Red]0.00`, shows the sign only by its color, so `text` writes a `-`
+before the number there (-1234.1 as `-1234.10`), where Excel shows none. Dates and times are ISO text and percentages
+are written like `56%`.
 
 | Format code           | Number           | Text               |
 | --------------------- | ---------------- | ------------------ |

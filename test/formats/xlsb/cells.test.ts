@@ -829,3 +829,16 @@ it('writes the same number text as XLSX for sections, quoted ";", brackets and c
   expect(t(r).text.split('\t')).toEqual(['(1,234.50)', '5 a;b', '€ 1,234.50', '-2.00', '5�', '5x y'])
   await expectParity(spec)
 })
+
+it('writes a minus before a negative number whose section shows its sign only by color, as XLSX does', async () => {
+  const codes = ['0.00;[Red]0.00', '"$"#,##0.00;[Red]"$"#,##0.00', '0.00;0.00', '#,##0;(#,##0)', '0;-0']
+  const values = [-1234.1, -5, -1, -1234, -5]
+  const spec: XlsbSpec = {
+    numFmts: codes.map((code, i) => [164 + i, code] as const),
+    xfs: [0, ...codes.map((_, i) => 164 + i)],
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: values.map((v, i) => ({ c: i + 1, t: 'real', v, s: i + 1 })) }] }],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
+  expect([t(r).text.split('\t'), t(r).rows]).toEqual([['-1234.10', '-$5.00', '-1.00', '(1,234)', '-5'], [values]])
+  await expectParity(spec)
+})
