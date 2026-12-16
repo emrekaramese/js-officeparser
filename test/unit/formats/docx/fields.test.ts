@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { FieldStack } from '../../../../src/formats/docx/fields.ts'
 
 it('shows text only when every open field is in its result', () => {
@@ -212,4 +213,40 @@ it('counts the characters of a MACROBUTTON display text that the instruction lim
   expect([f.end(), f.cut]).toEqual(['', 0])
   expect([f.end(), f.cut]).toEqual(['a'.repeat(240), 60])
   expect([f.end(), f.cut]).toEqual(['', 0])
+})
+it('a MACROBUTTON field shows what the whole instruction would, up to its first 255 characters, however it is split', () => {
+  // The rule as a regular expression, lazy as it was written first; `cut` is what the whole instruction shows past it.
+  const shown = (instruction: string) => /^\s*MACROBUTTON\s+\S+\s+(\S[\s\S]*?)\s*$/i.exec(instruction)?.[1] ?? ''
+  const piece = fc.constantFrom(
+    ...[' ', '\t', '\n', '\r\n', '\v', '\f', '\u00a0', '\u1680', '\u2003', '\u2028', '\u202f', '\u3000', '\ufeff'],
+    ...['\u0085', '\u180e', '\u200b', 'a', 'bc', '"', '\\', 'MACROBUTTON', 'x'.repeat(40), ' '.repeat(40)],
+  )
+  fc.assert(
+    fc.property(
+      // Kept parts that end in the white space after the type, in the macro name or in the white space after it.
+      fc.constantFrom(
+        ' MACROBUTTON ',
+        'MACROBUTTON\t',
+        ' macrobutton  ',
+        ...[' ', 'n', 'n '].map((s) => ` MACROBUTTON ${s.repeat(240)}`),
+      ),
+      fc.array(piece, { maxLength: 150, size: 'max' }),
+      fc.array(fc.nat({ max: 600 }), { maxLength: 6 }),
+      (type, pieces, at) => {
+        const instruction = type + pieces.join('')
+        const ends = [...new Set(at.map((i) => Math.min(i, instruction.length)))].sort((a, b) => a - b)
+        const f = new FieldStack(8, 'p')
+        f.begin()
+        let from = 0
+        for (const end of [...ends, instruction.length]) {
+          f.instruction(instruction.slice(from, end))
+          from = end
+        }
+        const text = f.end()
+        expect(text).toBe(shown(instruction.slice(0, 255)))
+        expect(f.cut).toBe(shown(instruction).length - text.length)
+      },
+    ),
+    { numRuns: 5000 },
+  )
 })

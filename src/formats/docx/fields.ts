@@ -10,8 +10,12 @@ const INSTRUCTION_LENGTH = 255
 const SYMBOL_CODE = /^\s*SYMBOL\s+(0[xX][0-9A-Fa-f]+|[0-9]+)/i
 /** The `\f` switch of a SYMBOL field: its font, quoted or one word. */
 const SYMBOL_FONT = /\\f\s*(?:"([^"]*)"|([^\s\\]+))/i
-/** A MACROBUTTON field (§17.16.5.34): the text it shows, after the name of its macro, trimmed. */
-const MACROBUTTON_TEXT = /^\s*MACROBUTTON\s+\S+\s+(\S[\s\S]*?)\s*$/i
+/**
+ * A MACROBUTTON field (§17.16.5.34): the text it shows, after the name of its macro, to be trimmed at its end
+ * (String.prototype.trimEnd takes the white space `\s` matches). Greedy, so that a match costs one pass: a lazy text
+ * before a trailing `\s*$` was tried again at each of its characters.
+ */
+const MACROBUTTON_TEXT = /^\s*MACROBUTTON\s+\S+\s+(\S[\s\S]*)$/i
 
 /** The first word of an instruction: its first run of characters other than white space. */
 const FIRST_WORD = /^\s*(\S+)/
@@ -31,8 +35,6 @@ const MACRO_PARTS: readonly (readonly [RegExp, MacroPart])[] = [
 ]
 /** A MACROBUTTON instruction whose display text has started. */
 const DISPLAY_STARTED = /^\s*MACROBUTTON\s+\S+\s+\S/i
-/** The white space at the end of a text. */
-const TRAILING_SPACE = /\s*$/
 
 /** The characters past the kept instruction of a field, followed for the display text of a MACROBUTTON one. */
 interface Overflow {
@@ -105,6 +107,13 @@ function isSpace(c: number): boolean {
   )
 }
 
+/** The number of characters of white space (isSpace) at the end of `text`. */
+function trailingSpace(text: string): number {
+  let i = text.length
+  while (i > 0 && isSpace(text.charCodeAt(i - 1))) i--
+  return text.length - i
+}
+
 /**
  * The Overflow of a field whose kept instruction is `instruction` (INSTRUCTION_LENGTH characters), before any
  * character past it: where it ends, for a MACROBUTTON field, and the white space at its end when that is in the display
@@ -116,7 +125,7 @@ function overflowOf(instruction: string): Overflow {
   if (typeOf(instruction) === 'MACROBUTTON') {
     if (DISPLAY_STARTED.test(instruction)) {
       part = 'text'
-      space = TRAILING_SPACE.exec(instruction)?.[0].length ?? 0
+      space = trailingSpace(instruction)
     } else part = MACRO_PARTS.find(([pattern]) => pattern.test(instruction))?.[1] ?? 'none'
   }
   return { part, cut: 0, space }
@@ -311,7 +320,7 @@ export class FieldStack {
     if (type === 'SYMBOL') return symbolFieldText(field.instruction)
     if (type === 'MACROBUTTON') {
       this.#cut = field.overflow?.cut ?? 0
-      return MACROBUTTON_TEXT.exec(field.instruction)?.[1] ?? ''
+      return MACROBUTTON_TEXT.exec(field.instruction)?.[1]?.trimEnd() ?? ''
     }
     return ''
   }
