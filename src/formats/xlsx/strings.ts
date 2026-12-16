@@ -207,9 +207,8 @@ export function isLow(c: number): boolean {
  * - Past that too, no output can show the text (its value in `rows` alone is longer than maxOutputChars). The rest goes
  *   on, decoded, into a TextBuffer of `maxChars` (kind 'cell'), which holds runs of blanks as one space and stops where
  *   no output can show the text: what is held stays bounded. `take` then gives that held form and `long` is true. The
- *   held form tells a number, a shared-string index, a Boolean or a date written with blanks around it, and whether the
- *   cell is filled; a text value it gives is not the cell's text, and the reader does not put it in `rows` (see
- *   SheetBuilder.tooLong, decision 19).
+ *   held form is not the cell's text: it only tells whether the cell is filled, and the reader reads no value from it
+ *   and puts nothing of it in `rows` (see WorksheetReader, SheetBuilder.tooLong, decision 19).
  */
 export class CellText {
   readonly #maxChars: number

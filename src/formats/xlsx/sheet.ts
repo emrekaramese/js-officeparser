@@ -4,7 +4,7 @@ import { detach } from '../../core/strings'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
 import { isTrue } from '../../xml/xsd'
-import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
+import { MAX_COLUMNS, MAX_ROWS, MIN_HELD_TEXT, type SheetBuilder } from '../sheet/builder'
 import { GENERAL, type NumFmt, numberCell } from '../sheet/numfmt'
 import { CellText, TEXTLESS } from './strings'
 
@@ -88,8 +88,8 @@ const XSD_DOUBLE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/
  * and their fraction optional, with or without a time zone.
  */
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(T(\d{2}):(\d{2})(:(\d{2})(\.\d+)?)?)?(Z|[+-]\d{2}:\d{2})?$/
-/** The longest trimmed value read as a number or a date; longer ones stay text. */
-const MAX_PARSED_CHARS = 64
+/** The longest trimmed value read as a number or a date; longer ones stay text. CellText holds that much as written. */
+const MAX_PARSED_CHARS = MIN_HELD_TEXT
 const MIDNIGHT = '00:00:00'
 
 /**
@@ -112,7 +112,7 @@ export interface CellCtx {
   /** The number format of each cell style, by its index (`c@s`). */
   readonly formats: readonly NumFmt[]
   readonly date1904: boolean
-  /** limits.maxOutputChars: what a cell's text holds (see CellText). */
+  /** limits.maxOutputChars: what a cell's text holds (see CellText), at least MIN_HELD_TEXT. */
   readonly maxChars: number
 }
 
@@ -157,9 +157,11 @@ export interface CellCtx {
  * - `d`: the ISO text of the trimmed text when it is an ISO date (isoDate), else the text as it is `[Plan kararı]`;
  * - `str` and `inlineStr`, and a type not known: the text as it is, untrimmed (XLSX-15).
  * A cell's style is `@s` (default 0, as in the schema); a style that is not an index, or that names no style, is
- * General. A value that is the cell's text (all of the above but a number, a shared string, a Boolean and an ISO date)
- * of a text longer than maxOutputChars + 1 once decoded is not held: CellText gives its held form, and the cell goes to
- * sb.tooLong, which cuts the sheet at it (decision 19). Its held form still tells whether the cell is filled.
+ * General. A cell text longer than max(maxOutputChars, MIN_HELD_TEXT) + 1 once decoded is not held: CellText gives
+ * its held form, which is not the text (blanks squeezed, deleted characters gone). No number, shared-string index,
+ * Boolean or date is read from it: such a cell of type `s` names no shared string, of type `b` gives no cell, and every
+ * other type gives the text, so the cell goes to sb.tooLong, which cuts the sheet at it (decision 19). The held form
+ * only tells whether the cell is filled.
  *
  * XLSX-16: a cell with an `x:f` (a shared or array formula without text included) and no cached value is left empty,
  * and counted with sb.formulaResultMissing; one with a cached value gives that value. XLSX-13: a cell with a `@vm`
@@ -248,7 +250,7 @@ export class WorksheetReader implements XmlHandler {
     this.#out = out
     this.#ctx = ctx
     this.#excludedHidden = excludedHidden
-    this.#text = new CellText(ctx.maxChars)
+    this.#text = new CellText(Math.max(ctx.maxChars, MIN_HELD_TEXT))
   }
 
   /** True once an excluded hidden sheet showed its first filled cell (it then throws StopReading). */
@@ -428,7 +430,11 @@ export class WorksheetReader implements XmlHandler {
       case undefined:
       case 'n': {
         const trimmed = raw.trim()
-        const n = trimmed.length <= MAX_PARSED_CHARS && XSD_DOUBLE.test(trimmed) ? Number(trimmed) : Number.NaN
+        // The held form of a long text is not its text: no number is read from it (see the class).
+        const n =
+          !this.#text.long && trimmed.length <= MAX_PARSED_CHARS && XSD_DOUBLE.test(trimmed)
+            ? Number(trimmed)
+            : Number.NaN
         if (!Number.isFinite(n)) return this.#textOf(raw)
         const cell = numberCell(n, this.#format(), this.#ctx.date1904)
         this.#value = cell.value
@@ -437,14 +443,14 @@ export class WorksheetReader implements XmlHandler {
       }
       case 's': {
         const strings = this.#ctx.strings
-        const index = unsignedInt(raw, strings.length)
+        const index = this.#text.long ? undefined : unsignedInt(raw, strings.length)
         if (index !== undefined && index < strings.length) return this.#textValue(strings[index] as string)
         // A value of white space only names nothing, as one that is empty: the cell has no value.
         if (raw.trim() !== '') this.#noString = true
         return false
       }
       case 'b': {
-        const s = raw.trim()
+        const s = this.#text.long ? '' : raw.trim()
         const b = s === '1' || s === 'true' ? true : s === '0' || s === 'false' ? false : undefined
         if (b === undefined) return false
         this.#value = b
@@ -454,7 +460,7 @@ export class WorksheetReader implements XmlHandler {
       case 'e':
         return this.#textOf(raw.trim())
       case 'd': {
-        const date = isoDate(raw.trim())
+        const date = this.#text.long ? undefined : isoDate(raw.trim())
         return date === undefined ? this.#textOf(raw) : this.#textValue(date)
       }
       default:

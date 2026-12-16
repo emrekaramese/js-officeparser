@@ -48,7 +48,10 @@
   it. Such a text was put in `rows` with each run of blanks as one space and its deleted characters dropped, and the
   result was `ok`: at a `maxOutputChars` of 100, `a`, 99 spaces and `b` gave a partial result, `a`, 100 spaces and `b`
   gave `a b`. A text that is that long only as written, such as one with many `_x000D_` escapes, and fits once
-  decoded, is now kept whole in `rows`; it was held squeezed too.
+  decoded, is now kept whole in `rows`; it was held squeezed too. No number, Boolean, shared-string index or date is
+  read from such a text any more (soft hyphens or zero-width spaces between digits were dropped, so `1`, 150 soft
+  hyphens and `2` gave the number 12), and up to 64 characters of a cell's text are read as written at any
+  `maxOutputChars` (at 10, `0.000000000000001` gave 0).
 - A number in an XLSX or XLSB cell is written in `text` as its number format shows it: fixed decimals, the thousands
   separator, leading zeros, currency and other text around the digits, and the sections for negative numbers and zero.
   `rows` keep the number. The separators are always `,` and `.`.

@@ -400,6 +400,12 @@ it('a string cell longer than maxOutputChars + 1 stops the table at its row, as 
   const r = asSuccess(await readXlsbFile(buildXlsb(one('st', crlf)), opts))
   expect([r.status, t(r).rows]).toEqual(['ok', [['a  b\n'.repeat(17)]]])
   await expectParity(one('st', crlf), opts)
+  // Below 64 characters of maxOutputChars, both readers hold 65 as written (MIN_HELD_TEXT): the same cut either way.
+  for (const v of ['x'.repeat(30), 'x'.repeat(66)]) {
+    const small = { limits: { maxOutputChars: 10 } }
+    expect(asSuccess(await readXlsbFile(buildXlsb(one('st', v)), small)).status, String(v.length)).toBe('partial')
+    await expectParity(one('st', v), small)
+  }
 })
 
 it('reads the base text of a rich string cell', async () => {

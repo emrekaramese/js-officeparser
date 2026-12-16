@@ -828,6 +828,31 @@ it('a cell text too long for the output cuts at its row like any cell: rows befo
   ])
 })
 
+it('reads no number, Boolean, shared string or date from the held form of a cell text too long for the output', async () => {
+  const limit = { limits: { maxOutputChars: 100 } }
+  const soft = (n: number) => '&#xAD;'.repeat(n)
+  const zw = (n: number) => '&#x200B;'.repeat(n)
+  const read = async (cell: CellInput, opts: object = limit) => {
+    const r = await book({ sheets: [{ name: 'S', rows: [['x'], [cell]] }] }, opts)
+    const t = r.blocks.find((b): b is TableBlock => b.kind === 'table')
+    return [r.status, r.warnings.map((w) => [w.code, w.limit ?? w.kind]), t?.rows]
+  }
+  const cut = ['partial', [['OUTPUT_TRUNCATED', 'maxOutputChars']], [['x']]]
+  // Soft hyphens and zero-width spaces are deleted from the held form: '1…2' was read as 12, '…1' as TRUE, '…0' as the
+  // first shared string and '…2024-01-15' as a date, with no warning. With 50 the text is held as written: no number.
+  expect(await read({ v: `1${soft(50)}2` })).toEqual(['ok', [], [['x'], [`1${'\u00ad'.repeat(50)}2`]]])
+  expect(await read({ v: `1${soft(150)}2` })).toEqual(cut)
+  expect(await read({ t: 'b', v: `${zw(150)}1` })).toEqual(['ok', [], [['x']]])
+  expect(await read({ t: 'd', v: `${zw(150)}2024-01-15` })).toEqual(cut)
+  expect(await read({ t: 's', v: `${zw(150)}0` })).toEqual(['partial', [['CONTENT_SKIPPED', 'shared-string']], [['x']]])
+  // A number is read whole at any maxOutputChars: up to 64 characters of a cell's text are always held as written.
+  expect(await read({ v: '0.000000000000001' }, { limits: { maxOutputChars: 10 } })).toEqual([
+    'ok',
+    [],
+    [['x'], [1e-15]],
+  ])
+})
+
 it('a cell text longer than maxOutputChars + 1 as written but not once decoded is read whole (decision 19)', async () => {
   // 'a  b' and a CRLF written as _x000D_ and a LF, ten times: 130 characters in the part, 50 decoded. The reader held
   // what passed 101 written characters with its blanks squeezed, and rows got 'a b\na b…' with no warning.

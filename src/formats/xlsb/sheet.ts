@@ -1,7 +1,7 @@
 import type { Cell } from '../../api/types'
 import type { ResultBuilder } from '../../core/result'
 import type { OpcPackage } from '../../opc/package'
-import { MAX_COLUMNS, MAX_ROWS, type SheetBuilder } from '../sheet/builder'
+import { MAX_COLUMNS, MAX_ROWS, MIN_HELD_TEXT, type SheetBuilder } from '../sheet/builder'
 import { errorText } from '../sheet/errors'
 import { numberCell } from '../sheet/numfmt'
 import { decodeRk } from '../sheet/rk'
@@ -76,8 +76,8 @@ export async function readSheet(
  *   warning of kind 'shared-string' as XLSX counts it (CEK-15, XLSB-7);
  * - string (6, 17) and a formula's string (8): the XLWideString, with lf (an empty one is no cell, as XLSX's `<v></v>`);
  *   rich string (62): the XLWideString of its RichStr after the flag byte, with lf: its runs and phonetic text are not
- *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than maxOutputChars + 1 (once
- *   lf made it) goes to sb.tooLong, as XLSX gives one (see #string);
+ *   read. `_xHHHH_` is kept as written (decision 13); nothing is trimmed. A text longer than max(maxOutputChars,
+ *   MIN_HELD_TEXT) + 1 (once lf made it) goes to sb.tooLong, as XLSX gives one (see #string);
  * - Boolean (4, 15, 10): true when the byte is not 0, written `TRUE` and `FALSE`;
  * - error (3, 14, 11): its text (errorText), as value and as text form;
  * - blank (1, 12): no cell.
@@ -112,8 +112,8 @@ class SheetRecords {
   readonly #sb: SheetBuilder
   readonly #c: SheetContext
   readonly #excludedHidden: boolean
-  /** limits.maxOutputChars: what a string cell's text holds (see #string). */
-  readonly #maxChars: number
+  /** The most code units of a string cell's text held as written: max(maxOutputChars, MIN_HELD_TEXT) + 1 (#string). */
+  readonly #maxHeld: number
   readonly #sheetData: RecordBlock
   /** The 1-based row of the last BrtRowHdr, 0 before the first and past row 1,048,576. */
   #row = 0
@@ -151,7 +151,7 @@ class SheetRecords {
     this.#sb = sb
     this.#c = c
     this.#excludedHidden = excludedHidden
-    this.#maxChars = c.out.limits.maxOutputChars
+    this.#maxHeld = Math.max(c.out.limits.maxOutputChars, MIN_HELD_TEXT) + 1
     this.#sheetData = new RecordBlock(BRT.BEGIN_SHEET_DATA, BRT.END_SHEET_DATA, part)
   }
 
@@ -332,7 +332,7 @@ class SheetRecords {
 
   /**
    * Sets #value and #display to the text of a string cell whose XLWideString is `raw`: lf of `raw`, every character
-   * kept for `rows`. When that is longer than #maxChars + 1 code units, no output can show it (its value in `rows` alone
+   * kept for `rows`. When that is longer than #maxHeld code units, no output can show it (its value in `rows` alone
    * passes maxOutputChars): #long is set and the cell goes to sb.tooLong, which cuts the sheet at it (decision 19), as
    * the XLSX reader does for a text longer than that once decoded (CellText). The lengths compared are those of the
    * decoded texts, so the same workbook gives the same result in both formats.
@@ -341,7 +341,7 @@ class SheetRecords {
     // An empty string is no cell, as in XLSX (which never gives an empty raw value).
     if (raw === '') return false
     const text = lf(raw)
-    this.#long = text.length > this.#maxChars + 1
+    this.#long = text.length > this.#maxHeld
     return this.#text(text)
   }
 

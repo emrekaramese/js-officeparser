@@ -29,6 +29,14 @@ export const MAX_ROWS = 1_048_576
 /** The largest column number of a sheet (XLSX: column XFD). */
 export const MAX_COLUMNS = 16_384
 
+/**
+ * The fewest characters of a cell's own text that a reader holds as written, whatever maxOutputChars is: it holds
+ * max(maxOutputChars, MIN_HELD_TEXT) + 1 code units, so that a value a cell type reads from its text (XLSX reads a
+ * number or a date from at most 64 characters) is read whole even at a small limit. A longer text fits no output and
+ * goes to SheetBuilder.tooLong.
+ */
+export const MIN_HELD_TEXT = 64
+
 /** The merge bound of the default limits: DEFAULT_LIMITS.maxCells + MAX_COLUMNS (see SheetBuilder.#visitBound). */
 const DEFAULT_VISITS = DEFAULT_LIMITS.maxCells + MAX_COLUMNS
 
