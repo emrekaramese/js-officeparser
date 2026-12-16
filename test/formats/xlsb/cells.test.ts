@@ -855,6 +855,9 @@ it('counts a dash of any kind, parentheses around the number and CR or DR as the
     '0;"(USD) "0" (approx.)"',
     '0;"(a)"0',
     '0;(0)',
+    '0;"(a) "0")"',
+    '0;(0" (n)"',
+    '0;")("0")"',
   ]
   const values = codes.map(() => -5)
   const spec: XlsbSpec = {
@@ -864,7 +867,10 @@ it('counts a dash of any kind, parentheses around the number and CR or DR as the
   }
   const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
   expect([t(r).text.split('\t'), t(r).rows]).toEqual([
-    ['\u22125', '5 CR', '5 dr', '$(5)', '-5 (approx.)', '-5 CRATES', '-5', '-(USD) 5 (approx.)', '-(a)5', '(5)'],
+    [
+      ...['\u22125', '5 CR', '5 dr', '$(5)', '-5 (approx.)', '-5 CRATES', '-5'],
+      ...['-(USD) 5 (approx.)', '-(a)5', '(5)', '-(a) 5)', '-(5 (n)', ')(5)'],
+    ],
     [values],
   ])
   await expectParity(spec)

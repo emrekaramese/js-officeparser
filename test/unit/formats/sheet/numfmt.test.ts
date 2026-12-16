@@ -450,6 +450,13 @@ describe('parsePattern and patternText (XP-3)', () => {
       shown('0;"(a)"0"(b)"', -5),
       shown('0;")"0"("', -5),
     ]).toEqual(['-(USD) 5 (approx.)', '-(a)5', '-5(b)', '-(a)5(b)', '-)5('])
+    // Each half on its own: a ( closed before the digits, or a ) opened after them, does not enclose the number; a )
+    // before any ( in the text before the digits closes nothing.
+    expect([shown('0;"(a) "0")"', -5), shown('0;(0" (n)"', -5), shown('0;")("0")"', -5)]).toEqual([
+      '-(a) 5)',
+      '-(5 (n)',
+      ')(5)',
+    ])
     // A ( that the text before the digits leaves open and a ) that the text after them has not opened enclose the
     // number, whatever else the two texts hold.
     expect([
