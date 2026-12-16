@@ -343,6 +343,23 @@ describe('parsePattern and patternText (XP-3)', () => {
     expect([shown('+0;-0;0', 5), shown('+0;-0;0', -5), shown('+0;-0;0', 0)]).toEqual(['+5', '-5', '0'])
     expect([shown(ACCOUNTING, 1234.5), shown(ACCOUNTING, -1234.5)]).toEqual(['1,234.50 ₺', '-1,234.50 ₺'])
     expect(shown('"$"#,##0.00_);[Red]\\("$"#,##0.00\\)', -1234.5)).toBe('($1,234.50)')
+    // -0 takes the zero section; a negative number that rounds to zero keeps the negative one.
+    expect([shown('0;-0;"z"0', -0), shown('0;(0)', -0.4), shown('0.00;(0.00)', -0.001)]).toEqual([
+      'z0',
+      '(0)',
+      '(0.00)',
+    ])
+    // A negative section is written as it is, without a sign of its own: Excel shows it so, in red.
+    expect([shown('0.00;[Red]0.00', -1234.1), shown('"$"#,##0.00;[Red]"$"#,##0.00', -5)]).toEqual(['1234.10', '$5.00'])
+  })
+
+  it('reads ? as #: a digit only where there is one', () => {
+    expect([shown('??0', 5), shown('??0', 0), shown('#,??0', 12345), shown('?.00', 0.5)]).toEqual([
+      '5',
+      '0',
+      '12,345',
+      '.50',
+    ])
   })
 
   // Review Focus 4
@@ -398,6 +415,13 @@ describe('parsePattern and patternText (XP-3)', () => {
     '0.,0',
     '0 0',
     'General;[Red]-General',
+    // What gives nothing ends the placeholders too: 0_)0 has a second group of them.
+    '0_)0',
+    '0[Red]0',
+    // A bracket left open, in the text section too, and a numeral system in any case.
+    '0;0;0;[Red',
+    '[dbnum1]0',
+    '[natNum2]0',
   ])('%j has no pattern', (code) => {
     expect(parsePattern(code)).toBeUndefined()
   })

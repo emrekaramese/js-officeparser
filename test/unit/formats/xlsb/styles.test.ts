@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { classifyNumFmt, MAX_PATTERNS } from '../../../../src/formats/sheet/numfmt.ts'
+import { classifyNumFmt, MAX_PATTERNS, parsePattern } from '../../../../src/formats/sheet/numfmt.ts'
 import { GENERAL_STYLES, readStyles } from '../../../../src/formats/xlsb/styles.ts'
 import { concat } from '../../../helpers/common.ts'
 import { brt, pkgOf, rec, xlsbFiles } from '../../../helpers/xlsb.ts'
@@ -50,8 +50,8 @@ it('classifies a format by its id as XLSX does: a code written for the id decide
     xf(46),
     rec(618),
   )
-  expect(kinds(styles, 4)).toMatchObject([
-    { kind: 'number', decimals: 0 },
+  expect(kinds(styles, 4)).toEqual([
+    { kind: 'number', decimals: 0, pattern: parsePattern('0.00') },
     { kind: 'time', decimals: 0 },
     GENERAL,
     { kind: 'duration', decimals: 0 },

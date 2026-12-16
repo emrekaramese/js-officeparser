@@ -1,6 +1,6 @@
 import { DEFAULT_LIMITS } from '../../../../src/api/limits.ts'
 import { HeldBudget } from '../../../../src/core/budget.ts'
-import { MAX_PATTERNS, type NumFmt } from '../../../../src/formats/sheet/numfmt.ts'
+import { MAX_PATTERNS, type NumFmt, parsePattern } from '../../../../src/formats/sheet/numfmt.ts'
 import { StylesReader } from '../../../../src/formats/xlsx/styles.ts'
 import { parseXml } from '../../../../src/xml/parse.ts'
 import { ctx, enc } from '../../../helpers/common.ts'
@@ -84,7 +84,7 @@ describe('beyond the brief', () => {
           '<numFmt numFmtId="170" formatCode="0.00%"/></numFmts>' +
           '<cellXfs><xf numFmtId="14"/><xf numFmtId="170"/></cellXfs></styleSheet>',
       ),
-    ).toMatchObject([f('number'), f('percent', 2)])
+    ).toEqual([{ ...f('number'), pattern: parsePattern('0.00') }, f('percent', 2)])
   })
 
   it('reads numFmts written after cellXfs, ignores elements outside the two paths and keeps the order', async () => {
