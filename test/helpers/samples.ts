@@ -92,17 +92,51 @@ export function largeDocument(format: SampleFormat, n: number, o: LargeOptions =
 const inflateRaw = (c: Uint8Array, size: number): Uint8Array => inflateSync(c, { out: new Uint8Array(size + 1) })
 
 /**
- * A stored largeDocument of `format` that takes more than `minMs` to read here (with a synchronous inflateRaw): `n`
- * starts at 2,000 and doubles, at most eight times, until it does. A fixed size could be read before the scheduler's
- * first 50 ms slice ends on a fast machine. Throws when the read is not `ok` or never takes that long.
+ * A stored largeDocument of `format` that takes more than `minMs` to read here (with a synchronous inflateRaw) and, with
+ * `minTicks`, whose read with the clock standing still reads it at least that often (frozenClockTicks): `n` starts at
+ * 2,000 and doubles, at most eight times, until it does. A fixed size could be read before the scheduler's first 50 ms
+ * slice ends on a fast machine; the ticks do not depend on the machine, so a slow one cannot choose a document too
+ * short for the scheduler's turns while the clock stands still. Throws when the read is not `ok` or never gets that
+ * long.
  */
-export async function longDocument(format: SampleFormat, minMs: number = 200): Promise<Uint8Array> {
+export async function longDocument(
+  format: SampleFormat,
+  minMs: number = 200,
+  minTicks: number = 0,
+): Promise<Uint8Array> {
   for (let n = 2000, k = 0; k <= 8; n *= 2, k++) {
     const doc = largeDocument(format, n, { stored: true })
     const started = performance.now()
     const r = await extract(doc, { inflateRaw })
     if (r.status !== 'ok') break
-    if (performance.now() - started > minMs) return doc
+    if (performance.now() - started > minMs && (minTicks === 0 || (await frozenClockTicks(doc)) >= minTicks)) return doc
   }
-  throw new Error(`too fast to test: ${format}`)
+  throw new Error(`too short to test: ${format}`)
+}
+
+/**
+ * How often reading `doc` (stored, or with a synchronous inflateRaw) reads performance.now() while it stands still, as
+ * in Cloudflare Workers: once when the scheduler is made, then once a tick, so the read gives the event loop a turn
+ * once this passes FROZEN_CLOCK_TICKS + 1. The same bytes tick as often in every runtime. performance.now is put back
+ * as it was.
+ */
+export async function frozenClockTicks(doc: Uint8Array): Promise<number> {
+  const own = Object.getOwnPropertyDescriptor(performance, 'now')
+  const at = performance.now()
+  let readings = 0
+  Object.defineProperty(performance, 'now', {
+    value: () => {
+      readings++
+      return at
+    },
+    configurable: true,
+    writable: true,
+  })
+  try {
+    await extract(doc, { inflateRaw })
+  } finally {
+    if (own === undefined) Reflect.deleteProperty(performance, 'now')
+    else Object.defineProperty(performance, 'now', own)
+  }
+  return readings
 }
