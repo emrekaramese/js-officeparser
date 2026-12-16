@@ -16,17 +16,40 @@ const pages = (): Array<[name: string, dir: URL, text: string]> => [
     .map((f): [string, URL, string] => [`docs/${f}`, DOCS, readFileSync(new URL(f, DOCS), 'utf8')]),
 ]
 
+/**
+ * The one version of this package the docs may name (Plan 16 decision 23): the major version in the jsDelivr address
+ * of the single-file build, which a page loads as it is. It changes with the major version.
+ */
+const PINNED_CDN = 'https://cdn.jsdelivr.net/npm/js-officeparser@2/dist/js-officeparser.min.js'
+
 it('the README and the docs speak in the present tense and promise no release', () => {
   const future =
     /\bplanned\b|\bbeing added\b|\bcoming (soon|in)\b|\bnot available yet\b|\bin a (future|later) release\b|\broadmap\b|\bwill\b|\bsoon\b|\bnot yet\b|\bupcoming\b|\bnext release\b/i
   // A version of this package (2.x.y or 3.x.y, not part of a longer number such as LibreOffice's 26.2.7.3), or a
   // sentence dated by one.
   const version = /(?<![\w.])[23]\.\d+\.\d+(?!\w|\.\d)|\b(?:in|since|from|until|as of|before|after) v?[23]\.\d+\b/i
+  // A version of this package pinned after its name, in an address or an install command (@2, @2.6, @^2, @v3): only
+  // PINNED_CDN, the whole address, may do that.
+  const pinned = /\bjs-officeparser@[v^~<>=]*\d/i
+  const unpinned = (text: string): string => text.split(PINNED_CDN).join('')
+  expect(PINNED_CDN).toContain(`/js-officeparser@${String(pkg.version).split('.')[0]}/`)
   for (const [name, , text] of pages()) {
     expect(text, name).not.toMatch(future)
     // No sentence dates itself by a version of this package: the changelog does that.
     expect(text, name).not.toMatch(version)
+    expect(unpinned(text), name).not.toMatch(pinned)
   }
+  // The pin: the whole address passes, any other one is caught.
+  expect(unpinned(`import { extract } from '${PINNED_CDN}'`)).not.toMatch(pinned)
+  for (const said of [
+    'https://cdn.jsdelivr.net/npm/js-officeparser@3/dist/js-officeparser.min.js',
+    'https://cdn.jsdelivr.net/npm/js-officeparser@2/dist/index.js',
+    'https://cdn.jsdelivr.net/npm/js-officeparser@2.6/dist/js-officeparser.min.js',
+    'https://unpkg.com/js-officeparser@2/dist/js-officeparser.min.js',
+    'npm install js-officeparser@^2',
+    'npm install js-officeparser@v2',
+  ])
+    expect(unpinned(said), said).toMatch(pinned)
   // The patterns themselves: what they catch, and the version numbers of other software they let through.
   for (const said of [
     'XLS files will be read natively.',
