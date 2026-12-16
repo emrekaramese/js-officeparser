@@ -120,12 +120,25 @@ it('vertical merges far to the right are followed for the cells read, not for th
   expect([r.status, r.warnings.map((x) => [x.code, x.limit])]).toEqual(['partial', [['OUTPUT_TRUNCATED', 'maxCells']]])
 })
 it('the vertical merges of a row of 300,000 cells are held as one number each', async () => {
-  // Two rows of 300,000 empty cells that open a vertical merge, in a file of some 100 kB: the merges of the row above
-  // and of the row being read are each a list of their positions. As sets of numbers they held some 22 MiB.
+  // Two rows of 300,000 empty cells that open a vertical merge, in a file of some 100 kB, in a table inside a cell:
+  // flattened into its text, it is not cut by maxCells, so at the default limits every position is followed. The
+  // merges of the row above and of the row being read are each a list of their positions. As sets of numbers they
+  // held some 22 MiB.
+  const cell = '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr></w:tc>'
+  const inner = w.tbl(w.tr(cell.repeat(300_000)).repeat(2))
+  const body = w.tbl(w.tr(w.tc(inner + w.para('')))) + w.para('son')
+  const { held, r } = await heldWhileReading(buildDocx({ body }))
+  expect(held).toBeLessThan(12 * MiB)
+  expect([r.status, r.text]).toEqual(['ok', 'son'])
+})
+it('with a small maxCells, a row follows the vertical merges of its first 1,024 positions only, as PPTX does', async () => {
+  // The same two rows as a table of its own at maxCells 1,000: a row with a cell past position 1,000 could never be
+  // output, so the merges are not followed past position 1,023 (mergedColumns). Following all 300,000 positions of each
+  // row held some 7.7 MiB here; now about 1.9 MiB.
   const cell = '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr></w:tc>'
   const body = w.tbl(w.tr(cell.repeat(300_000)).repeat(2)) + w.para('son')
   const { held, r } = await heldWhileReading(buildDocx({ body }), { limits: { maxCells: 1000 } })
-  expect(held).toBeLessThan(12 * MiB)
+  expect(held).toBeLessThan(4 * MiB)
   expect([r.status, r.text]).toEqual(['ok', 'son'])
 })
 it('a header referenced by hundreds of sections is read once', async () => {

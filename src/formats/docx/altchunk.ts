@@ -248,12 +248,13 @@ async function readBody(
   const styles = await firstOf(pkg, rels, 'styles', StyleSheet.EMPTY, readStyles)
   const numbering = await firstOf(pkg, rels, 'numbering', Numbering.EMPTY, readNumbering)
   const smartArt = await readDiagrams(pkg, mainPart, rels, within(out, part), new Set([partKey(mainPart)]))
-  const { maxOutputChars: maxChars, maxXmlDepth: maxDepth } = pkg.ctx.limits
+  const { maxOutputChars: maxChars, maxXmlDepth: maxDepth, maxCells } = pkg.ctx.limits
   const env: StoryEnv = {
     part,
     root: 'document',
     maxChars,
     maxDepth,
+    maxCells,
     styles,
     numbering,
     includeHidden: out.includeHidden,

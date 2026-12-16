@@ -12,7 +12,10 @@
   `columnNumbers` skips the others. `maxCells` counts rows × kept columns, so one cell far to the right no longer cuts a
   sheet.
 - DOCX tables: a vertically merged cell past the 1,024th grid column is read like the others: a continuation with no
-  merge above it is a cell of its own there too. Its text was dropped without a warning.
+  merge above it is a cell of its own there too. Its text was dropped without a warning. A row follows its vertical
+  merges in its first `maxCells` + 1 grid columns, and at least in its first 1,024, as a PPTX table does: past them a
+  continuation is a cell of its own. A table that wide is cut by `maxCells` with a warning; a table inside a cell now
+  writes such a cell's text into that cell, where a merge above it hid it.
 - DOCX: the display text of a `MACROBUTTON` field is still cut where its instruction passes 255 characters, but the
   characters cut are now reported in a `CONTENT_SKIPPED` warning of kind `'field'` (one per part, their number in
   `count`), and the result is partial; where a field that never ends hides the field, they count with what it hides.

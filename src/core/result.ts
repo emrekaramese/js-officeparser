@@ -961,6 +961,24 @@ function rowExtra(row: readonly Cell[]): number {
 }
 
 /**
+ * The columns whose vertical merges a table reader follows whatever maxCells is: more than any Office application
+ * writes (PowerPoint allows 75, Word 63), and few enough to cost nothing.
+ */
+const MERGED_COLUMNS = 1024
+
+/**
+ * The columns of a table row, from the first, whose vertical merges a table reader follows (a PPTX `rowSpan`, a DOCX
+ * `w:vMerge`): max(floor(maxCells) + 1, MERGED_COLUMNS). A row that has a cell past floor(maxCells) + 1 columns is
+ * wider than any row addTable can output, so that table is cut, with a warning, at its first row (a table flattened
+ * into a DOCX cell's text excepted: it is not cut by maxCells). Past those columns a cell that a merge from above would
+ * cover is read as a cell of its own, and what a row holds of its merges is bounded by the output limit, not by the
+ * cells it has.
+ */
+export function mergedColumns(maxCells: number): number {
+  return Math.max(Math.floor(maxCells) + 1, MERGED_COLUMNS)
+}
+
+/**
  * Whether a table cell holds text: null never does, a number or a boolean always does, a string does when its
  * normalized text is not empty. The one test of table text: addTable, the probe and the table readers (hidden-table
  * counts, TableReader.rows()) all use it, so they agree on which tables produce text. A normalized cell gives the same

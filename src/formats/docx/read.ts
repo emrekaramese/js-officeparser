@@ -29,7 +29,7 @@ interface Reading {
   /** What the recordings of the document's altChunks may hold, all of them together (see readChunks). */
   readonly budget: RecordBudget
   /** What the story readers of the document share. */
-  readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
+  readonly env: Pick<StoryEnv, 'maxChars' | 'maxDepth' | 'maxCells' | 'styles' | 'numbering' | 'includeHidden' | 'stop'>
 }
 
 /**
@@ -68,7 +68,7 @@ export const readDocx: FormatReader = async (pkg, mainPart, out) => {
     sink: new WordprocBuilder(out),
     seen: new Set([partKey(mainPart)]),
     budget: { chars: maxChars, events: maxBlocks + maxCells, blocks: maxBlocks, entries: pkg.zip.entries.length },
-    env: { maxChars, maxDepth, styles, numbering, includeHidden: out.includeHidden, stop },
+    env: { maxChars, maxDepth, maxCells, styles, numbering, includeHidden: out.includeHidden, stop },
   }
   const env = await storyEnv(doc, mainPart, 'document', rels, (id) => sectionKind(rels, id))
   const body = new StoryReader(doc.sink, env)

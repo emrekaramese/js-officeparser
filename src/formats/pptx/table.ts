@@ -1,4 +1,4 @@
-import { cellHasText } from '../../core/result'
+import { cellHasText, mergedColumns } from '../../core/result'
 import { normalizeText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
 import type { XmlAttrs, XmlHandler, XmlName } from '../../xml/parse'
@@ -14,12 +14,6 @@ const CELL = 2
 const BODY = 3
 
 const INTEGER = /^[+-]?\d+$/
-
-/**
- * The columns whose rowSpan coverage is tracked whatever maxCells is: more than any Office application writes
- * (PowerPoint allows 75), and few enough to cost nothing.
- */
-const TRACKED_COLUMNS = 1024
 
 /** A `gridSpan` or `rowSpan`: a decimal integer; 1 when absent, not an integer, or below 1. */
 function spanOf(value: string | undefined): number {
@@ -54,10 +48,10 @@ function firstText(row: readonly GridCell[]): string | undefined {
  * first one it cannot, so addTable cuts them where it would cut the whole table. When the whole table has text only
  * where rows() does not return it, rows() adds one more row holding that text: addTable never outputs it, but the
  * table is then cut (reported as truncated) rather than dropped as empty, as the whole table would be. The columns a
- * `rowSpan` covers are tracked up to the first max(floor(maxCells) + 1, TRACKED_COLUMNS) columns, whether their cells
- * are stored or not, so that maxCells does not change which cells have text; past them a covered cell's text counts.
- * A cell's text is held in a TextBuffer bounded by `maxChars` (limits.maxOutputChars): a cell whose line no output can
- * show is cut where that is known, which changes no output (its row is never output).
+ * `rowSpan` covers are tracked up to the first max(floor(maxCells) + 1, 1024) columns (mergedColumns), whether their
+ * cells are stored or not, so that maxCells does not change which cells have text; past them a covered cell's text
+ * counts. A cell's text is held in a TextBuffer bounded by `maxChars` (limits.maxOutputChars): a cell whose line no
+ * output can show is cut where that is known, which changes no output (its row is never output).
  *
  * A state machine over the element depth; the work per cell is constant.
  */
@@ -109,7 +103,7 @@ export class TableReader implements XmlHandler {
     this.#maxChars = maxChars
     this.#cellText = new TextBuffer(maxChars, 'cell')
     this.#cap = Math.floor(maxCells) + 1
-    this.#trackedColumns = Math.max(this.#cap, TRACKED_COLUMNS)
+    this.#trackedColumns = mergedColumns(maxCells)
   }
 
   start(name: XmlName, attrs: XmlAttrs): void {

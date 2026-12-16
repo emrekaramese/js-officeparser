@@ -1,5 +1,5 @@
 import type { SkippedKind, WarningKind } from '../../api/types'
-import type { OutputLimit } from '../../core/result'
+import { mergedColumns, type OutputLimit } from '../../core/result'
 import { detach } from '../../core/strings'
 import { hasText, TextBuffer } from '../../text/normalize'
 import { NS } from '../../xml/namespaces'
@@ -40,6 +40,8 @@ export interface StoryEnv {
   readonly maxChars: number
   /** limits.maxXmlDepth: the most fields open at once (FieldStack). */
   readonly maxDepth: number
+  /** limits.maxCells: the positions of a table row whose vertical merges are followed (mergedColumns). */
+  readonly maxCells: number
   /** The document's styles: they decide which paragraphs are headings, and give paragraphs their numbering. */
   readonly styles: StyleSheet
   /** The document's numbering definitions: they decide which paragraphs are list items. */
@@ -262,8 +264,9 @@ interface OpenRow {
   /**
    * The positions where its cells open or continue a vertical merge (see StoryReader.#beginCell), in increasing order
    * (each cell decided takes at least one position); undefined while there is none, so a row without one holds no
-   * list. Each cell read adds at most one position, so the list holds no more than the row has cells, however far to
-   * the right they are, and one number for each.
+   * list. Each cell read adds at most one position, and only one of the positions whose merges are followed
+   * (mergedColumns), so the list holds no more numbers than the row has cells or a row the output can hold has
+   * positions (at least 1,024), however far to the right its cells are.
    */
   merges: number[] | undefined
 }
@@ -640,6 +643,11 @@ const CHARACTERS: ReadonlyMap<string, string> = new Map([
 export class StoryReader implements XmlHandler {
   readonly #sink: WordprocSink
   readonly #env: StoryEnv
+  /**
+   * The grid positions of a row, from 0, whose vertical merges are followed (mergedColumns of limits.maxCells): past
+   * them a `w:vMerge` continuation is a cell of its own, and a row holds no merge (see #beginCell).
+   */
+  readonly #mergedColumns: number
   /** The number of open elements. */
   #depth = 0
   /**
@@ -736,6 +744,7 @@ export class StoryReader implements XmlHandler {
   constructor(sink: WordprocSink, env: StoryEnv) {
     this.#sink = sink
     this.#env = env
+    this.#mergedColumns = mergedColumns(env.maxCells)
     this.#blockText = new TextBuffer(env.maxChars, 'block')
     this.#cellText = new TextBuffer(env.maxChars, 'cell')
     this.#fields = new FieldStack(env.maxDepth, env.part)
@@ -1130,9 +1139,11 @@ export class StoryReader implements XmlHandler {
   /**
    * Decides the open `cell`: deleted (`w:cellDel`: skipped with no event, as a deleted row, and taking no position),
    * covered (its content is skipped) or read. A `w:vMerge` continuation covers only where the row read above opens or
-   * continues a vertical merge at the cell's grid position (DOCX-22), at any position. A cell read is the first one of
-   * the content of a `row` checkbox whose text is not read when that checkbox's state has not been given to a cell
-   * yet: it gets it.
+   * continues a vertical merge at the cell's grid position (DOCX-22), at a position whose merges are followed
+   * (mergedColumns, as PPTX's rowSpan): past them it is a cell of its own. A row with a cell there is wider than
+   * maxCells allows, so its table is cut with a warning; a table flattened into a cell's text writes the cell's text,
+   * which a merge would have covered. A cell read is the first one of the content of a `row` checkbox whose text is
+   * not read when that checkbox's state has not been given to a cell yet: it gets it.
    */
   #beginCell(cell: OpenCell): void {
     if (cell.deleted) {
@@ -1144,9 +1155,11 @@ export class StoryReader implements XmlHandler {
     const span = gridCount(cell.span, 1)
     const at = row.at
     row.at += spanAt(span, knownColumns(table.columns), at)
-    // A continuation covers only where the row above has a merge at this position (DOCX-22).
-    const vCovered = cell.vMerge === true && mergedAt(table, at)
-    if (cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
+    // A continuation covers only where the row above has a merge at this position (DOCX-22), among the positions
+    // whose merges are followed.
+    const followed = at < this.#mergedColumns
+    const vCovered = followed && cell.vMerge === true && mergedAt(table, at)
+    if (followed && cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
       row.merges ??= []
       row.merges.push(at)
     }

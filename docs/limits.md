@@ -36,7 +36,11 @@ a limit off.
   or `maxBlocks` for its blocks and its table cells alike.
 - **Merged ranges.** An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` +
   16,384 of them (in a list that grows by doubling), so a sheet with millions of merged ranges holds up to about 134 MB
-  at the default limits (briefly up to about 200 MB while the list grows), even when it has little text.
+  at the default limits (briefly up to about 200 MB while the list grows), even when it has little text. A DOCX or PPTX
+  table follows its vertical merges in the first `maxCells` + 1 columns of a row, and at least in the first 1,024; past
+  them, a cell that a merge from above would cover is read as a cell of its own. A row that wide does not fit
+  `maxCells`, so its table is cut there with a warning, except a table inside a cell of a DOCX table: that is written
+  into the cell's text, with the text of such a cell.
 - **Metadata.** The output limits do not count `metadata`. Instead, each of its text properties keeps at most its
   first 65,536 characters, without a warning.
 

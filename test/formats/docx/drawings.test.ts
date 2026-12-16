@@ -417,6 +417,7 @@ describe('choices the rules leave open', () => {
         root: 'document',
         maxChars,
         maxDepth: 32,
+        maxCells: 1000,
         styles: StyleSheet.EMPTY,
         numbering: Numbering.EMPTY,
         includeHidden: false,

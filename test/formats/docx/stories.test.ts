@@ -523,6 +523,7 @@ describe('StoryReader.sections', () => {
       sectionKind,
       maxChars: 1000,
       maxDepth: 32,
+      maxCells: 1000,
       styles: StyleSheet.EMPTY,
       numbering: Numbering.EMPTY,
       includeHidden: false,
