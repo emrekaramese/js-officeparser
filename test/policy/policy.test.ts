@@ -293,4 +293,10 @@ it('SECURITY.md says which versions get fixes, how to report, what to expect and
   for (const heading of ['Supported versions', 'Reporting a vulnerability', 'What to expect', 'Scope'])
     expect(security).toContain(`\n## ${heading}\n`)
   expect(security).toContain('/security/advisories/new')
+  // In scope: the library, the command-line tool reading a file and the code of js-officeparser/libreoffice; out of
+  // scope: LibreOffice itself (Plan 16 decision 24).
+  const [inScope = '', outOfScope] = security.slice(security.indexOf('\n## Scope\n')).split('\nOut of scope:\n')
+  for (const part of ['`extract`', 'command-line tool', 'the code of `js-officeparser/libreoffice`'])
+    expect(inScope, part).toContain(part)
+  expect(outOfScope).toMatch(/^\n- LibreOffice itself\./)
 })

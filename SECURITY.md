@@ -32,6 +32,15 @@ In scope, for a file given to `extract`, `extractText` or `detectFormat` under t
 - access to the network, the file system or global objects by the core entry points;
 - output that holds content from outside the file.
 
+Also in scope:
+
+- what the command-line tool does while it reads a file: control characters of a document that reach the terminal,
+  output other than what [the command-line page](docs/cli.md) describes, a wrong exit code, and a `--timeout` that does
+  not stop the extraction;
+- the code of `js-officeparser/libreoffice` itself: how it starts the LibreOffice process (its arguments and its
+  environment), how it isolates it (its own profile, macros off, links not updated) and its temporary folders and
+  files, which hold a copy of the document.
+
 Out of scope:
 
 - LibreOffice itself. `js-officeparser/libreoffice` starts LibreOffice as a child process; a vulnerability in

@@ -9,7 +9,8 @@
   `--timeout=<ms>`, `--strict` (exit code 3 for a partial result) and `--`.
 - `dist/js-officeparser.min.js`: the root entry point as one minified ES module, for a script tag or a CDN URL.
 - The package ships `docs/` and `SECURITY.md`; `SECURITY.md` states the supported versions, what to expect after a
-  report and what is in scope.
+  report and what is in scope: the library, the command-line tool reading a file and the code of
+  `js-officeparser/libreoffice`, not LibreOffice itself.
 - CI checks in workerd, the Cloudflare Workers runtime, that an `AbortSignal.timeout` stops a long DOCX, XLSX, PPTX or
   XLSB file in the middle of the parse, also with `performance.now()` held still as on Workers.
 
