@@ -354,7 +354,7 @@ export interface Warning {
    * `word/afchunk.docx!/word/diagrams/data1.xml`; the other warnings of an embedded document name the embedded part.
    */
   part?: string
-  /** UNSUPPORTED_CONTENT and CONTENT_SKIPPED only; the README lists the kinds of each. May grow in minor releases. */
+  /** UNSUPPORTED_CONTENT and CONTENT_SKIPPED only; docs/result.md lists the kinds of each. May grow in minor releases. */
   kind?: 'chart' | 'ole' | 'altchunk' | 'richvalue' | 'image' | 'field' | 'cell-order' | 'shared-string'
   /** OUTPUT_TRUNCATED only. */
   limit?: 'maxOutputChars' | 'maxBlocks' | 'maxCells' | 'maxRows'
