@@ -426,6 +426,12 @@ describe('parsePattern and patternText (XP-3)', () => {
       shown('0;0" CRé"', -5),
       shown('0;"ÉDR "0', -5),
     ]).toEqual(['-5 CRATES', '-5 ACCR', '-5 DR2', '-5 CRé', '-ÉDR 5'])
+    // A combining mark belongs to the letter before it: R with an acute accent written as R and U+0301 is not R.
+    expect([shown('0;0" CR\u0301"', -5), shown('0;"E\u0301DR "0', -5), shown('0;0" CR \u0301"', -5)]).toEqual([
+      '-5 CR\u0301',
+      '-E\u0301DR 5',
+      '5 CR \u0301',
+    ])
     // A '-' that aligns, fills or names a locale still writes nothing; a hyphen (U+2010) is not a minus sign.
     expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;"\u2010"0', -5)]).toEqual([
       '-5',
