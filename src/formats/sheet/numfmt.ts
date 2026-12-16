@@ -75,7 +75,7 @@ export function patternBudget(): PatternBudget {
   return { left: MAX_PATTERNS }
 }
 
-/** What a reader that holds `pattern` is charged for it: HELD.numberPattern, plus 2 per UTF-16 code unit of its texts. */
+/** What a reader holding `pattern` is charged for it: HELD.numberPattern, plus 2 per UTF-16 code unit of its texts. */
 export function patternBytes(pattern: NumPattern): number {
   let units = 0
   for (const s of [pattern.positive, pattern.negative, pattern.zero])
@@ -95,11 +95,11 @@ export function patternBytes(pattern: NumPattern): number {
  *   the decimals, which are '0's only.
  * Anything else has no pattern: a bracket that starts with `<`, `>`, `=`, `DBNum` or `NatNum` (any case), an unclosed
  * bracket, any other ',' (it scales the number), a second '.', a '.' with no decimal after it (Excel writes the point),
- * '#' or '?' among the decimals, placeholders after fixed text that follows placeholders, a fifth section, and every
- * other character (`%`, `@`, `E`, letters, the digits 1 to 9). The fixed text before the placeholders is the prefix,
- * the text after them the suffix; each is at most MAX_AFFIX characters, the integer placeholders at most
- * MAX_PLACEHOLDERS and the decimals at most MAX_DECIMALS. The pattern and its sections are frozen, their texts
- * detached from the code.
+ * '#' or '?' among the decimals, a second group of placeholders (after fixed text or an item that gives nothing that
+ * follows placeholders: `0 0` and `0_)0`), a fifth section, and every other character (`%`, `@`, `E`, letters, the
+ * digits 1 to 9). The fixed text before the placeholders is the prefix, the text after them the suffix; each is at
+ * most MAX_AFFIX characters, the integer placeholders at most MAX_PLACEHOLDERS and the decimals at most MAX_DECIMALS.
+ * The pattern and its sections are frozen, their texts detached from the code.
  */
 export function parsePattern(code: string): NumPattern | undefined {
   const sections: NumSection[] = []
@@ -167,6 +167,7 @@ function readSection(code: string, from: number): readonly [NumSection, number] 
       if (text === undefined) return undefined
     } else if (c === '0' || c === '#' || c === '?') {
       if (state === DECIMALS && c === '0' && decimals < MAX_DECIMALS) decimals++
+      // Else: '#' or '?' among the decimals, a decimal past MAX_DECIMALS, a second group, or too many placeholders.
       else if (state > INTEGER || integer.length === MAX_PLACEHOLDERS) return undefined
       else {
         integer += c === '0' ? '0' : '#'

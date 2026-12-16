@@ -39,11 +39,10 @@ type Section = typeof NONE | typeof NUM_FMTS | typeof CELL_XFS
  *
  * A custom format is classified as it is read and its code is not kept: what is held for each id is a shared NumFmt
  * constant or, for a number whose code has a pattern (at most MAX_PATTERNS for the part, each text in it at most
- * MAX_AFFIX characters), that pattern; a long format code costs nothing once read. Of numFmts with the same id the
- * last counts; one whose id is not a format id, or that has no `formatCode`, is dropped. Each cell XF
- * (HELD.cellFormat), each custom format of an id not read before (HELD.numberFormat) and each pattern (patternBytes) is
- * charged to `held` before it is stored; `heldBytes` is what the reader charged, for its caller to give back when the part is skipped. A state
- * machine over the element depth.
+ * MAX_AFFIX characters), that pattern. Of numFmts with the same id the last counts; one whose id is not a format id,
+ * or that has no `formatCode`, is dropped. Each cell XF (HELD.cellFormat), each custom format of an id not read before
+ * (HELD.numberFormat) and each pattern (patternBytes) is charged to `held` before it is stored; `heldBytes` is what
+ * the reader charged, for its caller to give back when the part is skipped. A state machine over the element depth.
  */
 export class StylesReader implements XmlHandler {
   readonly #part: string
