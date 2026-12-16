@@ -77,6 +77,19 @@ it('tests on the lowest supported Node, on 24, on 26 and on the current one, and
     ]),
   ).toBe(true)
 })
+it('runs the test suite on macOS and Windows in a workflow of its own (roadmap v2 §7.5)', () => {
+  const os = readFileSync('.github/workflows/os.yml', 'utf8')
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+  expect(os).toMatch(/^ {8}os: \[macos-latest, windows-latest\]$/m)
+  expect(os).toMatch(/^ {4}runs-on: \$\{\{ matrix\.os \}\}$/m)
+  expect(os).toMatch(/^permissions:\n {2}contents: read$/m)
+  expect(os).toContain('persist-credentials: false')
+  expect(os).toMatch(/- run: pnpm install --frozen-lockfile\n {6}- run: pnpm test\n/)
+  // The same actions, at the same versions, as the CI workflow.
+  const actions = (text: string): string[] => [...text.matchAll(/^\s+- uses: (\S+)/gm)].map((m) => m[1] as string)
+  expect(actions(os)).toHaveLength(3)
+  for (const action of actions(os)) expect(actions(ci), action).toContain(action)
+})
 it('reads the corpus through the built package, on Node 24 and on the lowest supported Node (roadmap v2 §7.2)', () => {
   const corpus = jobsOf('ci.yml').get('corpus') ?? ''
   expect(

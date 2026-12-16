@@ -1,0 +1,34 @@
+# The test suite on macOS and Windows (roadmap v2 §7.5), in a workflow of its own: a failure here says something about
+# those systems only. On Windows, the tests that start a process skip themselves.
+name: OS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Every job has a time limit (TEST-22); these runners are slower than the Linux ones of the CI workflow.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Before setup-node, so that its pnpm cache finds pnpm. The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
