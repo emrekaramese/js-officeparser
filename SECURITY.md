@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Security fixes are released for the latest minor release of the 2.x line. Older releases get no fixes; update to the
-latest release.
+Security fixes are released for the latest minor release of the current major version. Older releases get no fixes;
+update to the latest release.
 
 ## Reporting a vulnerability
 
