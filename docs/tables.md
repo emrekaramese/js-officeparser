@@ -73,22 +73,25 @@ the parts of a format that this package reads:
 - separate sections for negative numbers and for zero, as in `#,##0.00;(#,##0.00)`.
 
 The separators are always `,` and `.`, whatever language the workbook was saved in: a file does not say which
-separators its reader saw. Dates and times are ISO text and percentages are written like `56%`.
+separators its reader saw. Colors write nothing, and neither do the spaces and the fill that line a number up in its
+cell (`_)` and `* ` in an accounting format). Dates and times are ISO text and percentages are written like `56%`.
 
-| Format code           | Number  | Text          |
-| --------------------- | ------- | ------------- |
-| `0.00`                | 1234.5  | `1234.50`     |
-| `#,##0`               | 1234567 | `1,234,567`   |
-| `#,##0.00\ "TL"`      | 1234.5  | `1,234.50 TL` |
-| `"₺"#,##0.00`         | 99.9    | `₺99.90`      |
-| `[$€-407] #,##0.00`   | 1234.5  | `€ 1,234.50`  |
-| `00000`               | 501     | `00501`       |
-| `#,##0.00;(#,##0.00)` | -1234.5 | `(1,234.50)`  |
-| `0.0" kg"`            | 12.5    | `12.5 kg`     |
-| `# ?/?`               | 0.5     | `0.5`         |
+| Format code           | Number           | Text               |
+| --------------------- | ---------------- | ------------------ |
+| `0.00`                | 1234.5           | `1234.50`          |
+| `#,##0`               | 1234567          | `1,234,567`        |
+| `#,##0.00\ "TL"`      | 1234.5           | `1,234.50 TL`      |
+| `"₺"#,##0.00`         | 99.9             | `₺99.90`           |
+| `[$€-407] #,##0.00`   | 1234.5           | `€ 1,234.50`       |
+| `00000`               | 501              | `00501`            |
+| `#,##0.00;(#,##0.00)` | -1234.5          | `(1,234.50)`       |
+| `0.0" kg"`            | 12.5             | `12.5 kg`          |
+| `# ?/?`               | 0.5              | `0.5`              |
+| `_("$"* #,##0.00_)`   | 1234.5           | `$1,234.50`        |
+| `#,##0`               | 1000000000000000 | `1000000000000000` |
 
 A number whose format uses anything else is written as the plain number, with up to 15 significant digits: fractions,
 scientific notation, conditions such as `[>=100]`, a comma that scales the number (`#,##0,`), optional decimals
 (`0.0#`), several groups of digits (`000-000`), durations (`[h]:mm`), and the built-in currency and accounting formats
 when the file does not write their code. A section without digits, such as `"-"` for zero, also gives the plain
-number, so that a value is never hidden.
+number, so that a value is never hidden. So does a number of 10¹⁵ or more, whatever its format.
