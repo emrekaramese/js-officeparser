@@ -2,6 +2,7 @@
 import { constants, createReadStream } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
 import { locateSoffice } from './cli/locate'
+import { crashLine } from './cli/messages'
 import { packageVersion } from './cli/package-version'
 import { readBounded } from './cli/read-bounded'
 import { type CliIo, runCli } from './cli/run'
@@ -82,7 +83,7 @@ runCli(argv, io, { signal: controller.signal }).then(
   },
   (err) => {
     removeHandlers()
-    process.stderr.write(`error: ${String(err)}\n`)
+    process.stderr.write(crashLine(err))
     process.exitCode = 2
   },
 )

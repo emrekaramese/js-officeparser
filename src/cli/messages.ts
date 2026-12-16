@@ -73,6 +73,20 @@ export function oneLine(s: string): string {
   return s.replace(/\p{Cc}/gu, ' ')
 }
 
+/**
+ * The line the command writes to stderr when it fails in a way it does not expect (a bug): `error: ` and the value as
+ * String gives it, on one line and inert in a terminal (oneLine), since a message may quote the document. Never throws.
+ */
+export function crashLine(err: unknown): string {
+  let text: string
+  try {
+    text = String(err)
+  } catch {
+    text = 'unknown error'
+  }
+  return `error: ${oneLine(text)}\n`
+}
+
 /** The message of an Error, the text of any other value; never throws. */
 function textOf(value: unknown): string {
   try {

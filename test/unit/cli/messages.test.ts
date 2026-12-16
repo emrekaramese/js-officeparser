@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { ExtractFailure } from '../../../src/api/types.ts'
-import { causeLine, failureMessage, NEEDS_CONVERTER, READS } from '../../../src/cli/messages.ts'
+import { causeLine, crashLine, failureMessage, NEEDS_CONVERTER, READS } from '../../../src/cli/messages.ts'
 import { EXTRACTOR_VERSION, extract } from '../../../src/index.ts'
 
 function failure(format: string, code: string, message = 'core message', cause?: unknown): ExtractFailure {
@@ -93,4 +93,18 @@ it('lists as needing a converter exactly the files extract does not read without
       'UNSUPPORTED_FORMAT',
     ])
   }
+})
+it('crashLine writes an error the command did not expect on one line, inert in a terminal, and never throws', () => {
+  // Only a bug reaches the line src/cli.ts writes when runCli rejects; its message may still quote the document.
+  const ESC = String.fromCharCode(0x1b)
+  expect(crashLine(new TypeError(`bad ${ESC}[31mred${ESC}[0m\r\nnext`))).toBe(
+    'error: TypeError: bad  [31mred [0m  next\n',
+  )
+  expect(crashLine('plain')).toBe('error: plain\n')
+  const hostile = {
+    toString(): string {
+      throw new Error('no text')
+    },
+  }
+  expect(crashLine(hostile)).toBe('error: unknown error\n')
 })
