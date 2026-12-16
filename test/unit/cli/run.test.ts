@@ -807,6 +807,31 @@ describe.skipIf(process.platform === 'win32')('--libreoffice', () => {
       'error: UNSUPPORTED_FORMAT: DOC files have no native reader. Convert the file to DOCX first, or run the command again with --libreoffice (needs LibreOffice installed).\n',
     )
   })
+  it('a LibreOffice lookup that ends after its file timed out is not counted for the next file', async () => {
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const first = new AbortController()
+    // The lookup outlives the timeout of a.doc and ends while b.pdf is read.
+    const locate = vi.fn(async () => {
+      first.abort(new DOMException('timed out', 'TimeoutError'))
+      await gate
+      return undefined
+    })
+    const x = io({ 'a.doc': doc(), 'b.pdf': enc('%PDF-1.4') }, locate)
+    let calls = 0
+    const timeout = (_ms: number) => {
+      if (calls++ === 0) return first.signal
+      release()
+      return new AbortController().signal
+    }
+    expect(await runCli(['--libreoffice', '--timeout=100', 'a.doc', 'b.pdf'], { ...x.io, timeout })).toBe(1)
+    expect(x.out.stderr).toBe(
+      'error: a.doc: timed out after 100 ms\n' +
+        'error: b.pdf: UNSUPPORTED_FORMAT: PDF files are not read. Extract their text with a PDF engine; docs/pdf.md in this package shows how to combine one with js-officeparser.\n',
+    )
+  })
   it('a corrupt XLSB keeps its own error when LibreOffice is not found', async () => {
     const x = io({ 'a.xlsb': broken('exit 1') }, async () => undefined)
     expect(await runCli(['a.xlsb', '--libreoffice'], x.io)).toBe(1)

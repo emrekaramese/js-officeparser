@@ -249,8 +249,9 @@ interface LazyLibreOffice {
  * The converter of --libreoffice, one for the whole run: LibreOffice is looked up (io.locateLibreOffice with `path`,
  * undefined to look for one) when a file first needs it, once, and every file it converts goes to the one libreOffice
  * converter made then (mode 'fallback'; with --timeout, timeoutMs that value). When it is not found, that call and every
- * later one give null without looking again, and are counted in `missed`. A call for a file read natively (native:
- * true) gives null at once and is not counted: such a file never looks LibreOffice up.
+ * later one give null without looking again, and are counted in `missed`, unless the file's signal aborted meanwhile
+ * (its extract has rejected, and another file may be read by then). A call for a file read natively (native: true)
+ * gives null at once and is not counted: such a file never looks LibreOffice up.
  */
 function lazyLibreOffice(io: CliIo, path: string | undefined, timeoutMs: number | undefined): LazyLibreOffice {
   let found: Promise<Converter | undefined> | undefined
@@ -266,7 +267,9 @@ function lazyLibreOffice(io: CliIo, path: string | undefined, timeoutMs: number 
       found ??= locate()
       const convert = await found
       if (convert !== undefined) return convert(file)
-      lazy.missed++
+      // A file given up while LibreOffice was looked up (its timeout) has its result already: the miss is not its, and
+      // must not fall on the file read now.
+      if (file.signal?.aborted !== true) lazy.missed++
       return null
     },
   }
