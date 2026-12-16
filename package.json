@@ -1,6 +1,6 @@
 {
   "name": "js-officeparser",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Zero-dependency text extraction for Word, Excel and PowerPoint files (DOCX, XLSX, XLSB, PPTX): plain text and structured blocks with their sources, in Node.js, Bun, Deno and browsers.",
   "type": "module",
   "sideEffects": false,

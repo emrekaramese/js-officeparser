@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0
 
 ### Added
 
@@ -30,6 +30,8 @@
   glance. The reference moved to `docs/`, which ships in the package.
 
 ### Output changes
+
+`EXTRACTOR_VERSION` is 4.
 
 - The cells of a table row are joined with a tab in `text` (they were joined with `' | '`). `tableText: 'pipe'` writes
   the former separator, with a `|` inside a cell as `\|`. A DOCX header or footer table is compared with the other

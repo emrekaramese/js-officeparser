@@ -72,7 +72,7 @@ js-officeparser, by Bundlephobia for officeparser.
 | Installed size       | 1.9 MB          | 165 MB                                        |
 | Install scripts      | none            | in 1 package                                  |
 | Node.js              | `>=22.12`       | `>=22.23.4 <23 or >=24.22.1 <25 or >=26.12.1` |
-| Root import          | 67.77 kB        | 1,908 kB                                      |
+| Root import          | 68.00 kB        | 1,908 kB                                      |
 
 The two packages differ in scope. officeparser reads 14 kinds of files, PDF, OpenDocument, RTF, CSV, Markdown,
 HTML, EPUB and LaTeX among them, and runs OCR; js-officeparser reads the Office Open XML files above and XLSB. Neither
@@ -143,18 +143,18 @@ do not trust, pass lower limits and an `AbortSignal` timeout, or run each extrac
 
 ## Install and size
 
-The package has no runtime dependencies and runs no install script. It takes 1,869.0 kB unpacked, in 47
+The package has no runtime dependencies and runs no install script. It takes 1,878.8 kB unpacked, in 47
 files, and needs Node.js 22.12 or later, Bun, Deno or a browser. It ships ES modules and CommonJS with TypeScript
 types. What an import adds to a bundle, minified and gzipped, as size-limit measures it:
 
 | Import                        | Size     |
 | ----------------------------- | -------- |
-| `js-officeparser`             | 67.77 kB |
-| `js-officeparser/docx`        | 48.08 kB |
-| `js-officeparser/pptx`        | 35.58 kB |
-| `js-officeparser/xlsx`        | 43.25 kB |
+| `js-officeparser`             | 68.00 kB |
+| `js-officeparser/docx`        | 48.15 kB |
+| `js-officeparser/pptx`        | 35.64 kB |
+| `js-officeparser/xlsx`        | 43.48 kB |
 | `js-officeparser/libreoffice` | 4.76 kB  |
-| `dist/js-officeparser.min.js` | 67.79 kB |
+| `dist/js-officeparser.min.js` | 68.02 kB |
 
 `dist/js-officeparser.min.js` is the whole root entry point as one file, for a browser without a bundler.
 [Runtimes](docs/environments.md) says where each runtime is tested.

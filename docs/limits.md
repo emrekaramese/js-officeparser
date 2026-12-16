@@ -26,7 +26,7 @@ a limit off.
   or workbook part decompressed and parsed a second time but counted once.
 - **Work and memory.** The time an extraction takes grows with the bytes it decompresses, which `maxTotalBytes` bounds;
   what it holds in memory is bounded by `maxHeldBytes` and by the output limits. The repository's adversarial inputs
-  (`test/budget`) are measured for every release, on Node.js 24: none takes more than 130 ms for a decompressed MiB;
+  (`test/budget`) are measured for every release, on Node.js 24: none takes more than 140 ms for a decompressed MiB;
   with `DEFAULT_LIMITS` none holds more than 310 MiB of live memory and each finishes in a process with a 512 MB heap;
   with `EDGE_LIMITS` none holds more than 40 MiB and each finishes in a 128 MB heap.
 - **Output limits.** Going over one truncates the output by default. The result keeps the blocks produced so far, with
