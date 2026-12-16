@@ -1,5 +1,6 @@
 // The same pattern in every reader: what a reader holds is charged to maxHeldBytes (roadmap v2 §6.9).
 import { HELD } from '../../src/core/budget.ts'
+import { MAX_PATTERNS, parsePattern, patternBytes } from '../../src/formats/sheet/numfmt.ts'
 import { extract } from '../../src/index.ts'
 import { contentTypesDocx } from '../helpers/adversarial.ts'
 import { asFailure, asSuccess } from '../helpers/common.ts'
@@ -76,6 +77,38 @@ describe('cell formats are charged in both workbook formats', () => {
     const styles = `<styleSheet xmlns="${NS}"><numFmts>${numFmts}</numFmts><cellXfs><xf/></cellXfs></styleSheet>`
     const r = await extract(buildXlsx({ styles, sheets: [{ name: 'S', rows: [[1]] }] }), opts)
     expect(asFailure(r).error).toEqual(exceeded('xl/styles.xml'))
+  })
+})
+
+describe('the patterns of number formats are charged in both workbook formats (XP-3)', () => {
+  // A section with as much as a pattern holds: 64 characters of text on each side, 64 integer placeholders, 30 decimals.
+  const side = `"${'é'.repeat(64)}"`
+  const section = `${side}${'0'.repeat(64)}.${'0'.repeat(30)}${side}`
+  const code = `${section};${section};${section}`
+  const cost = HELD.numberFormat + patternBytes(parsePattern(code) ?? expect.unreachable())
+  const xlsx = (n: number) =>
+    buildXlsx({
+      styles: {
+        numFmts: Array.from({ length: n }, (_, i): [number, string] => [200 + i, code]),
+        xfs: [0, 200],
+      },
+      sheets: [{ name: 'S', rows: [[{ v: '1', s: 1 }]] }],
+    })
+  const xlsb = (n: number) =>
+    buildXlsb({
+      numFmts: Array.from({ length: n }, (_, i) => [200 + i, code] as const),
+      xfs: [0, 200],
+      sheets: [{ name: 'S', rows: [{ r: 1, cells: [{ c: 1, t: 'rk', v: 1, s: 1 }] }] }],
+    })
+  it.each([
+    ['xlsx', xlsx, 'xl/styles.xml'],
+    ['xlsb', xlsb, 'xl/styles.bin'],
+  ] as const)('%s', async (_format, build, part) => {
+    // MAX_PATTERNS such patterns go over the limit; their 64 bytes a format alone would not.
+    expect([fits(cost) < MAX_PATTERNS, MAX_PATTERNS * HELD.numberFormat < LIMIT]).toEqual([true, true])
+    const text = asSuccess(await extract(build(fits(cost)), opts)).text
+    expect(text).toBe(`S\n\n${'é'.repeat(64)}${'0'.repeat(63)}1.${'0'.repeat(30)}${'é'.repeat(64)}`)
+    expect(asFailure(await extract(build(MAX_PATTERNS), opts)).error).toEqual(exceeded(part))
   })
 })
 

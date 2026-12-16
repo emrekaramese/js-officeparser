@@ -55,6 +55,8 @@ export const HELD: Readonly<{
   cellFormat: number
   /** A custom number format, once per id. */
   numberFormat: number
+  /** The pattern of a custom number format (XP-3): 448, plus 2 per UTF-16 code unit of its texts (patternBytes). */
+  numberPattern: number
   /** A point of a SmartArt data model. */
   diagramPoint: number
   /** A connection of a SmartArt data model. */
@@ -71,6 +73,7 @@ export const HELD: Readonly<{
   sharedString: 32,
   cellFormat: 24,
   numberFormat: 64,
+  numberPattern: 448,
   diagramPoint: 192,
   diagramConnection: 144,
   wordStyle: 320,

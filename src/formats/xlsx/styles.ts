@@ -1,7 +1,7 @@
 import { HELD, type HeldBudget } from '../../core/budget'
 import { NS } from '../../xml/namespaces'
 import { unexpectedRoot, type XmlAttrs, type XmlHandler, type XmlName } from '../../xml/parse'
-import { classifyNumFmt, type NumFmt, patternBudget } from '../sheet/numfmt'
+import { classifyNumFmt, type NumFmt, patternBudget, patternBytes } from '../sheet/numfmt'
 
 /** The largest xsd:unsignedInt, the type of a format id (ECMA-376 ST_NumFmtId). */
 const MAX_UNSIGNED_INT = 4_294_967_295
@@ -41,8 +41,8 @@ type Section = typeof NONE | typeof NUM_FMTS | typeof CELL_XFS
  * constant or, for a number whose code has a pattern (at most MAX_PATTERNS for the part, each text in it at most
  * MAX_AFFIX characters), that pattern; a long format code costs nothing once read. Of numFmts with the same id the
  * last counts; one whose id is not a format id, or that has no `formatCode`, is dropped. Each cell XF
- * (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to `held` before it
- * is stored; `heldBytes` is what the reader charged, for its caller to give back when the part is skipped. A state
+ * (HELD.cellFormat), each custom format of an id not read before (HELD.numberFormat) and each pattern (patternBytes) is
+ * charged to `held` before it is stored; `heldBytes` is what the reader charged, for its caller to give back when the part is skipped. A state
  * machine over the element depth.
  */
 export class StylesReader implements XmlHandler {
@@ -94,7 +94,9 @@ export class StylesReader implements XmlHandler {
           if (before === undefined) this.#charge(HELD.numberFormat)
           // The pattern of the format this one replaces is dropped: it is given back.
           else if (before.pattern !== undefined) this.#patterns.left++
-          this.#byId.set(id, classifyNumFmt(id, code, this.#patterns))
+          const fmt = classifyNumFmt(id, code, this.#patterns)
+          if (fmt.pattern !== undefined) this.#charge(patternBytes(fmt.pattern))
+          this.#byId.set(id, fmt)
         }
       }
     }

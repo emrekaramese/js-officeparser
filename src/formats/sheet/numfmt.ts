@@ -1,4 +1,5 @@
 import type { Cell } from '../../api/types'
+import { HELD } from '../../core/budget'
 import { detach } from '../../core/strings'
 
 // Number formats of spreadsheet cells (spec §8.1, §8.4): the kind of value a cell's format shows, and the value and
@@ -72,6 +73,14 @@ export interface PatternBudget {
 /** A budget of MAX_PATTERNS patterns, for the custom formats of one styles part. */
 export function patternBudget(): PatternBudget {
   return { left: MAX_PATTERNS }
+}
+
+/** What a reader that holds `pattern` is charged for it: HELD.numberPattern, plus 2 per UTF-16 code unit of its texts. */
+export function patternBytes(pattern: NumPattern): number {
+  let units = 0
+  for (const s of [pattern.positive, pattern.negative, pattern.zero])
+    if (s !== undefined) units += s.prefix.length + s.suffix.length + s.integer.length
+  return HELD.numberPattern + 2 * units
 }
 
 /**

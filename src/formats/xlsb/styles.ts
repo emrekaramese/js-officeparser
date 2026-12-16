@@ -1,7 +1,7 @@
 import { DocError } from '../../api/errors'
 import { HELD } from '../../core/budget'
 import type { OpcPackage } from '../../opc/package'
-import { classifyNumFmt, GENERAL, type NumFmt, patternBudget } from '../sheet/numfmt'
+import { classifyNumFmt, GENERAL, type NumFmt, patternBudget, patternBytes } from '../sheet/numfmt'
 import { BRT, RecordBlock, type RecordData, readBinPart } from './records'
 import { lf } from './strings'
 
@@ -29,9 +29,9 @@ export const GENERAL_STYLES: XlsbStyles = Object.freeze({ fmtOf: (): NumFmt => G
  * pattern keeps the pattern, at most MAX_PATTERNS of them for the part), and each XF's format is found once the part
  * is read.
  *
- * Each cell XF (HELD.cellFormat) and each custom format of an id not read before (HELD.numberFormat) is charged to
- * maxHeldBytes before it is stored: LIMIT_EXCEEDED past it. When the part fails with any other error, what it charged
- * is given back, as its caller skips it.
+ * Each cell XF (HELD.cellFormat), each custom format of an id not read before (HELD.numberFormat) and each pattern
+ * (patternBytes) is charged to maxHeldBytes before it is stored: LIMIT_EXCEEDED past it. When the part fails with any
+ * other error, what it charged is given back, as its caller skips it.
  *
  * The Fmts and CellXFs blocks follow the rules of RecordBlock, each on its own; errors name `part`. Rejects with the
  * errors of readBinPart too (CORRUPT 'Part not found' when the part is missing).
@@ -61,7 +61,9 @@ export async function readStyles(pkg: OpcPackage, part: string): Promise<XlsbSty
     // The pattern of the format this one replaces is dropped: it is given back.
     else if (before.pattern !== undefined) patterns.left++
     // The code goes through lf as a cell's text does: a pattern writes its fixed text into the output.
-    byId.set(id, classifyNumFmt(id, lf(data.wideString(2).text), patterns))
+    const fmt = classifyNumFmt(id, lf(data.wideString(2).text), patterns)
+    if (fmt.pattern !== undefined) charge(patternBytes(fmt.pattern))
+    byId.set(id, fmt)
   }
   try {
     await readBinPart(
