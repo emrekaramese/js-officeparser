@@ -197,5 +197,10 @@ it("the comparison is dated, names the other package's version and how an import
   // The Node.js row is there when the other package states its engines.
   const node = rows.find(([label]) => label === 'Node.js')
   if (node !== undefined) expect(node[1]).toBe(`\`${pkg.engines.node}\``)
+  // The installed size is the unpacked size that "Install and size" gives in kB, in MB.
+  const unpacked = section(README, 'Install and size').match(/([\d,]+(?:\.\d+)?) kB unpacked/)?.[1] ?? ''
+  expect(rows.find(([label]) => label === 'Installed size')?.[1]).toBe(
+    `${(Number(unpacked.replaceAll(',', '')) / 1000).toFixed(1)} MB`,
+  )
   expect(compare).toMatch(/differ in scope/)
 })
