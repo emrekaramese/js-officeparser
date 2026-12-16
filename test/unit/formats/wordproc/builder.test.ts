@@ -1013,26 +1013,31 @@ it('bounds the text held for the cells of a story-level table by maxOutputChars 
   expect([r.status, r.blocks]).toEqual(['partial', []])
 })
 it('still outputs whole a table whose cells together fit maxOutputChars', () => {
-  const r = build(
-    (wb) => {
-      wb.beginStory('body')
-      wb.beginTable(2)
-      wb.beginRow()
-      cell(wb, 'a'.repeat(40))
-      wb.beginCell()
-      wb.beginTable(1)
-      wb.beginRow()
-      cell(wb, 'b'.repeat(40))
-      wb.endRow()
-      wb.endTable()
-      wb.endCell()
-      wb.endRow()
-      wb.endTable()
-      wb.endStory()
-    },
-    { limits: { maxOutputChars: 83 } },
-  )
-  expect([r.status, r.text]).toEqual(['ok', tt(`${'a'.repeat(40)} | ${'b'.repeat(40)}`)])
+  const run = (maxOutputChars: number) =>
+    build(
+      (wb) => {
+        wb.beginStory('body')
+        wb.beginTable(2)
+        wb.beginRow()
+        cell(wb, 'a'.repeat(40))
+        wb.beginCell()
+        wb.beginTable(1)
+        wb.beginRow()
+        cell(wb, 'b'.repeat(40))
+        wb.endRow()
+        wb.endTable()
+        wb.endCell()
+        wb.endRow()
+        wb.endTable()
+        wb.endStory()
+      },
+      { limits: { maxOutputChars } },
+    )
+  // The two cells and the separator between them: exactly what the limit allows; one character less cuts the table.
+  const text = tt(`${'a'.repeat(40)} | ${'b'.repeat(40)}`)
+  const whole = run(text.length)
+  expect([whole.status, whole.text]).toEqual(['ok', text])
+  expect(() => run(text.length - 1)).toThrow(StopReading)
 })
 it('holds a text box in a cell like the cell text: a million empty paragraphs cost no more than one', () => {
   const r = build(
@@ -1169,6 +1174,9 @@ it('which header stories repeat does not depend on tableText: a table is compare
   )
   expect(kinds[1]).toEqual(kinds[0])
   expect(kinds[2]).toEqual(kinds[0])
+  // In the tab default the table's text is 'a\tb', not the paragraph's 'a | b': both stay. (With ' | ' as the default,
+  // the table was taken for a repeat of the first header and left out.)
+  expect(kinds[0]).toEqual(['paragraph', 'table'])
 })
 it('costs a paragraph a text box holds at the story level its length plus the block separator', () => {
   const r = build(

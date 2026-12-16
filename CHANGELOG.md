@@ -9,7 +9,9 @@
 ### Output changes
 
 - The cells of a table row are joined with a tab in `text` (they were joined with `' | '`). `tableText: 'pipe'` writes
-  the former separator, with a `|` inside a cell as `\|`.
+  the former separator, with a `|` inside a cell as `\|`. A DOCX header or footer table is compared with the other
+  headers and footers by that text, so it is no longer left out as a repeat of a paragraph that reads like its cells
+  joined with `' | '`.
 - An XLSX or XLSB table keeps only the columns that hold a filled cell, as it already kept only such rows;
   `columnNumbers` skips the others. `maxCells` counts rows × kept columns, so one cell far to the right no longer cuts a
   sheet.
