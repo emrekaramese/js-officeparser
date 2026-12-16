@@ -136,6 +136,26 @@ it('tick yields under fake timers installed after loading', async () => {
   }
 }, 2000)
 
+it('clockStill says whether the last tick read the clock unchanged, and a yield leaves it as it was', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+  try {
+    const s = createScheduler()
+    expect(s.clockStill()).toBe(false) // no tick has read the clock yet
+    await s.tick()
+    expect(s.clockStill()).toBe(true)
+    now.mockReturnValue(1)
+    await s.tick()
+    expect(s.clockStill()).toBe(false)
+    await s.tick()
+    expect(s.clockStill()).toBe(true)
+    // The tick that yields after FROZEN_CLOCK_TICKS unchanged readings keeps it true.
+    await ticks(s, FROZEN_CLOCK_TICKS)()
+    expect(s.clockStill()).toBe(true)
+  } finally {
+    now.mockRestore()
+  }
+})
+
 it('tick yields once per 50 ms slice by default, counting from the last yield', async () => {
   const now = vi.spyOn(performance, 'now').mockReturnValue(0)
   try {

@@ -31,7 +31,11 @@ const MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/200
 const A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 
 /** Collects events like `run`, without attributes, feeding the part in the given byte chunks. */
-const runChunks = async (chunks: Uint8Array[], opts: object = {}) => {
+/**
+ * Parses `chunks` and lists the events. With `still`, a tick reads the clock first, so that a clock stubbed to stand
+ * still has the parse slice its chunks from the first one (Scheduler.clockStill).
+ */
+const runChunks = async (chunks: Uint8Array[], opts: object = {}, still = false) => {
   const ev: string[] = []
   const h: XmlHandler = {
     start: (n) => ev.push(`+${n.ns}:${n.local}`),
@@ -41,7 +45,9 @@ const runChunks = async (chunks: Uint8Array[], opts: object = {}) => {
   async function* gen() {
     yield* chunks
   }
-  await parseXml(gen(), h, createCtx(resolveOptions(opts)), 'x.xml')
+  const ctx = createCtx(resolveOptions(opts))
+  if (still) await ctx.scheduler.tick()
+  await parseXml(gen(), h, ctx, 'x.xml')
   return ev.join(' ')
 }
 /** Splits `bytes` into chunks of `size` bytes. */
@@ -861,7 +867,7 @@ describe('streaming', () => {
     expect(await runChunks([bytes])).toBe(expected)
     for (const size of [1, 2, 3, 7, 64]) expect(await runChunks(split(bytes, size)), `size ${size}`).toBe(expected)
   })
-  it('decodes and tokenizes a large chunk in slices of PARSE_SLICE bytes with a tick after each, to the same text', async () => {
+  it('decodes and tokenizes a large chunk in slices of PARSE_SLICE bytes with a tick after each while the clock stands still, to the same text', async () => {
     // A stored part comes in chunks of 64 KiB: the steps the scheduler counts follow the work of parsing, not the size
     // of the chunks (Plan 16 decision 21; with the clock standing still it yields only every FROZEN_CLOCK_TICKS ticks).
     // The first four slice ends fall inside a four-byte character, a reference, an end tag and a CRLF.
@@ -906,10 +912,33 @@ describe('streaming', () => {
       await parseXml(gen(), h, ctx, 'x.xml')
       return ev.join(' ')
     }
-    const ctx = createCtx(resolveOptions({}))
-    const ticks = vi.spyOn(ctx.scheduler, 'tick')
-    const events = await parse([bytes], ctx)
-    expect(ticks).toHaveBeenCalledTimes(5)
+    // Sliced only while the clock stands still (Scheduler.clockStill), as in Cloudflare Workers; with a running clock
+    // the time slice decides the yields and the chunk is parsed whole, with one tick (slicing costs time on V8: a
+    // text-heavy part parsed up to twice as slowly).
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    let events: string
+    try {
+      const ctx = createCtx(resolveOptions({}))
+      await ctx.scheduler.tick() // a tick has read the clock unchanged
+      expect(ctx.scheduler.clockStill()).toBe(true)
+      const ticks = vi.spyOn(ctx.scheduler, 'tick')
+      events = await parse([bytes], ctx)
+      expect(ticks).toHaveBeenCalledTimes(5)
+    } finally {
+      now.mockRestore()
+    }
+    let t = 0
+    const running = vi.spyOn(performance, 'now').mockImplementation(() => (t += 0.01))
+    try {
+      const ctx = createCtx(resolveOptions({}))
+      await ctx.scheduler.tick()
+      expect(ctx.scheduler.clockStill()).toBe(false)
+      const ticks = vi.spyOn(ctx.scheduler, 'tick')
+      expect(await parse([bytes], ctx)).toBe(events)
+      expect(ticks).toHaveBeenCalledTimes(1)
+    } finally {
+      running.mockRestore()
+    }
     expect(events).toBe(await parse(split(bytes, 7)))
     expect(events).toMatch(/^\+p:sld \+p:t "x+𝄞x+&x+" -t \+p:t "x+\\n" -t -sld$/)
   })
@@ -927,6 +956,15 @@ describe('streaming', () => {
     expect(await runChunks([bytes], opts)).toBe('+:a +:b -b -a')
     const err = await caught(runChunks(split(bytes, 7 * 1024), opts))
     expect(err).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxHeldBytes', part: 'x.xml' })
+    // The same while the clock stands still, when the chunk is parsed in slices (Scheduler.clockStill).
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    try {
+      expect(await runChunks([bytes], opts, true)).toBe('+:a +:b -b -a')
+      const stillErr = await caught(runChunks(split(bytes, 7 * 1024), opts, true))
+      expect(stillErr).toMatchObject({ code: 'LIMIT_EXCEEDED', limit: 'maxHeldBytes', part: 'x.xml' })
+    } finally {
+      now.mockRestore()
+    }
   })
   it('decodes UTF-16 parts', async () => {
     const utf16 = new Uint8Array(2 + doc.length * 2)

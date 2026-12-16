@@ -31,20 +31,21 @@ export interface XmlHandler {
 const EMPTY_CHUNK = new Uint8Array(0)
 
 /**
- * The most bytes of a chunk that are decoded and tokenized between two scheduler ticks, so that the ticks follow the
- * work of parsing rather than the size of the chunks that come in (a stored part comes in slices of 64 KiB, a
- * DecompressionStream in what sizes it gives). Where performance.now() stands still during CPU work, as in Cloudflare
- * Workers, the scheduler yields only every FROZEN_CLOCK_TICKS ticks; at this size a DOCX or XLSX part then yields
- * about as often as a PPTX deck or an XLSB sheet (Plan 16 decision 21).
+ * While performance.now() stands still during CPU work (Scheduler.clockStill), as in Cloudflare Workers, the most bytes
+ * of a chunk that are decoded and tokenized between two scheduler ticks, so that the ticks follow the work of parsing
+ * rather than the size of the chunks that come in (a stored part comes in slices of 64 KiB, a DecompressionStream in
+ * what sizes it gives). There the scheduler yields only every FROZEN_CLOCK_TICKS ticks; at this size a DOCX or XLSX
+ * part then yields about as often as a PPTX deck or an XLSB sheet (Plan 16 decision 21). With a running clock a chunk
+ * is parsed whole: the time slice decides the yields there, and slicing would only slow parsing.
  */
 export const PARSE_SLICE: number = 6 * 1024
 
 /**
  * Parses an XML part streamed in `chunks` and reports it to `handler` (spec §5.2). The part is decoded and tokenized
- * in slices of at most PARSE_SLICE bytes of each chunk, with a scheduler tick after each slice, and never held whole;
- * only the start of the first `mc:Choice` of an `mc:AlternateContent` is held, until it is known whether that branch
- * produces anything, and only up to a small bound (`MAX_HELD_BYTES`). Every string given to `handler` or kept past the
- * current chunk owns its memory (`detach`), so none keeps a decoded input chunk alive.
+ * chunk by chunk (in slices of at most PARSE_SLICE bytes while the clock stands still), with a scheduler tick after
+ * each, and never held whole; only the start of the first `mc:Choice` of an `mc:AlternateContent` is held, until it is
+ * known whether that branch produces anything, and only up to a small bound (`MAX_HELD_BYTES`). Every string given to
+ * `handler` or kept past the current chunk owns its memory (`detach`), so none keeps a decoded input chunk alive.
  *
  * Names are resolved by namespace URI to canonical keys, so Strict and Transitional documents read alike.
  * Markup compatibility: elements in `mc:Ignorable` namespaces that are not known are skipped with their subtree and
@@ -111,13 +112,14 @@ export async function parseXml(
   }
   try {
     for await (const chunk of chunks) {
-      // In slices of PARSE_SLICE bytes, each decoded and tokenized, then followed by a tick; one tick for an empty
-      // chunk too. The decoder and the tokenizer take their input split anywhere, so the elements and the text are the
-      // same (a long text may come in other pieces, see XmlHandler.text). The bytes are sliced rather than the text, so
-      // that the tokenizer reads flat strings, not views of a larger one.
+      // While the clock stands still, in slices of PARSE_SLICE bytes, each decoded and tokenized, then followed by a
+      // tick; otherwise the whole chunk, then a tick (slicing costs time: text-heavy parts parsed up to twice as slowly
+      // on V8). One tick for an empty chunk too. The decoder and the tokenizer take their input split anywhere, so the
+      // elements and the text are the same (a long text may come in other pieces, see XmlHandler.text). The bytes are
+      // sliced rather than the text, so that the tokenizer reads flat strings, not views of a larger one.
       let at = 0
       do {
-        const end = Math.min(at + PARSE_SLICE, chunk.length)
+        const end = ctx.scheduler.clockStill() ? Math.min(at + PARSE_SLICE, chunk.length) : chunk.length
         const bytes = at === 0 && end === chunk.length ? chunk : chunk.subarray(at, end)
         run(() => tokenizer.write(decoder.decode(bytes, false)))
         at = end

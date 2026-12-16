@@ -9,6 +9,12 @@ export interface Scheduler {
    * FROZEN_CLOCK_TICKS ticks.
    */
   tick(): Promise<void>
+  /**
+   * Whether the last tick read performance.now() unchanged from the one before it: the clock stands still during CPU
+   * work, as in Cloudflare Workers. A yield leaves it as it was. Work that is split only so that ticks come often
+   * enough for FROZEN_CLOCK_TICKS (parseXml's slices) is split only while this is true.
+   */
+  clockStill(): boolean
 }
 
 const DEFAULT_SLICE_MS = 50
@@ -39,18 +45,24 @@ export function createScheduler(signal?: AbortSignal, sliceMs: number = DEFAULT_
   // The last reading of the clock, and how many ticks in a row read it unchanged.
   let lastNow = lastYield
   let frozen = 0
+  // Whether the last tick read the clock unchanged; a yield does not reset it.
+  let still = false
   const check = (): void => {
     if (signal?.aborted) throw signal.reason
   }
   return {
     check,
+    clockStill: () => still,
     async tick(): Promise<void> {
       check()
       const now = performance.now()
-      if (now === lastNow) frozen++
-      else {
+      if (now === lastNow) {
+        frozen++
+        still = true
+      } else {
         lastNow = now
         frozen = 0
+        still = false
       }
       if (now - lastYield > sliceMs || frozen >= FROZEN_CLOCK_TICKS) {
         await yieldToMacrotask()
