@@ -369,9 +369,8 @@ describe('parsePattern and patternText (XP-3)', () => {
       shown('0;"-"0', -5),
       shown('0;\\-0', -5),
       shown('0;0-', -5),
-      shown('0;0\\)', -5),
       shown('#,##0.00;[Red]-#,##0.00', -1234.5),
-    ]).toEqual(['(1,234)', '-5', '-5', '-5', '5-', '5)', '-1,234.50'])
+    ]).toEqual(['(1,234)', '-5', '-5', '-5', '5-', '-1,234.50'])
     // A '-' that aligns (_-), fills (*-) or names a locale ([$-409]) writes nothing: the section gets the minus.
     expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;0_-', -5)]).toEqual([
       '-5',
@@ -385,6 +384,54 @@ describe('parsePattern and patternText (XP-3)', () => {
       '0.00',
       'z0',
       '0',
+    ])
+  })
+
+  it('counts a dash of any kind, parentheses around the number and CR or DR as the sign a negative section writes', () => {
+    // Plan 16 decision 22. A dash or minus sign of any kind, before or after the digits, quoted or escaped: one sign.
+    const dashes = ['-', '−', '‒', '–', '—', '―', '﹣', '－']
+    expect(dashes.map((d) => shown(`0;"${d}"0`, -5))).toEqual(dashes.map((d) => `${d}5`))
+    expect([shown('0;0"−"', -5), shown('#,##0;\\–#,##0', -1234), shown('0;"[−]"0', -5)]).toEqual([
+      '5−',
+      '–1,234',
+      '[−]5',
+    ])
+    // Parentheses around the number: a '(' before the digits and a ')' after them, anywhere in each text.
+    expect([
+      shown('0;"$"(0)', -5),
+      shown('0;(0)" USD"', -5),
+      shown('_(* #,##0_);_(* (#,##0);_(* "-"_)', -1234),
+    ]).toEqual(['$(5)', '(5) USD', '(1,234)'])
+    // A parenthesis on one side only, or both after the digits, is text: the section gets the minus.
+    expect([shown('0;0" (approx.)"', -5), shown('0;0\\)', -5), shown('0;"("0', -5), shown('0;"()"0', -5)]).toEqual([
+      '-5 (approx.)',
+      '-5)',
+      '-(5',
+      '-()5',
+    ])
+    // CR or DR as a word of its own, in any case, before or after the digits.
+    expect([
+      shown('0;0" CR"', -5),
+      shown('#,##0.00;#,##0.00" DR"', -1234.5),
+      shown('0;"cr "0', -5),
+      shown('0;0"Dr."', -5),
+      shown('0;0" (CR)"', -5),
+      shown('0;0"CR"', -5),
+    ]).toEqual(['5 CR', '1,234.50 DR', 'cr 5', '5Dr.', '5 (CR)', '5CR'])
+    // Inside a word, CR and DR are text.
+    expect([
+      shown('0;0" CRATES"', -5),
+      shown('0;0" ACCR"', -5),
+      shown('0;0" DR2"', -5),
+      shown('0;0" CRé"', -5),
+      shown('0;"ÉDR "0', -5),
+    ]).toEqual(['-5 CRATES', '-5 ACCR', '-5 DR2', '-5 CRé', '-ÉDR 5'])
+    // A '-' that aligns, fills or names a locale still writes nothing; a hyphen (U+2010) is not a minus sign.
+    expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;"‐"0', -5)]).toEqual([
+      '-5',
+      '-5',
+      '-5',
+      '-‐5',
     ])
   })
 

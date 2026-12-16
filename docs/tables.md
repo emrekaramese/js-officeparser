@@ -74,10 +74,11 @@ the parts of a format that this package reads:
 
 The separators are always `,` and `.`, whatever language the workbook was saved in: a file does not say which
 separators its reader saw. Colors write nothing, and neither do the spaces and the fill that line a number up in its
-cell (`_)` and `* ` in an accounting format). When the section for negative numbers writes neither a `-`
-nor parentheses, as the second sections of `0.00;[Red]0.00` and `#,##0;#,##0` do, `text` writes a `-` before the
-number, where Excel shows the sign only by a color, if at all. Dates and times are ISO text and percentages are written
-like `56%`.
+cell (`_)` and `* ` in an accounting format). When the section for negative numbers writes no sign of its own, as
+the second sections of `0.00;[Red]0.00` and `#,##0;#,##0`, `text` writes a `-` before the number, where Excel shows the
+sign only by a color, if at all. A sign of its own is a dash or minus sign of any kind, parentheses around the number
+(a `(` before the digits and a `)` after them), or `CR` or `DR` as a word in any case; text in parentheses after the
+number, as in `0;0" (approx.)"`, is not. Dates and times are ISO text and percentages are written like `56%`.
 
 | Format code           | Number           | Text               |
 | --------------------- | ---------------- | ------------------ |
@@ -90,6 +91,9 @@ like `56%`.
 | `#,##0.00;(#,##0.00)` | -1234.5          | `(1,234.50)`       |
 | `0.00;[Red]0.00`      | -1234.1          | `-1234.10`         |
 | `#,##0;#,##0`         | -1234            | `-1,234`           |
+| `0;"−"0`              | -5               | `−5`               |
+| `0;0" CR"`            | -5               | `5 CR`             |
+| `0;0" (approx.)"`     | -5               | `-5 (approx.)`     |
 | `0.0" kg"`            | 12.5             | `12.5 kg`          |
 | `# ?/?`               | 0.5              | `0.5`              |
 | `_("$"* #,##0.00_)`   | 1234.5           | `$1,234.50`        |

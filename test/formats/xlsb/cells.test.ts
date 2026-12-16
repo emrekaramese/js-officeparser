@@ -842,3 +842,19 @@ it('writes a minus before a negative number whose section shows its sign only by
   expect([t(r).text.split('\t'), t(r).rows]).toEqual([['-1234.10', '-$5.00', '-1.00', '(1,234)', '-5'], [values]])
   await expectParity(spec)
 })
+it('counts a dash of any kind, parentheses around the number and CR or DR as the sign of a negative section, as XLSX does', async () => {
+  // Plan 16 decision 22.
+  const codes = ['0;"−"0', '0;0" CR"', '#,##0;#,##0" dr"', '0;"$"(0)', '0;0" (approx.)"', '0;0" CRATES"', '0;_-0']
+  const values = codes.map(() => -5)
+  const spec: XlsbSpec = {
+    numFmts: codes.map((code, i) => [164 + i, code] as const),
+    xfs: [0, ...codes.map((_, i) => 164 + i)],
+    sheets: [{ name: 'S', rows: [{ r: 1, cells: values.map((v, i) => ({ c: i + 1, t: 'real', v, s: i + 1 })) }] }],
+  }
+  const r = asSuccess(await readXlsbFile(buildXlsb(spec), { tableText: 'tab' }))
+  expect([t(r).text.split('\t'), t(r).rows]).toEqual([
+    ['−5', '5 CR', '5 dr', '$(5)', '-5 (approx.)', '-5 CRATES', '-5'],
+    [values],
+  ])
+  await expectParity(spec)
+})

@@ -217,19 +217,37 @@ function bracketText(s: string): string | undefined {
   return /^([<>=]|dbnum|natnum)/i.test(s) ? undefined : ''
 }
 
-/** A fixed text that shows a number's sign itself: a '-' or a parenthesis. */
-const SIGNED = /[-()]/
+/** A dash or minus sign of any kind: '-', U+2012 to U+2015, U+2212, U+FE63 and U+FF0D. */
+const DASH = /[-‒-―−﹣－]/
+/** CR or DR, in any case, as a word: no letter or digit right before or after it. */
+const CREDIT_OR_DEBIT = /(?<![\p{L}\p{N}])(?:cr|dr)(?![\p{L}\p{N}])/iu
+
+/**
+ * Whether a negative section writes the number's sign itself (Plan 16 decision 22): a dash or minus sign of any kind
+ * in its fixed text, parentheses around the number (a '(' before the digits and a ')' after them), or CR or DR as a
+ * word. Alignment, fill and locale items (`_-`, `*-`, `[$-409]`) are not part of the fixed text.
+ */
+function showsSign(s: NumSection): boolean {
+  const { prefix, suffix } = s
+  return (
+    DASH.test(prefix) ||
+    DASH.test(suffix) ||
+    (prefix.includes('(') && suffix.includes(')')) ||
+    CREDIT_OR_DEBIT.test(prefix) ||
+    CREDIT_OR_DEBIT.test(suffix)
+  )
+}
 
 /**
  * XP-3: the text of `n` by its section of `pattern`; undefined when the plain number is to be written instead: for a
  * number that is not finite or whose absolute value is 1e15 or more, for a section without placeholders, and for a
  * text without a digit. A negative number takes the negative section, or the positive one after a '-'; a negative
- * section that writes neither a '-' nor a parenthesis is written after a '-' too, since Excel shows the sign there
- * only by a color, if at all, and the text has no color (Plan 16 decision 20). Zero takes the zero section, or the
- * positive one. The number is rounded half away from zero on its 15 significant digits (fixedDecimal) to the
- * section's decimals. The integer digits are written after a '0' for each '0' placeholder they leave free on the left
- * (a 0 integer part has no digit of its own), grouped in threes with ',' when the section groups; the decimals follow
- * a '.'.
+ * section that does not write the sign itself (showsSign) is written after a '-' too, since Excel shows the sign
+ * there only by a color, if at all, and the text has no color (Plan 16 decisions 20 and 22). Zero takes the zero
+ * section, or the positive one. The number is rounded half away from zero on its 15 significant digits (fixedDecimal)
+ * to the section's decimals. The integer digits are written after a '0' for each '0' placeholder they leave free on
+ * the left (a 0 integer part has no digit of its own), grouped in threes with ',' when the section groups; the
+ * decimals follow a '.'.
  */
 export function patternText(n: number, pattern: NumPattern): string | undefined {
   if (!(Math.abs(n) < 1e15)) return undefined
@@ -237,7 +255,7 @@ export function patternText(n: number, pattern: NumPattern): string | undefined 
   let sign = ''
   if (n < 0) {
     const negative = pattern.negative
-    if (negative === undefined || !(SIGNED.test(negative.prefix) || SIGNED.test(negative.suffix))) sign = '-'
+    if (negative === undefined || !showsSign(negative)) sign = '-'
     if (negative !== undefined) section = negative
   } else if (n === 0) section = pattern.zero ?? section
   if (!section.digits) return undefined
