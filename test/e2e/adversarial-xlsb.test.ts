@@ -251,8 +251,8 @@ describe('a large XLSB sheet is read with memory proportional to the output (Pla
       sheets: [{ name: 'Büyük', bin: bigSheet(200_000) }],
     }))
   // As in X6: heldWhileReading gets the archive already built, and `held` is sampled at every 64th check of the signal
-  // (one per chunk and per 1,024 records); the check count keeps a reader that rarely checks from passing with
-  // held ≈ 0.
+  // (one per chunk and per RECORDS_PER_TICK records); the check count keeps a reader that rarely checks from passing
+  // with held ≈ 0.
 
   it('under the default limits: held under three times what the result keeps, plus 32 MiB', {
     timeout: 60_000,

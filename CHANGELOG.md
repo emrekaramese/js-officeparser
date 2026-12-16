@@ -79,7 +79,8 @@
 - Where `performance.now()` stands still during CPU work, as on Cloudflare Workers, a DOCX or XLSX file gives the event
   loop a turn about as often as a PPTX or XLSB file, so an `AbortSignal.timeout` fires in the middle of its parse. The
   steps of an XML part were counted by the chunks it came in, and about a second of parsing passed between two turns:
-  a shorter DOCX or XLSX file was read to its end.
+  a shorter DOCX or XLSX file was read to its end. An XLSB file counts a step every 512 records, where it counted one
+  every 1,024, so it gives a turn about as often as the others.
 
 ## 2.5.0
 

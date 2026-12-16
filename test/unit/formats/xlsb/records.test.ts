@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ExtractOptions } from '../../../../src/api/types.ts'
-import { MAX_RECORD_BYTES, type RecordData, readBinPart, readRecords } from '../../../../src/formats/xlsb/records.ts'
+import {
+  MAX_RECORD_BYTES,
+  RECORDS_PER_TICK,
+  type RecordData,
+  readBinPart,
+  readRecords,
+} from '../../../../src/formats/xlsb/records.ts'
 import { toSource } from '../../../../src/io/source.ts'
 import { openPackage } from '../../../../src/opc/package.ts'
 import { readZip } from '../../../../src/zip/archive.ts'
@@ -410,23 +416,33 @@ describe('readRecords', () => {
     expect(stopped).toEqual([5])
   })
 
-  it('yields every 1024 records', async () => {
+  it('yields every RECORDS_PER_TICK records, as often as the XML readers while the clock stands still', async () => {
+    // Plan 16, the implementation decision after decision 27: 1,024 records took twice the work of a tick of the XML
+    // parser (PARSE_SLICE), so an XLSB file gave the event loop a turn half as often where performance.now() stands
+    // still.
+    expect(RECORDS_PER_TICK).toBe(512)
     const c = ctx()
     const tick = vi.spyOn(c.scheduler, 'tick')
     await readRecords(fromArray([repeat(r(1), 5000)]), 'p.bin', c, () => true)
-    expect(tick).toHaveBeenCalledTimes(4)
+    expect(tick).toHaveBeenCalledTimes(9)
 
-    // Records inside AC blocks count too: 2 + 2046 records.
+    // Records inside AC blocks count too: 2 + 1022 records.
     const inside = ctx()
     const insideTick = vi.spyOn(inside.scheduler, 'tick')
-    await readRecords(fromArray([concat(r(37), repeat(r(1), 2046), r(38))]), 'p.bin', inside, () => true)
+    await readRecords(fromArray([concat(r(37), repeat(r(1), 1022), r(38))]), 'p.bin', inside, () => true)
     expect(insideTick).toHaveBeenCalledTimes(2)
 
-    // No tick per chunk: 1000 records in 2000 chunks.
+    // No tick per chunk: 500 records in 1000 chunks.
     const chunked = ctx()
     const chunkedTick = vi.spyOn(chunked.scheduler, 'tick')
-    await readRecords(fromArray(split(repeat(r(1), 1000), 1)), 'p.bin', chunked, () => true)
+    await readRecords(fromArray(split(repeat(r(1), 500), 1)), 'p.bin', chunked, () => true)
     expect(chunkedTick).not.toHaveBeenCalled()
+
+    // A header cut by a chunk boundary counts once, as a whole one does: 1024 records in chunks of 3 bytes.
+    const cut = ctx()
+    const cutTick = vi.spyOn(cut.scheduler, 'tick')
+    await readRecords(fromArray(split(repeat(r(1), 1024), 3)), 'p.bin', cut, () => true)
+    expect(cutTick).toHaveBeenCalledTimes(2)
   })
 
   it('rejects with the abort reason while walking records', async () => {

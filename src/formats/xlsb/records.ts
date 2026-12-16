@@ -77,8 +77,13 @@ export type OnRecord = (type: number, data: RecordData) => boolean
 
 /** A record header is at most 2 type bytes and 4 size bytes. */
 const MAX_HEADER_BYTES = 6
-/** Records between two scheduler ticks, records inside AC blocks included. */
-const CHECK_EVERY = 1024
+/**
+ * Records between two scheduler ticks, records inside AC blocks included: about the work of a slice of parsed XML
+ * (PARSE_SLICE). Where performance.now() stands still during CPU work, as in Cloudflare Workers, the scheduler yields
+ * only every FROZEN_CLOCK_TICKS ticks; at this count an XLSB file then yields about as often as a DOCX, XLSX or PPTX
+ * file (Plan 16 decision 21).
+ */
+export const RECORDS_PER_TICK = 512
 /** The smallest capacity of the buffer that collects a record split across chunks (see readRecords). */
 const MIN_COLLECT_BYTES = 65536
 const NULL_CCH = 0xffffffff
@@ -193,8 +198,8 @@ export class RecordData {
  * record), and is skipped without being collected otherwise; nesting them deeper than `maxXmlDepth` throws DocError
  * LIMIT_EXCEEDED with `part`. The records between BrtFRTBegin and BrtFRTEnd (future records, [MS-XLSB] 2.1.6) reach
  * neither handler; nesting them deeper than maxXmlDepth throws LIMIT_EXCEEDED. The walk stops as soon as `onRecord` or
- * `inAc` returns false, without the end-of-part checks. `ctx.scheduler.tick()` runs once every 1024 records (AC and FRT
- * records included), so an abort stops a long walk.
+ * `inAc` returns false, without the end-of-part checks. `ctx.scheduler.tick()` runs once every RECORDS_PER_TICK records
+ * (AC and FRT records included), so an abort stops a long walk.
  *
  * Throws DocError CORRUPT with part for a record, an AC block or an FRT block that the part ends inside, or an AC block
  * end without a begin. Errors from `chunks`, `onRecord`, `inAc` and the scheduler pass through.
@@ -307,7 +312,7 @@ export async function readRecords(
       }
       const start = h.start - headLength
       headLength = 0
-      if (++count % CHECK_EVERY === 0) await ctx.scheduler.tick()
+      if (++count % RECORDS_PER_TICK === 0) await ctx.scheduler.tick()
       at = take(h.type, h.size, chunk, start)
       if (at === STOP) return
     }
@@ -319,7 +324,7 @@ export async function readRecords(
         headLength = chunk.length - at
         break
       }
-      if (++count % CHECK_EVERY === 0) await ctx.scheduler.tick()
+      if (++count % RECORDS_PER_TICK === 0) await ctx.scheduler.tick()
       at = take(h.type, h.size, chunk, h.start)
       if (at === STOP) return
     }

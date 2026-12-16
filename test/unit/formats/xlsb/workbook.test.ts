@@ -202,8 +202,8 @@ describe('the sheets held (Plan 3 F8: as the XLSX WorkbookReader)', () => {
     const part = () => concat(rec(131), rec(143), ...Array.from({ length: 20_000 }, (_, i) => sh(0, id(i), name(i))))
     const bytes = zip({ 'w.bin': concat(part(), rec(144), rec(132)) })
     // The JS heap still in use after a full garbage collection, sampled at every 16th check of the signal (once per
-    // chunk and per 1,024 records). External memory is left out: freed backing stores of the bytes built above leave
-    // it late, and the decoded strings are on the heap.
+    // chunk and per RECORDS_PER_TICK records). External memory is left out: freed backing stores of the bytes built
+    // above leave it late, and the decoded strings are on the heap.
     const heap = () => {
       retainedBytes()
       return process.memoryUsage().heapUsed
