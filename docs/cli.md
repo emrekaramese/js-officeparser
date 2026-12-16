@@ -41,8 +41,8 @@ js-officeparser --help | --version
   document, other than tabs and line breaks, are written as U+FFFD in text mode; the JSON formats escape them.
 - **Several files.** The files are read in the order given. In text mode the text of each file follows a line
   `==> name <==`, and each line on stderr names its file. A file that fails does not stop the ones after it.
-- **Limits.** The default limits apply to each file; `--limits` changes them, and `--timeout` bounds the time a file may
-  take.
+- **Limits.** The default limits apply to each file; `--limits` changes them, and `--timeout` bounds the time a file's
+  extraction may take (reading the file or stdin is not timed).
 
 | Exit code | When                                                                                                                         |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -60,4 +60,4 @@ command ends by that signal, as it does without `--libreoffice` (a shell reports
 
 A failed write stops the output and is reported in one error line (in text mode the warnings and the note still
 follow on stderr); it gives `2` even for a document error. When a pipe's reader stops early (`| head`), the rest is
-dropped quietly and the exit code stays as it would have been.
+dropped quietly and no more files are read; the exit code is that of the files read.

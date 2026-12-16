@@ -34,8 +34,9 @@ a limit off.
   rows. With `onOutputLimit: 'error'`, an output limit fails with `LIMIT_EXCEEDED` too. A Word document embedded in a
   DOCX file (altChunk) is read ahead within these limits, and a cut made while it is read ahead names `maxOutputChars`,
   or `maxBlocks` for its blocks and its table cells alike. An XLSX or XLSB cell whose own text (an inline string or the
-  text result of a formula) is longer than `maxOutputChars` + 1 characters fits no output: it is not held, and its
-  sheet's table stops before its row with an `OUTPUT_TRUNCATED` warning naming `maxOutputChars`.
+  text result of a formula) is longer than `maxOutputChars` + 1 characters fits no output: it is not kept, and its
+  sheet's table stops before its row with an `OUTPUT_TRUNCATED` warning, which names `maxOutputChars` unless another
+  limit cut the table first. A hidden cell that is left out (`include.hidden` off) cuts nothing.
 - **Merged ranges.** An XLSX sheet's merged ranges are held until the sheet ends, 16 bytes each, at most `maxCells` +
   16,384 of them (in a list that grows by doubling), so a sheet with millions of merged ranges holds up to about 134 MB
   at the default limits (briefly up to about 200 MB while the list grows), even when it has little text. A DOCX or PPTX
