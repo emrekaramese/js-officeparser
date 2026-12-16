@@ -217,14 +217,15 @@ function bracketText(s: string): string | undefined {
   return /^([<>=]|dbnum|natnum)/i.test(s) ? undefined : ''
 }
 
-/** A dash or minus sign of any kind: '-', U+2012 to U+2015, U+2212, U+FE63 and U+FF0D. */
-const DASH = /[-‒-―−﹣－]/
+/** The hyphen-minus, minus signs and dashes a section may write its sign with: '-', U+2012 to U+2015, U+2212, U+FE63 and
+ * U+FF0D (Plan 16 decision 22). Others, such as the hyphen U+2010 or the superscript minus U+207B, are text. */
+const DASH = /[-\u2012-\u2015\u2212\uFE63\uFF0D]/
 /** CR or DR, in any case, as a word: no letter or digit right before or after it. */
 const CREDIT_OR_DEBIT = /(?<![\p{L}\p{N}])(?:cr|dr)(?![\p{L}\p{N}])/iu
 
 /**
- * Whether a negative section writes the number's sign itself (Plan 16 decision 22): a dash or minus sign of any kind
- * in its fixed text, parentheses around the number (a '(' before the digits and a ')' after them), or CR or DR as a
+ * Whether a negative section writes the number's sign itself (Plan 16 decision 22): one of the characters of DASH in
+ * its fixed text, parentheses around the number (a '(' before the digits and a ')' after them), or CR or DR as a
  * word. Alignment, fill and locale items (`_-`, `*-`, `[$-409]`) are not part of the fixed text.
  */
 function showsSign(s: NumSection): boolean {

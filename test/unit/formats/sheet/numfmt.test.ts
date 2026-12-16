@@ -64,7 +64,7 @@ describe('classifyNumFmt', () => {
     ])
   })
   it('the codes Excel writes for its own built-in ids keep their kind', () => {
-    // Review Focus 3: a Turkish Excel writes the accounting formats 41–44 with their codes; 14 and 22 with theirs.
+    // Review Focus 3: a Turkish Excel writes the accounting formats 41\u201344 with their codes; 14 and 22 with theirs.
     const written: Array<[number, string, NumFmt['kind']]> = [
       [41, '_-* #,##0_-;\\-* #,##0_-;_-* "-"_-;_-@_-', 'number'],
       [42, '_-* #,##0\\ "₺"_-;\\-* #,##0\\ "₺"_-;_-* "-"\\ "₺"_-;_-@_-', 'number'],
@@ -389,12 +389,12 @@ describe('parsePattern and patternText (XP-3)', () => {
 
   it('counts a dash of any kind, parentheses around the number and CR or DR as the sign a negative section writes', () => {
     // Plan 16 decision 22. A dash or minus sign of any kind, before or after the digits, quoted or escaped: one sign.
-    const dashes = ['-', '−', '‒', '–', '—', '―', '﹣', '－']
+    const dashes = ['-', '\u2212', '\u2012', '\u2013', '\u2014', '\u2015', '\uFE63', '\uFF0D']
     expect(dashes.map((d) => shown(`0;"${d}"0`, -5))).toEqual(dashes.map((d) => `${d}5`))
-    expect([shown('0;0"−"', -5), shown('#,##0;\\–#,##0', -1234), shown('0;"[−]"0', -5)]).toEqual([
-      '5−',
-      '–1,234',
-      '[−]5',
+    expect([shown('0;0"\u2212"', -5), shown('#,##0;\\\u2013#,##0', -1234), shown('0;"[\u2212]"0', -5)]).toEqual([
+      '5\u2212',
+      '\u20131,234',
+      '[\u2212]5',
     ])
     // Parentheses around the number: a '(' before the digits and a ')' after them, anywhere in each text.
     expect([
@@ -427,11 +427,11 @@ describe('parsePattern and patternText (XP-3)', () => {
       shown('0;"ÉDR "0', -5),
     ]).toEqual(['-5 CRATES', '-5 ACCR', '-5 DR2', '-5 CRé', '-ÉDR 5'])
     // A '-' that aligns, fills or names a locale still writes nothing; a hyphen (U+2010) is not a minus sign.
-    expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;"‐"0', -5)]).toEqual([
+    expect([shown('0;_-0', -5), shown('0;*-0', -5), shown('0;[$-409]0', -5), shown('0;"\u2010"0', -5)]).toEqual([
       '-5',
       '-5',
       '-5',
-      '-‐5',
+      '-\u20105',
     ])
   })
 
