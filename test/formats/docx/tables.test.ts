@@ -85,6 +85,30 @@ it('a merge is followed at the position the grid writes the cell at: a gridBefor
     ['y', null, null],
   ])
 })
+it('a vMerge continuation far to the right is read like the others: past column 1,024 too', async () => {
+  // Position 1,500 (from 0) of a grid of 1,501 columns. Only the merges below 1,024 were followed: from there on a
+  // continuation was covered, so the text of one with no merge above it was dropped without a warning.
+  const far = '<w:gridBefore w:val="1500"/>'
+  const rows =
+    w.tr(tc('FAR', '<w:vMerge w:val="continue"/>'), far) +
+    w.tr(tc('üst', '<w:vMerge w:val="restart"/>'), far) +
+    w.tr(tc('örtülü', '<w:vMerge/>'), far) +
+    w.tr(tc('YETİM', '<w:vMerge/>'), '<w:gridBefore w:val="1499"/>')
+  const r = await read({ body: w.tbl(rows, 1501) })
+  const t = r.blocks[0]
+  const last = t?.kind === 'table' ? t.rows.map((row) => [row.length, row[1499], row[1500]]) : []
+  expect([r.status, r.warnings, last]).toEqual([
+    'ok',
+    [],
+    [
+      [1501, null, 'FAR'],
+      [1501, null, 'üst'],
+      [1501, null, null],
+      [1501, 'YETİM', null],
+    ],
+  ])
+  expect(r.text).not.toContain('örtülü')
+})
 it('counts gridBefore, gridAfter and the legacy hMerge in the grid (DOCX-06, D8)', async () => {
   const rows =
     w.tr(tc('x') + tc('y'), '<w:gridBefore w:val="1"/>') +

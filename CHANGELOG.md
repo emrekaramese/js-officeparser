@@ -11,6 +11,8 @@
 - An XLSX or XLSB table keeps only the columns that hold a filled cell, as it already kept only such rows;
   `columnNumbers` skips the others. `maxCells` counts rows × kept columns, so one cell far to the right no longer cuts a
   sheet.
+- DOCX tables: a vertically merged cell past the 1,024th grid column is read like the others: a continuation with no
+  merge above it is a cell of its own there too. Its text was dropped without a warning.
 
 ### Fixed
 

@@ -108,6 +108,17 @@ it('gridBefore=2147483647 in a table without a grid is cut at maxCells, never al
     warnings: [{ code: 'OUTPUT_TRUNCATED', limit: 'maxCells' }],
   })
 })
+it('vertical merges far to the right are followed for the cells read, not for the positions they reach', async () => {
+  // 20 rows of 10,000 vMerge cells, each spanning 1,024 positions of a table without a grid: positions up to some ten
+  // million. A row follows its merges in a set of the positions its cells start at, as many as it has cells.
+  const cell = w.tc(w.para('x'), '<w:gridSpan w:val="1024"/><w:vMerge/>')
+  const body = w.tbl(w.tr(cell.repeat(10_000)).repeat(20))
+  const started = performance.now()
+  const { held, r } = await heldWhileReading(buildDocx({ body }), { limits: { maxCells: 1000 } })
+  expect(performance.now() - started).toBeLessThan(10_000)
+  expect(held).toBeLessThan(8 * MiB)
+  expect([r.status, r.warnings.map((x) => [x.code, x.limit])]).toEqual(['partial', [['OUTPUT_TRUNCATED', 'maxCells']]])
+})
 it('a header referenced by hundreds of sections is read once', async () => {
   const sect = '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'
   const body = Array.from({ length: 500 }, (_, i) => w.p(w.r(`b${i}`), sect)).join('')

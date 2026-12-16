@@ -232,8 +232,8 @@ interface OpenTable {
   /** Its open `w:tr`; undefined when none. */
   row: OpenRow | undefined
   /**
-   * The grid positions (from 0, below MERGE_COLUMNS) where a cell of the row read last opens or continues a vertical
-   * merge (DOCX-22): OpenRow.merges of that row.
+   * The grid positions (from 0) where a cell of the row read last opens or continues a vertical merge (DOCX-22):
+   * OpenRow.merges of that row.
    */
   merges: ReadonlySet<number>
 }
@@ -255,17 +255,12 @@ interface OpenRow {
    */
   at: number
   /**
-   * The positions below MERGE_COLUMNS where its cells open or continue a vertical merge (see StoryReader.#beginCell);
-   * undefined while there is none, so a row without one holds no set.
+   * The positions where its cells open or continue a vertical merge (see StoryReader.#beginCell); undefined while there
+   * is none, so a row without one holds no set. Each cell read adds at most one position, so the set holds no more
+   * than the row has cells, however far to the right they are.
    */
   merges: Set<number> | undefined
 }
-
-/**
- * The grid positions whose vertical merges are followed (DOCX-22), as many as TableGrid's widest span in a table of
- * unknown width: a `w:vMerge` continuation at a position from this one on is covered, as it was before.
- */
-const MERGE_COLUMNS = 1024
 
 /** No vertical merge: the merges of a table before its first row read (OpenTable.merges). */
 const NO_MERGES: ReadonlySet<number> = new Set()
@@ -1115,9 +1110,9 @@ export class StoryReader implements XmlHandler {
   /**
    * Decides the open `cell`: deleted (`w:cellDel`: skipped with no event, as a deleted row, and taking no position),
    * covered (its content is skipped) or read. A `w:vMerge` continuation covers only where the row read above opens or
-   * continues a vertical merge at the cell's grid position (DOCX-22); at a position from MERGE_COLUMNS on it covers as
-   * before. A cell read is the first one of the content of a `row` checkbox whose text is not read when that
-   * checkbox's state has not been given to a cell yet: it gets it.
+   * continues a vertical merge at the cell's grid position (DOCX-22), at any position. A cell read is the first one of
+   * the content of a `row` checkbox whose text is not read when that checkbox's state has not been given to a cell
+   * yet: it gets it.
    */
   #beginCell(cell: OpenCell): void {
     if (cell.deleted) {
@@ -1129,10 +1124,9 @@ export class StoryReader implements XmlHandler {
     const span = gridCount(cell.span, 1)
     const at = row.at
     row.at += spanAt(span, knownColumns(table.columns), at)
-    const tracked = at < MERGE_COLUMNS
     // A continuation covers only where the row above has a merge at this position (DOCX-22).
-    const vCovered = cell.vMerge === true && (!tracked || table.merges.has(at))
-    if (tracked && cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
+    const vCovered = cell.vMerge === true && table.merges.has(at)
+    if (cell.vMerge !== undefined && (cell.vMerge === false || vCovered)) {
       row.merges ??= new Set()
       row.merges.add(at)
     }
