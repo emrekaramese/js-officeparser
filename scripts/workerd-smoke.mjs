@@ -62,6 +62,7 @@ export default {
     for (const [i, name] of long.entries()) {
       const outcome = await read(i)
       if (outcome !== 'TimeoutError') failures.push(name + ' (timeout: ' + outcome + ')')
+      const own = Object.getOwnPropertyDescriptor(performance, 'now')
       const at = performance.now()
       Object.defineProperty(performance, 'now', { value: () => at, configurable: true, writable: true })
       try {
@@ -69,7 +70,9 @@ export default {
         const held = await read(i)
         if (held !== 'TimeoutError') failures.push(name + ', clock held still (timeout: ' + held + ')')
       } finally {
-        delete performance.now
+        // Put back as it was: an own property of performance, or none (the prototype's).
+        if (own === undefined) delete performance.now
+        else Object.defineProperty(performance, 'now', own)
       }
     }
     if (failures.length > 0) throw new Error('workerd smoke: FAILED:\\n' + failures.join('\\n'))
