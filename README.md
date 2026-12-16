@@ -141,7 +141,7 @@ do not trust, pass lower limits and an `AbortSignal` timeout, or run each extrac
 
 ## Install and size
 
-The package has no runtime dependencies and runs no install script. It takes 1,868.0 kB unpacked, in 47
+The package has no runtime dependencies and runs no install script. It takes 1,869.0 kB unpacked, in 47
 files, and needs Node.js 22.12 or later, Bun, Deno or a browser. It ships ES modules and CommonJS with TypeScript
 types. What an import adds to a bundle, minified and gzipped, as size-limit measures it:
 
