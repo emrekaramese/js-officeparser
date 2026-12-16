@@ -417,6 +417,8 @@ describe('parsePattern and patternText (XP-3)', () => {
       '5',
       '5',
     ])
+    // The character after '\', '_' or '*' is a whole character, one outside the Basic Multilingual Plane too.
+    expect([shown('_😀0', 5), shown('*😀0', 5), shown('\\😀0', 5), shown('0\\😀', 5)]).toEqual(['5', '5', '😀5', '5😀'])
     // A '.' without a decimal after it has no pattern: Excel writes the point, the pattern could not.
     expect([parsePattern('0.'), parsePattern('0." kg"')]).toEqual([undefined, undefined])
   })

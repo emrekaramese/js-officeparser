@@ -118,7 +118,9 @@ function tokenEnd(code: string, i: number): number {
     const close = code.indexOf('"', i + 1)
     return close < 0 ? code.length : close + 1
   }
-  if (c === '\\' || c === '_' || c === '*') return Math.min(i + 2, code.length)
+  // The character after it is a whole character: a surrogate pair is two code units.
+  if (c === '\\' || c === '_' || c === '*')
+    return Math.min(i + ((code.codePointAt(i + 1) ?? 0) > 0xffff ? 3 : 2), code.length)
   if (c === '[') {
     const close = code.indexOf(']', i + 1)
     return close < 0 ? Number.POSITIVE_INFINITY : close + 1
